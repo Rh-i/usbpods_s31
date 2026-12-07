@@ -7,6 +7,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 #include <ldacBT.h>
 
 #include "codec.h"
@@ -29,6 +30,11 @@ static int ldac_mtu_for_payload(int payload){
 static HANDLE_LDAC_BT handleLDAC;
 static avdtp_stream_endpoint_t *stream_endpoint_ldac;
 static bool have_ldac;
+
+/* libldac 的定点输出按 32-bit 字打包；RISC-V 不允许非对齐访问。
+   codec_storage 前面要留 1 字节帧数头，不能直接让编码器写 +1 地址。
+   这里用 4 字节对齐的临时 buffer，编码完再 memcpy。 */
+static uint8_t s_ldac_out[1500] __attribute__((aligned(4)));
 
 static uint8_t media_ldac_codec_capabilities[] = {
         0x2D, 0x1, 0x0, 0x0,
@@ -269,6 +275,12 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
     int          encoded = 0;
     int          frames;
 
+    /* 上一包还在等 CAN_SEND 时不能再编码，否则会把多个 LDAC 包
+       拼进同一个 codec_storage，超过 MTU 后耳机只解出单声道/断链。 */
+    if (context->codec_ready_to_send != 0U) {
+        return 0;
+    }
+
     // reserve first byte for number of frames
     if (context->codec_storage_count == 0)
         context->codec_storage_count = 1;
@@ -278,13 +290,26 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
         uint8_t slot_idx;
         if (!audio_slot_pop(&slot_idx)) break;
 
-        if (ldacBT_encode(handleLDAC, audio_slot_data(slot_idx), &consumed, &context->codec_storage[context->codec_storage_count], &encoded, &frames) != 0) {
+        if (ldacBT_encode(handleLDAC, audio_slot_data(slot_idx), &consumed,
+                          s_ldac_out, &encoded, &frames) != 0) {
             printf("LDAC encoding error: %d\n", ldacBT_get_error_code(handleLDAC));
         }
         consumed = consumed / (2 * ldac_configuration.num_channels);
         total_samples_read += consumed;
-        context->codec_storage_count += encoded;
-        context->codec_num_frames += frames;
+
+        if (encoded > 0) {
+            if ((uint32_t)context->codec_storage_count + (uint32_t)encoded <=
+                sizeof(context->codec_storage)) {
+                memcpy(&context->codec_storage[context->codec_storage_count],
+                       s_ldac_out, (size_t)encoded);
+                context->codec_storage_count += (uint16_t)encoded;
+                context->codec_num_frames += (uint16_t)frames;
+            } else {
+                printf("LDAC: payload overflow (%u + %d > %u)\n",
+                       (unsigned)context->codec_storage_count, encoded,
+                       (unsigned)sizeof(context->codec_storage));
+            }
+        }
         context->samples_ready -= consumed;
 
         audio_slot_release(slot_idx);

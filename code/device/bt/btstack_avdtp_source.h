@@ -14,8 +14,8 @@
 #define AUDIO_SLOT_COUNT_ELD      6 // AAC-ELD: 480 samples/slot, 6*10ms = 60ms buffer
 #define AUDIO_SLOT_COUNT_ELD_320  9 // 320 kbps: bigger AUs need TX-jitter headroom — 90ms
 #define AUDIO_SLOT_COUNT_ELD_GAME 4 // gaming mode: latency first — 40ms
-#define AUDIO_SLOT_COUNT_LDAC  16   // LDAC: 256 samples/slot, 16*5.3ms = 85ms buffer
-#define AUDIO_SLOT_COUNT_MAX   16   // pool size = max of all above. 24 sized the
+#define AUDIO_SLOT_COUNT_LDAC  32   // LDAC: 128 samples/slot, 32*2.67ms = 85ms buffer
+#define AUDIO_SLOT_COUNT_MAX   32   // pool size = max of all above. 24 sized the
                                     // pool at 96 KB for a slot shape no codec
                                     // uses (AAC 16x1024 is the real max) —
                                     // trimmed 32 KB to fund the relay AAC
