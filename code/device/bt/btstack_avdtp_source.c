@@ -15,6 +15,7 @@
 
 #include "btstack_config.h"
 
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -36,6 +37,7 @@
 
 #include "bsp/legacy/pico_w_led.h"
 #include "device/usb/uac2.h"
+#include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
 #include "service/system/pico_compat.h"
 
@@ -115,6 +117,118 @@ static bool                                   s_security_pending;
 static bool                                   s_bonding;
 static bool                                   s_pending_avdtp_after_bonding;
 static uint8_t                                s_sdp_retries;
+
+/* ---- 4 槽位配对/切换 ---- */
+static a2dp_source_event_cb_t s_event_cb;
+static bool                   s_manual_scan;
+static uint8_t                s_pending_slot;          /* 1..4, 0 = none */
+static uint8_t                s_pair_slot;             /* 1..4, 0 = none */
+static uint8_t                s_pair_mac[6];
+static char                   s_pair_name[PAIR_SLOT_NAME_LEN];
+static bool                   s_user_disconnect;
+static bool                   s_pair_wait_disconnect;
+static uint8_t                s_slot_reconnect_attempts;
+static uint8_t                s_slot_wait_retries;
+static btstack_timer_source_t s_slot_timer;
+static btstack_timer_source_t s_pair_timer;
+static void slot_connect_handler(btstack_timer_source_t *ts);
+static void pair_connect_handler(btstack_timer_source_t *ts);
+static void pair_timeout_handler(btstack_timer_source_t *ts);
+
+#define SCAN_NAME_CACHE 16
+typedef struct
+{
+    uint8_t mac[6];
+    char    name[PAIR_SLOT_NAME_LEN];
+} scan_name_entry_t;
+
+static scan_name_entry_t s_scan_names[SCAN_NAME_CACHE];
+static uint8_t           s_scan_name_count;
+
+static void emit_event(const char *fmt, ...)
+{
+    if (s_event_cb == NULL)
+    {
+        return;
+    }
+    char    line[192];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if (n > 0)
+    {
+        s_event_cb(line);
+    }
+}
+
+static const char *codec_label(uint8_t id)
+{
+    switch (id)
+    {
+        case CODEC_ID_SBC: return "SBC";
+        case CODEC_ID_AAC: return "AAC";
+        default:           return "none";
+    }
+}
+
+static void emit_state(const char *state)
+{
+    char mac[18];
+    if (s_con_handle != 0U)
+    {
+        snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 s_peer_addr[0], s_peer_addr[1], s_peer_addr[2],
+                 s_peer_addr[3], s_peer_addr[4], s_peer_addr[5]);
+    }
+    else
+    {
+        mac[0] = '\0';
+    }
+    emit_event("EVT STATE state=%s slot=%u mac=%s codec=%s vol=%u",
+               state, (unsigned)pair_slots_cur(), mac,
+               codec_label(s_con_handle != 0U ? cur_codec : 0U),
+               (unsigned)media_tracker.volume);
+}
+
+static void scan_name_add(const uint8_t mac[6], const char *name)
+{
+    if (name == NULL || name[0] == '\0')
+    {
+        return;
+    }
+    for (uint8_t i = 0U; i < s_scan_name_count; ++i)
+    {
+        if (memcmp(s_scan_names[i].mac, mac, 6U) == 0)
+        {
+            snprintf(s_scan_names[i].name, sizeof(s_scan_names[i].name), "%s", name);
+            return;
+        }
+    }
+    uint8_t index = s_scan_name_count;
+    if (index >= SCAN_NAME_CACHE)
+    {
+        index = 0U;
+    }
+    else
+    {
+        ++s_scan_name_count;
+    }
+    memcpy(s_scan_names[index].mac, mac, 6U);
+    snprintf(s_scan_names[index].name, sizeof(s_scan_names[index].name), "%s", name);
+}
+
+static const char *scan_name_lookup(const uint8_t mac[6])
+{
+    for (uint8_t i = 0U; i < s_scan_name_count; ++i)
+    {
+        if (memcmp(s_scan_names[i].mac, mac, 6U) == 0)
+        {
+            return s_scan_names[i].name;
+        }
+    }
+    return "";
+}
 
 /* dedicated bonding 内部会调用 gap_drop_link_key_for_bd_addr()，把我们的
    link key 删掉；但耳机侧的 key 删不掉，随后认证必然 0x05。这里包一层
@@ -660,10 +774,26 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
             btstack_run_loop_set_timer(&s_boot_timer, 1000);
             btstack_run_loop_add_timer(&s_boot_timer);
         }
+        else if (s_boot_retry_active)
+        {
+            /* 第 6 次仍被拒：再进一次 boot handler，让它耗尽后 IDLE。 */
+            btstack_run_loop_remove_timer(&s_boot_timer);
+            btstack_run_loop_set_timer_handler(&s_boot_timer, boot_connect_handler);
+            btstack_run_loop_set_timer(&s_boot_timer, 1000);
+            btstack_run_loop_add_timer(&s_boot_timer);
+        }
+        else if (s_pending_slot != 0U)
+        {
+            printf("create_connection rejected (%d), retry slot in 1 s\n", st);
+            btstack_run_loop_remove_timer(&s_slot_timer);
+            btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
+            btstack_run_loop_set_timer(&s_slot_timer, 1000);
+            btstack_run_loop_add_timer(&s_slot_timer);
+        }
         else
         {
-            printf("create_connection rejected (%d), falling back to inquiry\n", st);
-            gap_inquiry_start(10);
+            printf("create_connection rejected (%d), idle\n", st);
+            emit_state("idle");
         }
     }
 }
@@ -780,9 +910,11 @@ static void boot_connect_handler(btstack_timer_source_t *ts)
     (void)ts;
     if (s_boot_retries >= 6U)
     {
-        printf("boot direct connect exhausted, scanning\n");
+        /* 用户要求：开机只自动连上次槽位；失败就停，不擅自连别的耳机。 */
+        printf("boot direct connect exhausted, idle\n");
         s_boot_retry_active = false;
-        gap_inquiry_start(10);
+        s_pending_slot      = 0U;
+        emit_state("idle");
         return;
     }
     s_boot_retries++;
@@ -872,8 +1004,8 @@ static void media_codec_capability(const uint8_t *packet, uint16_t size)
 static void rescan_timer_handler(btstack_timer_source_t *ts)
 {
     (void)ts;
-    printf("rescanning after failure\n");
-    gap_inquiry_start(10);
+    printf("connection failed, idle\n");
+    emit_state("idle");
 }
 
 /* Orca 发完 Set_Connection_Encryption 后不一定上报 Encryption Change。
@@ -982,6 +1114,32 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             s_connected             = true;
             avdtp_source_discover_stream_endpoints(media_tracker.avdtp_cid);
             printf("AVDTP signaling up, cid 0x%04x\n", media_tracker.avdtp_cid);
+
+            /* 配对成功点：ACL/认证/AVDTP 都通了才写槽位，避免留下坏槽位。 */
+            if (s_pair_slot != 0U)
+            {
+                (void)pair_slots_set(s_pair_slot, s_peer_addr, s_pair_name);
+                settings_saved_add(s_peer_addr, s_pair_name);
+                pair_slots_mark_used(s_pair_slot);
+                settings()->cur_slot = s_pair_slot;
+                settings_mark_dirty();
+                emit_event("EVT PAIR %u ok", (unsigned)s_pair_slot);
+                s_pair_slot          = 0U;
+                s_pair_wait_disconnect = false;
+                btstack_run_loop_remove_timer(&s_pair_timer);
+            }
+            else
+            {
+                const int slot = pair_slots_find_by_mac(s_peer_addr);
+                if (slot > 0)
+                {
+                    pair_slots_mark_used((uint8_t)slot);
+                    settings()->cur_slot = (uint8_t)slot;
+                    settings_mark_dirty();
+                }
+            }
+            s_pending_slot             = 0U;
+            s_slot_reconnect_attempts  = 0U;
             break;
         }
 
@@ -1109,6 +1267,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 s_stream_start_pending = false;
                 audio_pump_start();
                 start_led_blink();
+                emit_state("connected");
             }
             else if (signal == AVDTP_SI_SUSPEND)
             {
@@ -1206,22 +1365,35 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                    只有一个，create 会返回 12 (Command Disallowed)。
                    延迟 500 ms 再发；失败则回退扫描。 */
                 bool have_saved = false;
-                for (int i = 0; i < SETTINGS_SAVED_N; ++i)
+                const uint8_t boot_slot = pair_slots_cur();
+                pair_slot_t    boot_ps;
+
+                if (boot_slot != 0U && pair_slots_get(boot_slot, &boot_ps))
                 {
-                    const uint8_t *m = settings()->saved[i].mac;
-                    bool zero = true, ff = true;
-                    for (int k = 0; k < 6; ++k)
+                    memcpy(s_boot_peer, boot_ps.mac, sizeof(s_boot_peer));
+                    printf("direct reconnect to slot %u \"%s\" in 500 ms\n",
+                           (unsigned)boot_slot, boot_ps.name);
+                    have_saved = true;
+                }
+                else
+                {
+                    for (int i = 0; i < SETTINGS_SAVED_N; ++i)
                     {
-                        if (m[k] != 0x00) zero = false;
-                        if (m[k] != 0xFF) ff = false;
-                    }
-                    if (!zero && !ff)
-                    {
-                        memcpy(s_boot_peer, m, sizeof(s_boot_peer));
-                        printf("direct reconnect to saved \"%s\" in 500 ms\n",
-                               settings()->saved[i].name);
-                        have_saved = true;
-                        break;
+                        const uint8_t *m = settings()->saved[i].mac;
+                        bool zero = true, ff = true;
+                        for (int k = 0; k < 6; ++k)
+                        {
+                            if (m[k] != 0x00) zero = false;
+                            if (m[k] != 0xFF) ff = false;
+                        }
+                        if (!zero && !ff)
+                        {
+                            memcpy(s_boot_peer, m, sizeof(s_boot_peer));
+                            printf("direct reconnect to saved \"%s\" in 500 ms\n",
+                                   settings()->saved[i].name);
+                            have_saved = true;
+                            break;
+                        }
                     }
                 }
                 if (have_saved)
@@ -1245,6 +1417,12 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             bd_addr_t addr;
             gap_event_inquiry_result_get_bd_addr(packet, addr);
 
+            /* 控制器偶尔上报全零地址，过滤掉避免污染扫描列表。 */
+            if ((addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) == 0U)
+            {
+                break;
+            }
+
             const uint32_t cod = gap_event_inquiry_result_get_class_of_device(packet);
             const uint8_t  major = (uint8_t)((cod >> 8) & 0x1FU);
 
@@ -1264,6 +1442,8 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 }
             }
 
+            scan_name_add(addr, name);
+
             if (s_scan_cb != NULL)
             {
                 s_scan_cb(addr, name, major);
@@ -1271,8 +1451,10 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
 
             /* 通用自动选择：优先已保存(MRU)的设备；没有任何保存记录时
                才选第一个带名字的 Audio/Video 设备做首次配对。这样不会
-               在已有配对设备时误选现场其它耳机。 */
-            if (!s_scan_peer_valid && major == 0x04U && name[0] != '\0' &&
+               在已有配对设备时误选现场其它耳机。手动扫描模式只上报，
+               由主机 UI 选择后再配对。 */
+            if (!s_manual_scan && !s_scan_peer_valid && major == 0x04U &&
+                name[0] != '\0' &&
                 (mac_is_saved(addr) || !have_saved_peer()))
             {
                 memcpy(s_scan_peer, addr, sizeof(bd_addr_t));
@@ -1286,6 +1468,12 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
         }
 
         case GAP_EVENT_INQUIRY_COMPLETE:
+            if (s_manual_scan)
+            {
+                s_manual_scan = false;
+                emit_event("EVT SCAN_END");
+                break;
+            }
             if (s_con_handle != 0U)
             {
                 /* 已经连上了（例如刚手动 pair）：不要再为同一只耳机
@@ -1314,8 +1502,9 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             }
             else
             {
-                printf("no audio device, rescanning\n");
-                gap_inquiry_start(10);
+                /* 用户自主选择：扫描结束没有目标就停止，不反复扫描。 */
+                printf("no audio device\n");
+                emit_event("EVT SCAN_END");
             }
             break;
 
@@ -1341,11 +1530,51 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                     btstack_run_loop_add_timer(&s_boot_timer);
                     break;
                 }
-                printf("ACL connect failed: 0x%02x, retrying scan\n", status);
-                gap_inquiry_start(10);
+                if (s_boot_retry_active)
+                {
+                    /* 最后一次 boot 尝试也失败：再进 boot handler，耗尽后 IDLE，
+                       不自动扫描别的耳机。 */
+                    btstack_run_loop_remove_timer(&s_boot_timer);
+                    btstack_run_loop_set_timer_handler(&s_boot_timer, boot_connect_handler);
+                    btstack_run_loop_set_timer(&s_boot_timer, 1000);
+                    btstack_run_loop_add_timer(&s_boot_timer);
+                    break;
+                }
+                if (s_pending_slot != 0U && s_slot_reconnect_attempts < 3U)
+                {
+                    ++s_slot_reconnect_attempts;
+                    printf("slot %u connect failed 0x%02x, retry %u/3\n",
+                           (unsigned)s_pending_slot, status,
+                           (unsigned)s_slot_reconnect_attempts);
+                    btstack_run_loop_remove_timer(&s_slot_timer);
+                    btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
+                    btstack_run_loop_set_timer(&s_slot_timer, 1000);
+                    btstack_run_loop_add_timer(&s_slot_timer);
+                    break;
+                }
+                if (s_pending_slot != 0U)
+                {
+                    /* 槽位/配对连接重试耗尽：停下，等用户操作。 */
+                    printf("slot connect failed, giving up\n");
+                    if (s_pair_slot != 0U)
+                    {
+                        emit_event("EVT PAIR %u err", (unsigned)s_pair_slot);
+                        s_pair_slot = 0U;
+                        btstack_run_loop_remove_timer(&s_pair_timer);
+                    }
+                    s_pending_slot            = 0U;
+                    s_slot_reconnect_attempts = 0U;
+                    emit_state("idle");
+                    break;
+                }
+                s_pending_slot            = 0U;
+                s_slot_reconnect_attempts = 0U;
+                printf("ACL connect failed: 0x%02x, idle\n", status);
+                emit_state("idle");
                 break;
             }
-            s_boot_retry_active = false;
+            s_boot_retry_active      = false;
+            s_slot_reconnect_attempts = 0U;
 
             bd_addr_t addr;
             hci_event_connection_complete_get_bd_addr(packet, addr);
@@ -1554,10 +1783,70 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 break;
             }
 
+            /* 配对流程主动断开旧耳机：断开后继续连目标 MAC。 */
+            if (s_pair_slot != 0U)
+            {
+                if (s_pair_wait_disconnect)
+                {
+                    s_pair_wait_disconnect = false;
+                    btstack_run_loop_remove_timer(&s_slot_timer);
+                    btstack_run_loop_set_timer_handler(&s_slot_timer, pair_connect_handler);
+                    btstack_run_loop_set_timer(&s_slot_timer, 500);
+                    btstack_run_loop_add_timer(&s_slot_timer);
+                    break;
+                }
+                emit_event("EVT PAIR %u err", (unsigned)s_pair_slot);
+                s_pair_slot = 0U;
+                btstack_run_loop_remove_timer(&s_pair_timer);
+            }
+
+            /* 槽位切换：目标已记录在 s_pending_slot，断开后 500 ms 连接。 */
+            if (s_pending_slot != 0U)
+            {
+                printf("slot switch: link down, dial slot %u in 500 ms\n",
+                       (unsigned)s_pending_slot);
+                btstack_run_loop_remove_timer(&s_slot_timer);
+                btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
+                btstack_run_loop_set_timer(&s_slot_timer, 500);
+                btstack_run_loop_add_timer(&s_slot_timer);
+                emit_state("connecting");
+                break;
+            }
+
+            /* 用户主动断开：不重连。 */
+            if (s_user_disconnect)
+            {
+                s_user_disconnect         = false;
+                s_slot_reconnect_attempts = 0U;
+                emit_state("idle");
+                break;
+            }
+
+            /* 耳机主动断开：重连当前槽位，最多 3 次。 */
+            {
+                const uint8_t cur = pair_slots_cur();
+                pair_slot_t   ps;
+                if (s_slot_reconnect_attempts < 3U && cur != 0U &&
+                    pair_slots_get(cur, &ps))
+                {
+                    ++s_slot_reconnect_attempts;
+                    s_pending_slot = cur;
+                    printf("headset lost, reconnect slot %u (%u/3)\n",
+                           (unsigned)cur, (unsigned)s_slot_reconnect_attempts);
+                    btstack_run_loop_remove_timer(&s_slot_timer);
+                    btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
+                    btstack_run_loop_set_timer(&s_slot_timer, 1000);
+                    btstack_run_loop_add_timer(&s_slot_timer);
+                    emit_state("connecting");
+                    break;
+                }
+            }
+            s_slot_reconnect_attempts = 0U;
+
             /* 不要立刻重拨：耳机可能还在配对态，立即重连会反复 L2CAP 超时。
                重新扫描，等下一轮 inquiry 再拨。 */
             s_scan_peer_valid = false;
-            gap_inquiry_start(10);
+            emit_state("idle");
             break;
 
         default:
@@ -1778,6 +2067,227 @@ void a2dp_source_set_debug_mode(bool on)
 void a2dp_source_console_disconnect(void)
 {
     avdtp_disconnect_keep_pairing();
+}
+
+/* ==================== 4 槽位：连接 / 配对 / 切换 ==================== */
+
+void a2dp_source_set_event_callback(a2dp_source_event_cb_t callback)
+{
+    s_event_cb = callback;
+}
+
+void a2dp_source_scan_manual(void)
+{
+    /* 用户主动扫描优先于开机重连/槽位切换。 */
+    s_boot_retry_active = false;
+    s_boot_retries      = 0U;
+    s_pending_slot      = 0U;
+    btstack_run_loop_remove_timer(&s_boot_timer);
+    btstack_run_loop_remove_timer(&s_slot_timer);
+
+    s_manual_scan     = true;
+    s_scan_peer_valid = false;
+    gap_inquiry_start(10);
+    emit_event("EVT SCAN_BEGIN");
+}
+
+static void slot_connect_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    const uint8_t slot = s_pending_slot;
+    if (slot == 0U)
+    {
+        return;
+    }
+
+    if (s_con_handle != 0U)
+    {
+        if (s_slot_wait_retries < 6U)
+        {
+            ++s_slot_wait_retries;
+            gap_disconnect(s_con_handle);
+            btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
+            btstack_run_loop_set_timer(&s_slot_timer, 500);
+            btstack_run_loop_add_timer(&s_slot_timer);
+        }
+        else
+        {
+            s_slot_wait_retries = 0U;
+            s_pending_slot      = 0U;
+            emit_state("idle");
+        }
+        return;
+    }
+    s_slot_wait_retries = 0U;
+
+    pair_slot_t ps;
+    if (!pair_slots_get(slot, &ps))
+    {
+        s_pending_slot = 0U;
+        emit_state("idle");
+        return;
+    }
+
+    printf("slot %u: connecting to %s\n", (unsigned)slot, ps.name);
+    s_user_disconnect = false;
+    a2dp_source_connect_addr(ps.mac);
+}
+
+static void pair_connect_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    if (s_pair_slot == 0U)
+    {
+        return;
+    }
+    a2dp_source_connect_addr(s_pair_mac);
+}
+
+static void pair_timeout_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    if (s_pair_slot != 0U)
+    {
+        emit_event("EVT PAIR %u err", (unsigned)s_pair_slot);
+        s_pair_slot            = 0U;
+        s_pair_wait_disconnect = false;
+    }
+}
+
+void a2dp_source_connect_slot(uint8_t slot)
+{
+    if (slot < 1U || slot > PAIR_SLOT_COUNT)
+    {
+        return;
+    }
+
+    pair_slot_t ps;
+    if (!pair_slots_get(slot, &ps))
+    {
+        emit_state("idle");
+        return;
+    }
+
+    if (s_con_handle != 0U && pair_slots_cur() == slot)
+    {
+        emit_state("connected");
+        return;
+    }
+
+    s_user_disconnect         = false;
+    s_pair_slot               = 0U;
+    s_pair_wait_disconnect    = false;
+    s_slot_reconnect_attempts = 0U;
+    s_slot_wait_retries       = 0U;
+    s_pending_slot            = slot;
+    s_boot_retry_active       = false;
+    s_boot_retries            = 0U;
+    btstack_run_loop_remove_timer(&s_boot_timer);
+    btstack_run_loop_remove_timer(&s_pair_timer);
+
+    if (s_con_handle != 0U)
+    {
+        emit_state("disconnecting");
+        gap_disconnect(s_con_handle);
+        btstack_run_loop_remove_timer(&s_slot_timer);
+        btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
+        btstack_run_loop_set_timer(&s_slot_timer, 3000);
+        btstack_run_loop_add_timer(&s_slot_timer);
+    }
+    else
+    {
+        emit_state("connecting");
+        btstack_run_loop_remove_timer(&s_slot_timer);
+        btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
+        btstack_run_loop_set_timer(&s_slot_timer, 500);
+        btstack_run_loop_add_timer(&s_slot_timer);
+    }
+}
+
+void a2dp_source_pair_slot(uint8_t slot, const uint8_t mac[6])
+{
+    if (slot < 1U || slot > PAIR_SLOT_COUNT || mac == NULL)
+    {
+        return;
+    }
+
+    const char *name = scan_name_lookup(mac);
+    s_pair_slot      = slot;
+    memcpy(s_pair_mac, mac, 6U);
+    snprintf(s_pair_name, sizeof(s_pair_name), "%s", name);
+
+    s_manual_scan             = false;
+    s_pending_slot            = 0U;
+    s_user_disconnect         = false;
+    s_slot_reconnect_attempts = 0U;
+    s_slot_wait_retries       = 0U;
+    s_pair_wait_disconnect    = false;
+    s_boot_retry_active       = false;
+    s_boot_retries            = 0U;
+    btstack_run_loop_remove_timer(&s_boot_timer);
+
+    btstack_run_loop_remove_timer(&s_pair_timer);
+    btstack_run_loop_set_timer_handler(&s_pair_timer, pair_timeout_handler);
+    btstack_run_loop_set_timer(&s_pair_timer, 15000);
+    btstack_run_loop_add_timer(&s_pair_timer);
+    emit_event("EVT PAIR %u connecting", (unsigned)slot);
+
+    if (s_con_handle != 0U)
+    {
+        /* 先断开旧耳机，断开事件里再连目标 MAC。 */
+        s_pair_wait_disconnect = true;
+        gap_disconnect(s_con_handle);
+        return;
+    }
+    a2dp_source_connect_addr(mac);
+}
+
+void a2dp_source_forget_slot(uint8_t slot)
+{
+    pair_slot_t ps;
+    if (!pair_slots_get(slot, &ps))
+    {
+        return;
+    }
+
+    if (s_con_handle != 0U && memcmp(s_peer_addr, ps.mac, 6U) == 0)
+    {
+        s_user_disconnect = true;
+        gap_disconnect(s_con_handle);
+    }
+    (void)pair_slots_clear(slot);
+    a2dp_source_forget_addr(ps.mac);
+
+    if (s_pair_slot == slot)
+    {
+        s_pair_slot = 0U;
+        btstack_run_loop_remove_timer(&s_pair_timer);
+    }
+    emit_state("idle");
+}
+
+void a2dp_source_user_disconnect(void)
+{
+    s_user_disconnect         = true;
+    s_pending_slot            = 0U;
+    s_slot_reconnect_attempts = 0U;
+    s_slot_wait_retries       = 0U;
+    s_pair_slot               = 0U;
+    s_pair_wait_disconnect    = false;
+    s_boot_retry_active       = false;
+    s_boot_retries            = 0U;
+    btstack_run_loop_remove_timer(&s_boot_timer);
+    btstack_run_loop_remove_timer(&s_pair_timer);
+    btstack_run_loop_remove_timer(&s_slot_timer);
+
+    if (s_con_handle != 0U)
+    {
+        gap_disconnect(s_con_handle);
+    }
+    else
+    {
+        emit_state("idle");
+    }
 }
 
 /* ==================== 初始化 ==================== */

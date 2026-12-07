@@ -101,6 +101,25 @@ typedef void (*a2dp_source_scan_cb_t)(const uint8_t mac[6], const char *name,
                                       uint8_t cod_major);
 void a2dp_source_set_scan_callback(a2dp_source_scan_cb_t callback);
 
+/** @brief 机器可读事件回调（EVT STATE / EVT PAIR / EVT SCAN_END） */
+typedef void (*a2dp_source_event_cb_t)(const char *line);
+void a2dp_source_set_event_callback(a2dp_source_event_cb_t callback);
+
+/** @brief 手动扫描：只上报 EVT SCAN，不自动连接/保存 */
+void a2dp_source_scan_manual(void);
+
+/** @brief 连接指定槽位（1..4）；已连接其他槽位时先断开 */
+void a2dp_source_connect_slot(uint8_t slot);
+
+/** @brief 把指定 MAC 配对到槽位（1..4），成功后保存槽位 */
+void a2dp_source_pair_slot(uint8_t slot, const uint8_t mac[6]);
+
+/** @brief 清空槽位并删除链路密钥 */
+void a2dp_source_forget_slot(uint8_t slot);
+
+/** @brief 用户主动断开：断开后不自动重连 */
+void a2dp_source_user_disconnect(void);
+
 void set_next_capablity_and_start_stream();
 
 void start_led_blink();

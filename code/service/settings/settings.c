@@ -180,7 +180,14 @@ static int saved_find(const uint8_t mac[6])
 
 void settings_saved_add(const uint8_t mac[6], const char *name)
 {
-    int index = saved_find(mac);
+    int  index     = saved_find(mac);
+    char keep_name[sizeof(s_cur.saved[0].name)];
+    const bool keep = (index >= 0) && (name == NULL || name[0] == '\0');
+
+    if (keep)
+    {
+        memcpy(keep_name, s_cur.saved[index].name, sizeof(keep_name));
+    }
 
     if (index < 0)
     {
@@ -202,7 +209,14 @@ void settings_saved_add(const uint8_t mac[6], const char *name)
 
     memset(&s_cur.saved[0], 0, sizeof(s_cur.saved[0]));
     memcpy(s_cur.saved[0].mac, mac, 6U);
-    copy_name(s_cur.saved[0].name, sizeof(s_cur.saved[0].name), name);
+    if (keep)
+    {
+        memcpy(s_cur.saved[0].name, keep_name, sizeof(keep_name));
+    }
+    else
+    {
+        copy_name(s_cur.saved[0].name, sizeof(s_cur.saved[0].name), name);
+    }
     settings_mark_dirty();
 }
 
