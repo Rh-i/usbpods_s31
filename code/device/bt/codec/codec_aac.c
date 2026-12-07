@@ -15,6 +15,7 @@
 #include "btstack_run_loop.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"
+#include "device/usb/uac2.h"
 #include "service/settings/settings.h"
 
 static avdtp_stream_endpoint_t *stream_endpoint_aac;
@@ -362,7 +363,23 @@ static uint8_t aac_configure(void){
                                                            stack, and drc rides
                                                            in config[0] bit 0 */
     configuration.object_type = obj;
-    configuration.sampling_frequency = (settings()->usbset & USBSET_RATE44) ? 44100 : 48000;
+    {
+        uint32_t usb_rate = 0U;
+        usb_audio_get_format(&usb_rate, NULL, NULL);
+        const bool want_441 = (usb_rate == 44100U || usb_rate == 88200U || usb_rate == 176400U);
+        /* BTstack AAC freq bitmap: 44.1k=0x10, 48k=0x08. */
+        if (want_441 && (aac_sink_freq_bitmap & 0x10U)) {
+            configuration.sampling_frequency = 44100;
+        } else if (aac_sink_freq_bitmap & 0x08U) {
+            configuration.sampling_frequency = 48000;
+        } else if (aac_sink_freq_bitmap & 0x10U) {
+            configuration.sampling_frequency = 44100;
+        } else {
+            printf("AAC: sink offers neither 44.1k nor 48k (bitmap 0x%02x) — skipping AAC\n",
+                   aac_sink_freq_bitmap);
+            return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
+        }
+    }
     configuration.channels = 2;
 
     /* belt and braces: aac_bit_rate is already sanitised at capability time,

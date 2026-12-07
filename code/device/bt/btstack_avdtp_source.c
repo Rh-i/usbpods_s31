@@ -133,9 +133,12 @@ static uint8_t                s_slot_reconnect_attempts;
 static uint8_t                s_slot_wait_retries;
 static btstack_timer_source_t s_slot_timer;
 static btstack_timer_source_t s_pair_timer;
+static btstack_timer_source_t s_rate_resync_timer;
+static bool                   s_rate_resync_active;
 static void slot_connect_handler(btstack_timer_source_t *ts);
 static void pair_connect_handler(btstack_timer_source_t *ts);
 static void pair_timeout_handler(btstack_timer_source_t *ts);
+static void rate_resync_handler(btstack_timer_source_t *ts);
 
 #define SCAN_NAME_CACHE 16
 typedef struct
@@ -450,17 +453,77 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
     }
 }
 
+static uint32_t pcm_downsample_ratio(uint32_t usb_rate, uint32_t codec_rate)
+{
+    if (usb_rate == 0U || codec_rate == 0U || usb_rate <= codec_rate)
+    {
+        return 1U;
+    }
+    if ((usb_rate % codec_rate) != 0U)
+    {
+        return 1U; /* 分数比暂不重采样；Phase B 会先对齐 codec rate */
+    }
+    uint32_t ratio = usb_rate / codec_rate;
+    return (ratio == 0U || ratio > 8U) ? 1U : ratio;
+}
+
 /* uac2.c 的弱钩子强定义：USB UAC2 RX -> slot 池 */
 void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)
 {
-    if (frames > 0xFFFFU)
+    if (pcm == NULL || frames == 0U)
     {
-        frames = 0xFFFFU;
+        return;
     }
-    audio_slot_push_samples(pcm, (uint16_t)frames);
+
+    uint32_t usb_rate = 0U;
+    usb_audio_get_format(&usb_rate, NULL, NULL);
+    const uint32_t ratio = pcm_downsample_ratio(usb_rate, (uint32_t)s_current_sample_rate);
+    const size_t out_frames = frames / ratio;
+
+    if (cur_codec == CODEC_ID_LDAC && audio_slot_is_24bit())
+    {
+        static uint8_t tmp24[1024];
+        if (out_frames * 6U > sizeof(tmp24))
+        {
+            return;
+        }
+        for (size_t f = 0U; f < out_frames; ++f)
+        {
+            const int16_t *src = &pcm[(f * ratio) * 2U];
+            uint8_t *dst = &tmp24[f * 6U];
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const uint32_t v = ((uint32_t)(uint16_t)src[ch]) << 8;
+                dst[ch * 3 + 0] = (uint8_t)(v & 0xFFU);
+                dst[ch * 3 + 1] = (uint8_t)((v >> 8) & 0xFFU);
+                dst[ch * 3 + 2] = (uint8_t)((v >> 16) & 0xFFU);
+            }
+        }
+        audio_slot_push_samples_s24(tmp24, (uint16_t)out_frames);
+        return;
+    }
+
+    if (ratio == 1U)
+    {
+        audio_slot_push_samples(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
+        return;
+    }
+
+    static int16_t tmp16[512];
+    if (out_frames * 2U > sizeof(tmp16) / sizeof(tmp16[0]))
+    {
+        return;
+    }
+    for (size_t f = 0U; f < out_frames; ++f)
+    {
+        const int16_t *src = &pcm[(f * ratio) * 2U];
+        tmp16[f * 2U + 0U] = src[0];
+        tmp16[f * 2U + 1U] = src[1];
+    }
+    audio_slot_push_samples(tmp16, (uint16_t)out_frames);
 }
 
-/* 96 kHz / 24 bit 输入。LDAC 直接吃 S24；其他 codec 2:1 降到 48k/16。 */
+/* USB 24-bit 输入。LDAC 原样/整数抽取；SBC/AAC 转 16-bit 并按比例抽取。 */
 void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
 {
     if (pcm == NULL || frames == 0U)
@@ -468,28 +531,41 @@ void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
         return;
     }
 
+    uint32_t usb_rate = 0U;
+    usb_audio_get_format(&usb_rate, NULL, NULL);
+    const uint32_t ratio = pcm_downsample_ratio(usb_rate, (uint32_t)s_current_sample_rate);
+    const size_t out_frames = frames / ratio;
+
     if (cur_codec == CODEC_ID_LDAC && audio_slot_is_24bit())
     {
-        if (frames > 0xFFFFU)
+        if (ratio == 1U)
         {
-            frames = 0xFFFFU;
+            audio_slot_push_samples_s24(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
+            return;
         }
-        audio_slot_push_samples_s24(pcm, (uint16_t)frames);
+        static uint8_t tmp24[1024];
+        if (out_frames * 6U > sizeof(tmp24))
+        {
+            return;
+        }
+        for (size_t f = 0U; f < out_frames; ++f)
+        {
+            memcpy(&tmp24[f * 6U], &pcm[(f * ratio) * 6U], 6U);
+        }
+        audio_slot_push_samples_s24(tmp24, (uint16_t)out_frames);
         return;
     }
 
-    static int16_t tmp[512];
-    const size_t out_frames = frames / 2U;
-    size_t out_samples = 0U;
+    static int16_t tmp16[512];
+    if (out_frames * 2U > sizeof(tmp16) / sizeof(tmp16[0]))
+    {
+        return;
+    }
     for (size_t f = 0U; f < out_frames; ++f)
     {
-        const uint8_t *p = pcm + (f * 2U) * 6U; /* take every 2nd 96k frame */
+        const uint8_t *p = &pcm[(f * ratio) * 6U];
         for (int ch = 0; ch < 2; ++ch)
         {
-            if (out_samples + 2U > sizeof(tmp) / sizeof(tmp[0]))
-            {
-                break;
-            }
             int32_t v = (int32_t)p[ch * 3] |
                         ((int32_t)p[ch * 3 + 1] << 8) |
                         ((int32_t)p[ch * 3 + 2] << 16);
@@ -497,10 +573,11 @@ void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
             {
                 v |= ~0xFFFFFF;
             }
-            tmp[out_samples++] = (int16_t)(v >> 8);
+            /* round 到 16-bit，避免直接截断产生直流偏移 */
+            tmp16[f * 2U + (size_t)ch] = (int16_t)((v + 0x80) >> 8);
         }
     }
-    audio_slot_push_samples(tmp, (uint16_t)(out_samples / 2U));
+    audio_slot_push_samples(tmp16, (uint16_t)out_frames);
 }
 
 void audio_slot_request_flush(bool live)
@@ -2520,6 +2597,62 @@ void a2dp_source_forget_slot(uint8_t slot)
         btstack_run_loop_remove_timer(&s_pair_timer);
     }
     emit_state("idle");
+}
+
+static void rate_resync_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    if (!s_rate_resync_active)
+    {
+        return;
+    }
+    s_rate_resync_active = false;
+    if (s_con_handle == 0U || cur_codec != CODEC_ID_LDAC)
+    {
+        return;
+    }
+    const uint8_t slot = pair_slots_cur();
+    if (slot == 0U)
+    {
+        return;
+    }
+
+    printf("USB rate change: reconnect slot %u for A2DP alignment\n", (unsigned)slot);
+    s_pending_slot            = slot;
+    s_user_disconnect         = false;
+    s_slot_reconnect_attempts = 0U;
+
+    btstack_run_loop_remove_timer(&s_slot_timer);
+    btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
+    btstack_run_loop_set_timer(&s_slot_timer, 3000);
+    btstack_run_loop_add_timer(&s_slot_timer);
+
+    gap_disconnect(s_con_handle);
+}
+
+void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
+{
+    (void)bits;
+    if (cur_codec != CODEC_ID_LDAC || s_con_handle == 0U)
+    {
+        return;
+    }
+    if (rate == (uint32_t)s_current_sample_rate)
+    {
+        return;
+    }
+    /* LDAC 只支持 44.1/48/88.2/96；192k 由 USB 策略限制，暂不在这里重连。 */
+    if (rate != 44100U && rate != 48000U && rate != 88200U &&
+        rate != 96000U && rate != 176400U)
+    {
+        return;
+    }
+
+    s_rate_resync_active = true;
+    btstack_run_loop_remove_timer(&s_rate_resync_timer);
+    btstack_run_loop_set_timer_handler(&s_rate_resync_timer, rate_resync_handler);
+    btstack_run_loop_set_timer(&s_rate_resync_timer, 300);
+    btstack_run_loop_add_timer(&s_rate_resync_timer);
 }
 
 void a2dp_source_user_disconnect(void)

@@ -77,7 +77,7 @@ static uint8_t s_ldac_out[1500] __attribute__((aligned(4)));
 static uint8_t media_ldac_codec_capabilities[] = {
         0x2D, 0x1, 0x0, 0x0,
         0xAA, 0,
-        0x34,  // 0x20 (44100) | 0x10 (48000) | 0x04 (96000)
+        0x3C,  // 0x20 (44100) | 0x10 (48000) | 0x08 (88200) | 0x04 (96000)
         0x01,
         0x1
 };
@@ -89,6 +89,7 @@ typedef struct {
     int num_channels;
     int num_samples;
     int sampling_frequency;
+    uint8_t pcm_bytes;   /* 2 = S16, 3 = S24 */
 } avdtp_media_codec_configuration_ldac_t;
 static avdtp_media_codec_configuration_ldac_t ldac_configuration;
 
@@ -261,7 +262,14 @@ static uint8_t ldac_configure(void){
         usb_audio_get_format(&usb_rate, &usb_bits, &usb_ch);
         (void)usb_bits;
         (void)usb_ch;
-        media_codec_config_data[6] = (usb_rate >= 96000U) ? 0x04 : 0x10;
+        switch (usb_rate)
+        {
+            case 44100U:
+            case 88200U:
+            case 176400U: media_codec_config_data[6] = 0x20; break; /* 44.1k */
+            case 96000U:  media_codec_config_data[6] = 0x04; break; /* 96k */
+            default:      media_codec_config_data[6] = 0x10; break; /* 48k */
+        }
     }
     media_codec_config_data[7] = 0x01; // A2DP_LDAC_CHANNEL_MODE_STEREO
     media_codec_config_len = 8;
@@ -287,6 +295,13 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     ldac_configuration.sampling_frequency = convert_ldac_sampling_frequency(codec_info[6]);
     ldac_configuration.channel_mode = codec_info[7];
     ldac_configuration.num_channels = 2;
+    {
+        uint32_t usb_rate = 0U;
+        uint8_t  usb_bits = 0U;
+        usb_audio_get_format(&usb_rate, &usb_bits, NULL);
+        (void)usb_rate;
+        ldac_configuration.pcm_bytes = (usb_bits >= 24U) ? 3U : 2U;
+    }
 
     printf("A2DP Source: Received LDAC configuration! Sampling frequency: %d, channel mode: %d channels: %d\n",
             ldac_configuration.sampling_frequency, ldac_configuration.channel_mode, ldac_configuration.num_channels);
@@ -337,8 +352,10 @@ void codec_ldac_on_configuration(const uint8_t *packet){
        channel is not open yet here, so start from the conservative budget and
        re-derive it in codec_ldac_on_media_open(). */
     int mtu = ldac_mtu_for_payload(LDAC_FALLBACK_PAYLOAD);
+    const LDACBT_SMPL_FMT_T ldac_fmt =
+        (ldac_configuration.pcm_bytes == 3U) ? LDACBT_SMPL_FMT_S24 : LDACBT_SMPL_FMT_S16;
     if (ldacBT_init_handle_encode(handleLDAC, mtu, ldac_eqmid(), ldac_configuration.channel_mode,
-                LDACBT_SMPL_FMT_S24, ldac_configuration.sampling_frequency) == -1) {
+                ldac_fmt, ldac_configuration.sampling_frequency) == -1) {
         printf("Couldn't initialize LDAC encoder: %d\n", ldacBT_get_error_code(handleLDAC));
         return;
     }
@@ -357,8 +374,9 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     set_current_sample_rate(ldac_configuration.sampling_frequency);
     printf("current LDAC sampling rate is %d \n", get_current_sample_rate());
 
-    /* 96 kHz / 24 bit：每 slot 128 sample/ch，3 字节/sample。 */
-    audio_slot_queue_configure_bytes(LDACBT_ENC_LSU, AUDIO_SLOT_COUNT_LDAC, 3U);
+    /* 每 slot 128 sample/ch；位深跟随 USB 16/24-bit。 */
+    audio_slot_queue_configure_bytes(LDACBT_ENC_LSU, AUDIO_SLOT_COUNT_LDAC,
+                                     ldac_configuration.pcm_bytes);
 
     cur_codec = CODEC_ID_LDAC;
 
@@ -589,7 +607,7 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
             audio_slot_release(slot_idx);
             break;
         }
-        consumed = consumed / (3 * ldac_configuration.num_channels);
+        consumed = consumed / ((int)ldac_configuration.pcm_bytes * ldac_configuration.num_channels);
         total_samples_read += consumed;
         context->samples_ready -= consumed;
 
@@ -684,8 +702,10 @@ void codec_ldac_on_media_open(void){
         xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
     }
     if (payload != LDAC_FALLBACK_PAYLOAD) {
+        const LDACBT_SMPL_FMT_T fmt =
+            (ldac_configuration.pcm_bytes == 3U) ? LDACBT_SMPL_FMT_S24 : LDACBT_SMPL_FMT_S16;
         if (ldacBT_init_handle_encode(handleLDAC, ldac_mtu_for_payload(payload), ldac_eqmid(),
-                                      ldac_configuration.channel_mode, LDACBT_SMPL_FMT_S24,
+                                      ldac_configuration.channel_mode, fmt,
                                       ldac_configuration.sampling_frequency) == -1) {
             printf("LDAC: re-init for %d B payload failed (%d) — keeping the safe packing\n",
                    payload, ldacBT_get_error_code(handleLDAC));

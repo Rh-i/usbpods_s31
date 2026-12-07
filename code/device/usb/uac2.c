@@ -38,8 +38,10 @@ static int32_t spk_buf[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX / 4];
 static int8_t  mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
 static int16_t volume[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
 
-uint32_t sample_rates[] = {96000};
+uint32_t sample_rates[] = {44100, 48000, 96000, 192000};
 uint32_t current_sample_rate = 96000;
+static volatile uint8_t current_bits = 24U;
+static volatile uint8_t current_bytes_per_sample = 3U;
 #define N_SAMPLE_RATES TU_ARRAY_SIZE(sample_rates)
 
 /* ------------------------------------------------------------------ */
@@ -61,6 +63,13 @@ __attribute__((weak)) void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t fra
 
 __attribute__((weak)) void usbpods_usb_stream_stop(void)
 {
+}
+
+/* 主机改变 UAC2 rate/位深（SET_CUR 或 alt 切换）时通知 BT 层。 */
+__attribute__((weak)) void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
+{
+    (void)rate;
+    (void)bits;
 }
 
 /* ------------------------------------------------------------------ */
@@ -140,7 +149,7 @@ void usb_audio_get_format(uint32_t *rate, uint8_t *bits, uint8_t *channels)
     }
     if (bits != NULL)
     {
-        *bits = 24;
+        *bits = current_bits;
     }
     if (channels != NULL)
     {
@@ -166,17 +175,25 @@ static bool clock_get_request(uint8_t rhport, audio_control_request_t const *req
         }
         if (request->bRequest == AUDIO_CS_REQ_RANGE)
         {
-            audio_control_range_4_n_t(N_SAMPLE_RATES) rangef = {
-                .wNumSubRanges = tu_htole16(N_SAMPLE_RATES)
-            };
+            audio_control_range_4_n_t(N_SAMPLE_RATES) rangef;
+            const bool fs = (tud_speed_get() == TUSB_SPEED_FULL);
+            uint8_t count = 0U;
             for (uint8_t i = 0; i < N_SAMPLE_RATES; ++i)
             {
-                rangef.subrange[i].bMin = (int32_t)sample_rates[i];
-                rangef.subrange[i].bMax = (int32_t)sample_rates[i];
-                rangef.subrange[i].bRes = 0;
+                /* FS 无法承载 192k/24（1152 B/ms > 1023 B/ms）。 */
+                if (fs && sample_rates[i] == 192000U)
+                {
+                    continue;
+                }
+                rangef.subrange[count].bMin = (int32_t)sample_rates[i];
+                rangef.subrange[count].bMax = (int32_t)sample_rates[i];
+                rangef.subrange[count].bRes = 0;
+                ++count;
             }
+            rangef.wNumSubRanges = tu_htole16(count);
+            const uint16_t len = (uint16_t)(2U + count * sizeof(rangef.subrange[0]));
             return tud_audio_buffer_and_schedule_control_xfer(
-                rhport, (tusb_control_request_t const *)request, &rangef, sizeof(rangef));
+                rhport, (tusb_control_request_t const *)request, &rangef, len);
         }
     }
     else if (request->bControlSelector == AUDIO_CS_CTRL_CLK_VALID &&
@@ -203,12 +220,26 @@ static bool clock_set_request(uint8_t rhport, audio_control_request_t const *req
     {
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_4_t));
         const uint32_t requested = (uint32_t)((audio_control_cur_4_t const *)buf)->bCur;
-        if (requested != 96000U)
+        bool supported = false;
+        for (uint8_t i = 0; i < N_SAMPLE_RATES; ++i)
+        {
+            if (requested == sample_rates[i])
+            {
+                supported = true;
+                break;
+            }
+        }
+        if (supported && tud_speed_get() == TUSB_SPEED_FULL && requested == 192000U)
+        {
+            supported = false;
+        }
+        if (!supported)
         {
             ESP_LOGW(TAG, "reject sample rate %u", (unsigned)requested);
             return false;
         }
         current_sample_rate = requested;
+        usbpods_usb_format_changed(current_sample_rate, current_bits);
         return true;
     }
 
@@ -318,7 +349,21 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
     if (itf == ITF_NUM_AUDIO_STREAMING_SPK)
     {
         s_streaming = (alt != 0U);
-        ESP_LOGI(TAG, "AS alt=%u", alt);
+        if (alt == 2U)
+        {
+            current_bits = 16U;
+            current_bytes_per_sample = 2U;
+        }
+        else if (alt == 1U)
+        {
+            current_bits = 24U;
+            current_bytes_per_sample = 3U;
+        }
+        ESP_LOGI(TAG, "AS alt=%u bits=%u", alt, (unsigned)current_bits);
+        if (alt != 0U)
+        {
+            usbpods_usb_format_changed(current_sample_rate, current_bits);
+        }
     }
     return true;
 }
@@ -330,11 +375,12 @@ bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, tusb_control_request_t const 
     const uint8_t itf = tu_u16_low(tu_le16toh(p_request->wIndex));
     const uint8_t alt = tu_u16_low(tu_le16toh(p_request->wValue));
 
-    if (itf == ITF_NUM_AUDIO_STREAMING_SPK && alt == 0U)
+    if (itf == ITF_NUM_AUDIO_STREAMING_SPK)
     {
+        /* close 回调拿到的 alt 是新 alt；任何 alt 变化都先停流/清槽。 */
         s_streaming = false;
         usbpods_usb_stream_stop();
-        ESP_LOGI(TAG, "AS closed");
+        ESP_LOGI(TAG, "AS close/switch, new alt=%u", alt);
     }
     return true;
 }
@@ -345,7 +391,6 @@ bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received,
     (void)rhport;
     (void)func_id;
     (void)ep_out;
-    (void)cur_alt_setting;
 
     if (n_bytes_received > sizeof(spk_buf))
     {
@@ -356,8 +401,23 @@ bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received,
     s_rx_bytes += n;
     s_rx_packets++;
 
-    /* 24 bit 立体声：6 字节一帧 */
-    usbpods_usb_pcm_rx_s24((const uint8_t *)spk_buf, (size_t)n / 6U);
+    /* alt 1 = 24-bit（6 B/帧），alt 2 = 16-bit（4 B/帧）。 */
+    const uint8_t bytes_per_sample =
+        (cur_alt_setting == 2U) ? 2U : current_bytes_per_sample;
+    const uint8_t frame_bytes = (uint8_t)(bytes_per_sample * 2U);
+    if (frame_bytes == 0U)
+    {
+        return true;
+    }
+    const size_t frames = (size_t)n / frame_bytes;
+    if (bytes_per_sample == 2U)
+    {
+        usbpods_usb_pcm_rx((const int16_t *)spk_buf, frames);
+    }
+    else
+    {
+        usbpods_usb_pcm_rx_s24((const uint8_t *)spk_buf, frames);
+    }
     return true;
 }
 

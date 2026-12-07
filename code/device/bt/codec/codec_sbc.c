@@ -11,6 +11,7 @@
 #include "codec.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"   /* AUDIO_SLOT_COUNT_* */
+#include "device/usb/uac2.h"
 #include "service/settings/settings.h"
 
 static avdtp_stream_endpoint_t *stream_endpoint_sbc;
@@ -193,7 +194,7 @@ void codec_sbc_on_configuration(const uint8_t *packet){
     }
     dump_sbc_configuration(sbc_configuration);
 
-    configure_sample_rate(sc.sampling_frequency);
+    configure_sample_rate(sbc_configuration.sampling_frequency);
     btstack_sbc_encoder_init(&sbc_encoder_state, SBC_MODE_STANDARD, 
         sbc_configuration.block_length, sbc_configuration.subbands, 
         sbc_configuration.allocation_method, sbc_configuration.sampling_frequency, 
@@ -230,8 +231,13 @@ static uint8_t sbc_configure(void){
         stream_endpoint_sbc->media_codec_configuration_len  = sizeof(local_stream_endpoint_sbc_media_codec_configuration);
     }
     avdtp_source_register_delay_reporting_category(avdtp_local_seid(stream_endpoint_sbc));
-    avdtp_set_preferred_sampling_frequency(stream_endpoint_sbc,
-        (settings()->usbset & USBSET_RATE44) ? 44100 : 48000);
+    {
+        uint32_t usb_rate = 0U;
+        usb_audio_get_format(&usb_rate, NULL, NULL);
+        const uint32_t preferred =
+            (usb_rate == 44100U || usb_rate == 88200U || usb_rate == 176400U) ? 44100U : 48000U;
+        avdtp_set_preferred_sampling_frequency(stream_endpoint_sbc, preferred);
+    }
     /* JOINT stereo, not plain stereo: at the same bitpool it codes the
        correlated part of the image once (M/S per subband) instead of twice,
        so it is strictly better on normal music — and it is what Android,

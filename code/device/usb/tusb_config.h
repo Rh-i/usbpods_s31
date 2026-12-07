@@ -50,20 +50,23 @@ extern "C" {
 
 /* 143：与 usb_descriptors.c 的 _Static_assert 一致；不在这里 include
    usb_descriptors.h，避免 tusb_config.h 在 usbd.h 之前被包含时的宏顺序问题。 */
-#define CFG_TUD_AUDIO_FUNC_1_DESC_LEN                                143
+#define CFG_TUD_AUDIO_FUNC_1_DESC_LEN                                189
 
-#define CFG_TUD_AUDIO_FUNC_1_N_FORMATS                               1
-#define CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE                         96000
+#define CFG_TUD_AUDIO_FUNC_1_N_FORMATS                               2
+#define CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE                         192000
 #define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX                           0
 #define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX                           2
 #define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX          3
 #define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_RESOLUTION_RX                  24
+#define CFG_TUD_AUDIO_FUNC_1_FORMAT_2_N_BYTES_PER_SAMPLE_RX          2
+#define CFG_TUD_AUDIO_FUNC_1_FORMAT_2_RESOLUTION_RX                  16
 
 #define CFG_TUD_AUDIO_ENABLE_EP_IN                                   0
 #define CFG_TUD_AUDIO_ENABLE_EP_OUT                                  1
 #define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP                             0
 
 #define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT                      612
+#define CFG_TUD_AUDIO_FUNC_1_FORMAT_2_EP_SZ_OUT                      388
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX                           612
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ                        1224
 #define CFG_TUD_AUDIO_FUNC_1_N_AS_INT                                1
