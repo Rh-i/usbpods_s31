@@ -14,8 +14,8 @@
 #define AUDIO_SLOT_COUNT_ELD      6 // AAC-ELD: 480 samples/slot, 6*10ms = 60ms buffer
 #define AUDIO_SLOT_COUNT_ELD_320  9 // 320 kbps: bigger AUs need TX-jitter headroom — 90ms
 #define AUDIO_SLOT_COUNT_ELD_GAME 4 // gaming mode: latency first — 40ms
-#define AUDIO_SLOT_COUNT_LDAC  32   // LDAC: 128 samples/slot, 32*1.33ms(96k) = 42.7ms buffer
-#define AUDIO_SLOT_COUNT_MAX   32   // pool size = max of all above. 24 sized the
+#define AUDIO_SLOT_COUNT_LDAC  64   // LDAC: 128 samples/slot, 64*1.33ms(96k) = 85ms buffer
+#define AUDIO_SLOT_COUNT_MAX   64   // pool size = max of all above. 24 sized the
                                     // pool at 96 KB for a slot shape no codec
                                     // uses (AAC 16x1024 is the real max) —
                                     // trimmed 32 KB to fund the relay AAC
@@ -98,9 +98,13 @@ void a2dp_source_set_ldac_enabled(bool enabled);
 /** @brief 设置 LDAC 码率 330/660/990；运行中的流由 pump tick 实时切换 */
 void a2dp_source_set_ldac_quality(uint16_t kbps);
 
+/** @brief 当前编码采样率（Hz） */
+int a2dp_source_current_sample_rate(void);
+
 /** @brief 诊断计数器 */
 uint32_t a2dp_source_tx_packets(void);
 uint32_t a2dp_source_push_drops(void);
+uint32_t a2dp_source_send_failures(void);
 
 /** @brief 扫描结果回调（在 BTstack 任务上下文调用） */
 typedef void (*a2dp_source_scan_cb_t)(const uint8_t mac[6], const char *name,

@@ -11,8 +11,8 @@ idf_component_register(
         "${CMAKE_CURRENT_LIST_DIR}/../../third_party/ldacBT/libldac/abr/inc"
 )
 
-# 与上游 LDAC_SOFT_FLOAT=ON 对齐：S31 是 RISC-V，固定点实现最稳。
+# S31 上固定点比 float 快（实测 96k/990 float 丢帧更多），保持固定点。
 target_compile_definitions(${COMPONENT_LIB} PRIVATE _32BIT_FIXED_POINT)
 
-# 第三方源码不按本工程的 -Werror 标准要求。
-target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error)
+# 第三方源码不按本工程的 -Werror 标准要求；-O3 给 96k/990 多留一点余量。
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error -O3)

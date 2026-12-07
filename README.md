@@ -1,19 +1,22 @@
 # USBPods S31
 
-ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。电脑通过 USB 播放的 48 kHz / 16 bit
-立体声 PCM，经 SBC、AAC-LC 或 LDAC 编码后由经典蓝牙 A2DP Source 送到耳机；耳机 AVRCP
-按键回传为 USB HID 消费类媒体键。
+ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。电脑通过 USB 播放 **96 kHz / 24 bit**
+立体声 PCM：LDAC 路径原样使用 96k/24；SBC/AAC 路径在固件里降采样到 48k/16。
+编码后由经典蓝牙 A2DP Source 送到耳机；耳机 AVRCP 按键回传为 USB HID 消费类媒体键。
 
 当前版本在原有 SBC/AAC 基础上增加了：
 
 - **4 个固定耳机配对槽位**：保存 4 副耳机的 MAC、名称和链路密钥，界面里自主选择配对/连接；
   同一时间只连接 1 副耳机；
 - **Linux Python3 TUI**：扫描、配对、切换槽位、断开、忘记、重命名、查看状态与 NVS 占用；
-- **Sony LDAC**：330/660/990 kbps，可在运行中通过 TUI 或控制台切换（WF-1000XM4 已验证）；
+- **Sony LDAC**：96k/24 S24 输入，330/660/990 kbps、支持 AUTO/ABR 自动码率；
+- **实时遥测**：USB 格式、编码采样率/码率、是否达到 990 上限、CPU0/CPU1 占用、TX 功率；
+- **TX 功率可配**：固定 4/8/12/18 dBm 或自动（芯片范围 -18..+18 dBm）；
 - **机器可读控制台事件**：`EVT SCAN` / `EVT SCAN_END` / `EVT STATE` / `EVT PAIR`。
 
 > 本 README 只声明已经实测的状态：SBC、AAC-LC 在 AirPods Pro 2 上已完成长期测试。
-> LDAC 已在 WF-1000XM4 上验证 330/660/990 实时切换；远距离受射频/吞吐限制，330 最稳。
+> LDAC 已在 WF-1000XM4 上验证：96k/24 输入下 660/330 稳定；990 受单任务编码吞吐限制，
+> 会出现丢帧/断续。远距离 330 最稳，日常建议 660。
 > LHDC / aptX / Apple AAC-ELD 尚未接入，见文末“后续待办”。
 
 ---
@@ -62,7 +65,7 @@ TUI 需要终端（curses），Python ≥ 3.10，**不需要 pyserial/textual/ri
 sudo usermod -aG dialout,plugdev "$USER"   # 重新登录
 ```
 
-当前构建产物约 1.25 MB，4 MB factory 分区剩余约 70%。
+当前构建产物约 1.26 MB，4 MB factory 分区剩余约 70%。
 
 ---
 
@@ -126,6 +129,7 @@ connect <n>
 | `help` | 命令列表 |
 | `status` | `status: connected=.. handle=.. slot=.. mac=.. codec=.. vol=.. stream=.. playing=..` |
 | `stats` | `tx_pkts` / `push_drops` |
+| `metrics` | CPU0/CPU1、USB 采样率/位深、编码采样率、实时 kbps、LDAC 模式、TX 功率 |
 | `store` | NVS 统计与槽位/链路密钥占用估算 |
 | `slots` | 4 行 `SLOT <n> used=.. cur=.. mac=.. name=..` |
 | `scan` | 手动扫描约 13 秒；只上报，不自动连接/保存 |
@@ -138,7 +142,8 @@ connect <n>
 | `list` | 原有 MRU 列表（`settings.saved[]`） |
 | `codec aac on\|off` | 下一次连接是否启用 AAC-LC；SBC 永远可用 |
 | `codec ldac on\|off` | 下一次连接是否启用 LDAC；SBC 永远可用 |
-| `ldac 330\|660\|990` | 设置 LDAC 码率；运行中的流实时切换（EQMID），下次连接也沿用 |
+| `ldac auto\|330\|660\|990` | 设置 LDAC 码率；`auto` 为 ABR 自动码率；运行中的流实时切换，下次连接也沿用 |
+| `txpower auto\|<dBm>` | 设置新 ACL 的 TX 功率；`auto` 使用芯片全范围 |
 | `disconnect` | 用户主动断开，之后不自动重连 |
 | `vol <0-127>` | AVRCP 绝对音量 |
 | `factory` | 擦除整个 NVS 分区并重启（无确认，TUI 默认不提供） |
@@ -170,15 +175,16 @@ python3 tools/usbpods_tui/usbpods_tui.py
 
 ```text
 USBPods S31  /dev/ttyACM0  [已连接]
-槽位 1  MAC 20:15:82:E2:9C:71  编码 AAC  音量 100  码流 0
+槽位 2  MAC AC:80:0A:32:37:A7  编码 LDAC  LDAC 660  音量 100  码流 1
+USB 96k/24bit/2ch  编码 96k  流 660kbps / 上限 990  CPU0 30%  CPU1 48%  TX 12dBm
 配对槽位（焦点）              扫描结果
-> 1 * AirPods Pro 2 ...       ZHAO          30:F6:EF:F8:63:8E
-  2   （空）                  Wireless Con  D0:56:81:A2:3A:36
+> 1   AirPods Pro 2 ...        （按 s 开始扫描）
+  2 * WF-1000XM4 ...
   3   （空）
   4   （空）
-存储：NVS 已用 104/2016 条，空闲 1912；槽位表 164 B；链路密钥约 67 B
+存储：NVS 已用 110/2016 条，空闲 1906；槽位表 164 B；链路密钥约 134 B
 日志
-[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]选槽/配对 [g]连接 [d]断开 [f]忘记 [r]改名 [c]AAC [l]LDAC [k]LDAC开关 [s]扫描 [h]帮助 [q]退出
+[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]选槽/配对 [g]连接 [d]断开 [f]忘记 [r]改名 [c]AAC [l]LDAC [k]LDAC开关 [t]TX功率 [s]扫描 [h]帮助 [q]退出
 ```
 
 **首次配对一副新耳机（先选槽位，再选扫描结果）**
@@ -214,8 +220,9 @@ USBPods S31  /dev/ttyACM0  [已连接]
 | `f` | 忘记当前槽位（按 `y` 确认，会删除链路密钥） |
 | `r` | 重命名当前槽位 |
 | `c` | 切换 AAC 开/关（下次连接生效） |
-| `l` | 切换 LDAC 码率 330/660/990（运行中生效） |
+| `l` | 切换 LDAC 码率 自动/330/660/990（运行中生效） |
 | `k` | 开关 LDAC（下次连接生效） |
+| `t` | 切换 TX 功率 自动/18/12/8/4 dBm（下次连接生效） |
 | `i` | 立即刷新 |
 | `h` | 打开中文帮助 |
 | `q` | 退出 |
@@ -397,16 +404,19 @@ slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
 ## 6. 运行时数据流
 
 ```text
-USB 主机 48 kHz/16 bit/立体声
-  │  1 ms 等时 OUT（196 B）
+USB 主机 96 kHz/24 bit/立体声（S24_3LE，612 B/ms）
+  │  1 ms 等时 OUT
   ▼
 TinyUSB UAC2 回调（usb_task）
   ▼
-audio_slot_push_samples()          32 KB PCM slot 池（SBC 128 / AAC 1024 samples/slot）
+usbpods_usb_pcm_rx_s24()
+  ├─ LDAC：原样进入 24-bit slot（128 samples/slot）
+  └─ SBC/AAC：2:1 降到 48k + 24→16 bit，再进 16-bit slot
   ▼
 BTstack 任务 audio_pump
   ▼
-codec_registry（AAC-LC → SBC）
+codec_registry（LDAC → AAC-LC → SBC）
+  ├─ LDAC：S24、96k、128 samples/encode LSU、RTP timestamp += 256/帧；ABR 可 990→660→492→396→330
   ├─ SBC：BTstack SBC encoder → RTP timestamp += 128/帧，10 ms 泵
   └─ AAC：FDK-AAC CBR/LATM → RTP timestamp += 1024/帧，5 ms 泵
   ▼
@@ -493,8 +503,9 @@ git submodule update --init --recursive
 ## 10. 已知限制
 
 1. **同一时间只连接 1 副耳机**；4 个是配对槽位，不是 4 路并发音频。
-2. **44.1 kHz 路径未打通**：UAC2 只接受 48 kHz；代码中 `configure_sample_rate(sc.sampling_frequency)`
-   的 `sc` 未赋值，编码泵信用硬编码 48000。
+2. **UAC2 固定 96k/24**：SBC/AAC 在固件里降采样到 48k/16；不再提供 48k/16 的 USB 输入。
+   原 44.1 kHz 路径未打通（`configure_sample_rate(sc.sampling_frequency)` 的 `sc` 未赋值）；
+   当前编码泵信用已按 `s_current_sample_rate` 计算。
 3. **AVRCP 音量通知未启用**：耳机侧调音量的回传没有调用
    `avrcp_controller_enable_notification(VOLUME_CHANGED)`；USB 主机音量也不联动 AVRCP。
    控制台/TUI 的 `vol` 仍可下发。
@@ -508,8 +519,8 @@ git submodule update --init --recursive
 9. 扫描结果无 RSSI（inquiry 已开 RSSI/EIR，但回调暂未取）。
 10. **LDAC 需要耳机侧开启**：WF-1000XM4 等 Sony 耳机必须在 Headphones Connect 里把
     “蓝牙连接质量”设为“音质优先/LDAC”，耳机才会通告 LDAC SEP；否则只通告 SBC/AAC。
-    LDAC 330/660/990 可在运行中切换；实测 990 在 1 m 外会断，660/330 在 3 m 以上仍比较稳定。
-    日常建议 660，极限距离用 330。
+    LDAC 330/660/990 可在运行中切换；96k/24 下 660/330 稳定，990 受单任务编码吞吐限制
+    会丢帧/断续；远距离 330 最稳。日常建议 660。
 11. **固件不发送 HFP/电池数据**：`get_avrcp_battery()` 固定返回 -1，S31 构建也没有
     HFP 电池 SLC。耳机播报“电池已充满”来自耳机/充电盒自身状态（常见于某只耳机在盒中
     充电），不是适配器发错数据。
@@ -524,11 +535,17 @@ git submodule update --init --recursive
 
 ## 11. 编解码器状态与后续待办
 
-**已接入：LDAC（Sony）**。`codec_ldac.c` + `components/ldac` 编译 libldac/ldacBT，
-AVDTP vendor `0x012D` / codec `0x00AA`；330/660/990 kbps 可在运行中通过 EQMID 切换，
-下次连接沿用。已在 WF-1000XM4 上验证三种码率的实时切换；32 槽 PCM 缓冲下近距离
-`push_drops=0`。实测距离表现：**990 在 1 m 外会断；660 和 330 在 3 m 以上仍比较稳定**。
-日常建议 660，极限距离用 330，990 只用于近距离。
+**已接入：LDAC（Sony）**。`codec_ldac.c` + `components/ldac` 编译 libldac/ldacBT 与
+ABR，AVDTP vendor `0x012D` / codec `0x00AA`；输入为 UAC2 **96k/24（S24_3LE）**，
+LDAC 原生 96 kHz；330/660/990 可在运行中通过 EQMID 切换，`auto` 走 Sony ABR。
+64 槽 PCM 缓冲、多帧打包和发送后补编码已开启。
+
+实测（WF-1000XM4，96k/24）：
+
+- **660 / 330：稳定**，`push_drops=0`，3 m 以上仍可用；
+- **990：96k 下丢帧/断续**（单任务编码吞吐不足，`send_fails=0`），ABR 会自动降到
+  660/492/396/330；日常建议 660，极限距离 330。
+- 48k/990 近距离曾可用；96k/990 是目前硬件/单任务架构的上限。
 
 调试中还修复/加强了：
 

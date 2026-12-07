@@ -321,8 +321,11 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
     int          total_samples_read                = 0;
     unsigned int num_audio_samples_per_ldac_buffer = LDACBT_ENC_LSU;
     int          consumed;
-    int          encoded = 0;
+    int          encoded;
     int          frames;
+    int          total_frames = 0;
+    int          last_frame_size = 0;
+    uint16_t     count = 0;
 
     /* 上一包还在等 CAN_SEND 时不能再编码，否则会把多个 LDAC 包
        拼进同一个 codec_storage，超过 MTU 后耳机只解出单声道/断链。 */
@@ -330,11 +333,24 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
         return 0;
     }
 
-    while (context->samples_ready >= num_audio_samples_per_ldac_buffer && encoded == 0) {
+    const int max_payload =
+        (context->max_media_payload_size > 0 && context->max_media_payload_size <= 1024)
+            ? context->max_media_payload_size : 883;
+
+    /* 尽量把多个 LDAC 帧打进一个 A2DP 包：96k/990 下每帧约 330 B，
+       一包 2 帧可把包率从 ~375/s 降到 ~188/s，避开控制器/空口包率上限。 */
+    while (context->samples_ready >= num_audio_samples_per_ldac_buffer) {
+        if (count > 0U && (int)count + 1 + last_frame_size > max_payload) {
+            break;
+        }
 
         uint8_t slot_idx;
-        if (!audio_slot_pop(&slot_idx)) break;
+        if (!audio_slot_pop(&slot_idx)) {
+            break;
+        }
 
+        encoded = 0;
+        frames  = 0;
         if (ldacBT_encode(handleLDAC, audio_slot_data_bytes(slot_idx), &consumed,
                           s_ldac_out, &encoded, &frames) != 0) {
             printf("LDAC encoding error: %d\n", ldacBT_get_error_code(handleLDAC));
@@ -343,28 +359,31 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
         }
         consumed = consumed / (3 * ldac_configuration.num_channels);
         total_samples_read += consumed;
-
-        if (encoded > 0) {
-            /* 只有真正编码出 LDAC 帧后才预留 1 字节帧数头。
-               否则会出现 frames=0、len=1 的空包，打乱耳机解码时序。 */
-            if (context->codec_storage_count == 0U) {
-                context->codec_storage_count = 1U;
-            }
-            if ((uint32_t)context->codec_storage_count + (uint32_t)encoded <=
-                sizeof(context->codec_storage)) {
-                memcpy(&context->codec_storage[context->codec_storage_count],
-                       s_ldac_out, (size_t)encoded);
-                context->codec_storage_count += (uint16_t)encoded;
-                context->codec_num_frames += (uint16_t)frames;
-            } else {
-                printf("LDAC: payload overflow (%u + %d > %u)\n",
-                       (unsigned)context->codec_storage_count, encoded,
-                       (unsigned)sizeof(context->codec_storage));
-            }
-        }
         context->samples_ready -= consumed;
 
+        if (encoded > 0) {
+            if (count == 0U) {
+                count = 1U; /* 1 字节帧数头 */
+            }
+            if ((int)count + encoded > max_payload ||
+                (uint32_t)count + (uint32_t)encoded > sizeof(context->codec_storage)) {
+                printf("LDAC: payload overflow (%u + %d > %d)\n",
+                       (unsigned)count, encoded, max_payload);
+                audio_slot_release(slot_idx);
+                break;
+            }
+            memcpy(&context->codec_storage[count], s_ldac_out, (size_t)encoded);
+            count = (uint16_t)(count + encoded);
+            total_frames += frames;
+            last_frame_size = encoded;
+        }
+
         audio_slot_release(slot_idx);
+    }
+
+    if (count > 0U) {
+        context->codec_storage_count = count;
+        context->codec_num_frames = (uint16_t)total_frames;
     }
 
     return total_samples_read;

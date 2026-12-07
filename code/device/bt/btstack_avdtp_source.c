@@ -62,6 +62,7 @@ bool    eld_resample;
 int16_t eld_rs_buf[960];
 
 uint32_t      src_tx_pkts;
+uint32_t      src_send_fails;
 uint32_t      src_splice_last_ms;
 volatile bool src_auto_kick_pending;
 bool          src_proto_log;
@@ -261,7 +262,7 @@ static uint8_t s_sdp_avrcp_ct_buf[150];
 
 /* ==================== PCM slot 池 ==================== */
 
-#define SLOT_ARENA_INT16 16384   /* 32 KB：SBC 64×128 或 AAC 8×1024 */
+#define SLOT_ARENA_INT16 24576   /* 48 KB：LDAC 96k/24 可放 64×128 samples */
 
 static int16_t           s_pcm_arena[SLOT_ARENA_INT16];
 static uint16_t          s_slot_samples = 128;  /* samples per channel */
@@ -968,6 +969,11 @@ void a2dp_source_set_ldac_quality(uint16_t kbps)
 #endif
 }
 
+int a2dp_source_current_sample_rate(void)
+{
+    return get_current_sample_rate();
+}
+
 uint32_t a2dp_source_tx_packets(void)
 {
     return src_tx_pkts;
@@ -999,7 +1005,7 @@ static void audio_pump(btstack_timer_source_t *ts)
     s_last_pump_ms = now;
 
     uint32_t add = (elapsed * (uint32_t)s_current_sample_rate) / 1000U;
-    const uint32_t max_credit = (uint32_t)s_current_sample_rate / 20U; /* 50 ms 上限 */
+    const uint32_t max_credit = (uint32_t)s_current_sample_rate / 10U; /* 100 ms 上限 */
     media_tracker.samples_ready += add;
     if (media_tracker.samples_ready > max_credit)
     {
@@ -1520,6 +1526,20 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             if (ops != NULL && ops->send != NULL && media_tracker.codec_ready_to_send != 0U)
             {
                 ops->send();
+
+                /* LDAC 96k/990：发送完成后立刻补编码下一包，避免只靠 1 ms
+                   定时器、被 HCI 事件挤掉后周期性少发。 */
+                if (cur_codec == CODEC_ID_LDAC && ops->fill != NULL &&
+                    media_tracker.codec_ready_to_send == 0U)
+                {
+                    (void)ops->fill(&media_tracker);
+                    if (media_tracker.codec_storage_count > 0U)
+                    {
+                        media_tracker.codec_ready_to_send = 1U;
+                        a2dp_source_stream_endpoint_request_can_send_now(
+                            media_tracker.avdtp_cid, media_tracker.local_seid);
+                    }
+                }
             }
             break;
         }
@@ -2189,6 +2209,15 @@ void a2dp_source_note_send(uint8_t rc)
     {
         ++src_tx_pkts;
     }
+    else
+    {
+        ++src_send_fails;
+    }
+}
+
+uint32_t a2dp_source_send_failures(void)
+{
+    return src_send_fails;
 }
 
 void gap_start_scanning(void)

@@ -247,6 +247,7 @@ class App:
         self.usb_rate = 0
         self.usb_bits = 0
         self.usb_ch = 0
+        self.codec_rate = 0
         self.cpu0 = 0
         self.cpu1 = 0
         self.tx_auto = True
@@ -432,6 +433,7 @@ class App:
             self.usb_rate = int(kv.get("usb_rate", "0"))
             self.usb_bits = int(kv.get("usb_bits", "0"))
             self.usb_ch = int(kv.get("usb_ch", "0"))
+            self.codec_rate = int(kv.get("codec_rate", "0"))
             self.kbps = int(kv.get("kbps", "0"))
             self.ldac_mode = int(kv.get("ldac_mode", str(self.ldac_mode)))
         except ValueError:
@@ -705,9 +707,10 @@ class App:
 
         usb = ("--" if self.usb_rate == 0
                else f"{self.usb_rate // 1000}k/{self.usb_bits}bit/{self.usb_ch}ch")
+        codec_rate = "--" if self.codec_rate == 0 else f"{self.codec_rate // 1000}k"
         limit = 990 if self.codec == "LDAC" else 0
         line3 = (
-            f"USB {usb}  流 {self.kbps}kbps"
+            f"USB {usb}  编码 {codec_rate}  流 {self.kbps}kbps"
             + (f" / 上限 {limit}" if limit else "")
             + f"  CPU0 {self.cpu0}%  CPU1 {self.cpu1}%  "
             + (f"TX 自动" if self.tx_auto else f"TX {self.tx_dbm}dBm")

@@ -156,9 +156,10 @@ static void handle_line(char *line)
 
     if (strcmp(line, "stats") == 0)
     {
-        console_printf("stats: tx_pkts=%lu push_drops=%lu\r\n",
+        console_printf("stats: tx_pkts=%lu push_drops=%lu send_fails=%lu\r\n",
                        (unsigned long)a2dp_source_tx_packets(),
-                       (unsigned long)a2dp_source_push_drops());
+                       (unsigned long)a2dp_source_push_drops(),
+                       (unsigned long)a2dp_source_send_failures());
         return;
     }
 
@@ -170,6 +171,7 @@ static void handle_line(char *line)
         usb_audio_get_format(&usb_rate, &usb_bits, &usb_ch);
 
         const uint8_t codec = get_cur_codec();
+        const int codec_rate = a2dp_source_current_sample_rate();
         int kbps = 0;
 #ifdef HAVE_LDAC
         if (codec == CODEC_ID_LDAC)
@@ -195,13 +197,14 @@ static void handle_line(char *line)
         {
             snprintf(txpwr, sizeof(txpwr), "%d", (int)tx_power_dbm());
         }
-        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u kbps=%d ldac_mode=%d txpwr=%s\r\n",
+        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u codec_rate=%d kbps=%d ldac_mode=%d txpwr=%s\r\n",
                        (unsigned)cpu_stats_core0(),
                        (unsigned)cpu_stats_core1(),
                        (unsigned long)usb_rate,
                        (unsigned)usb_bits,
                        (unsigned)usb_ch,
                        (unsigned)codec,
+                       codec_rate,
                        kbps,
                        ldac_mode,
                        txpwr);
