@@ -508,7 +508,8 @@ git submodule update --init --recursive
 9. 扫描结果无 RSSI（inquiry 已开 RSSI/EIR，但回调暂未取）。
 10. **LDAC 需要耳机侧开启**：WF-1000XM4 等 Sony 耳机必须在 Headphones Connect 里把
     “蓝牙连接质量”设为“音质优先/LDAC”，耳机才会通告 LDAC SEP；否则只通告 SBC/AAC。
-    LDAC 330/660/990 可在运行中切换；远距离受射频/吞吐限制，330 最稳。
+    LDAC 330/660/990 可在运行中切换；实测 990 在 1 m 外会断，660/330 在 3 m 以上仍比较稳定。
+    日常建议 660，极限距离用 330。
 11. **固件不发送 HFP/电池数据**：`get_avrcp_battery()` 固定返回 -1，S31 构建也没有
     HFP 电池 SLC。耳机播报“电池已充满”来自耳机/充电盒自身状态（常见于某只耳机在盒中
     充电），不是适配器发错数据。
@@ -526,7 +527,8 @@ git submodule update --init --recursive
 **已接入：LDAC（Sony）**。`codec_ldac.c` + `components/ldac` 编译 libldac/ldacBT，
 AVDTP vendor `0x012D` / codec `0x00AA`；330/660/990 kbps 可在运行中通过 EQMID 切换，
 下次连接沿用。已在 WF-1000XM4 上验证三种码率的实时切换；32 槽 PCM 缓冲下近距离
-`push_drops=0`。远距离（约 1 m 外）受射频/吞吐限制，330 最稳，660/990 更容易断续。
+`push_drops=0`。实测距离表现：**990 在 1 m 外会断；660 和 330 在 3 m 以上仍比较稳定**。
+日常建议 660，极限距离用 330，990 只用于近距离。
 
 调试中还修复/加强了：
 
