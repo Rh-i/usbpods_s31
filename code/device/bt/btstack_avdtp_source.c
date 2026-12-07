@@ -166,9 +166,10 @@ static const char *codec_label(uint8_t id)
 {
     switch (id)
     {
-        case CODEC_ID_SBC: return "SBC";
-        case CODEC_ID_AAC: return "AAC";
-        default:           return "none";
+        case CODEC_ID_SBC:  return "SBC";
+        case CODEC_ID_AAC:  return "AAC";
+        case CODEC_ID_LDAC: return "LDAC";
+        default:            return "none";
     }
 }
 
@@ -694,12 +695,17 @@ void bt_link_tx_power(uint16_t con_handle, int8_t dbm)
 
 uint32_t get_vendor_id(const uint8_t *codec_info)
 {
-    return ((uint32_t)codec_info[0] << 16) | ((uint32_t)codec_info[1] << 8) | codec_info[2];
+    /* A2DP vendor ID: 4 bytes little-endian (Sony LDAC = 0x0000012D). */
+    return (uint32_t)codec_info[0] |
+           ((uint32_t)codec_info[1] << 8) |
+           ((uint32_t)codec_info[2] << 16) |
+           ((uint32_t)codec_info[3] << 24);
 }
 
 uint16_t get_codec_id(const uint8_t *codec_info)
 {
-    return (uint16_t)(((uint16_t)codec_info[3] << 8) | codec_info[4]);
+    /* Codec ID follows the 4-byte vendor ID, little-endian (LDAC = 0x00AA). */
+    return (uint16_t)((uint16_t)codec_info[4] | ((uint16_t)codec_info[5] << 8));
 }
 
 /* ==================== SBC 选择 ==================== */
@@ -823,6 +829,35 @@ void a2dp_source_set_aac_enabled(bool enabled)
     settings_mark_dirty();
 }
 
+void a2dp_source_set_ldac_enabled(bool enabled)
+{
+    if (enabled)
+    {
+        settings()->codec_dis &= (uint8_t)~(1U << CODEC_ID_LDAC);
+    }
+    else
+    {
+        settings()->codec_dis |= (uint8_t)(1U << CODEC_ID_LDAC);
+    }
+    settings_mark_dirty();
+}
+
+void a2dp_source_set_ldac_quality(uint16_t kbps)
+{
+    uint8_t q;
+    switch (kbps)
+    {
+        case 330: q = 1U; break;   /* LDACBT_EQMID_MQ */
+        case 990: q = 3U; break;   /* LDACBT_EQMID_HQ */
+        default:  q = 2U; break;   /* LDACBT_EQMID_SQ = 660 */
+    }
+    settings()->ldac_quality = q;
+    settings_mark_dirty();
+#ifdef HAVE_LDAC
+    codec_ldac_request_quality(q);
+#endif
+}
+
 uint32_t a2dp_source_tx_packets(void)
 {
     return src_tx_pkts;
@@ -859,6 +894,11 @@ static void audio_pump(btstack_timer_source_t *ts)
     {
         media_tracker.samples_ready = 2400U;
     }
+
+#ifdef HAVE_LDAC
+    /* 运行中切换 LDAC 330/660/990（EQMID 随 LDAC 帧头下发）。 */
+    codec_ldac_tick();
+#endif
 
     const codec_ops_t *ops = codec_by_id(cur_codec);
     if (ops != NULL && ops->fill != NULL)
@@ -983,6 +1023,7 @@ static void media_codec_capability(const uint8_t *packet, uint16_t size)
 {
     const uint8_t seid  = avdtp_subevent_signaling_media_codec_sbc_capability_get_remote_seid(packet);
     const int     index = find_remote_seid(seid);
+    printf("AVDTP SBC capability: seid=%u\n", (unsigned)seid);
 
     if (index < 0)
     {
@@ -1112,6 +1153,10 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             selected_remote_sep_index = 0U;
             s_caps_index            = 0U;
             s_connected             = true;
+#ifdef HAVE_LDAC
+            /* 新链路：清掉上一副耳机留下的 LDAC capability 标记。 */
+            codec_ldac_note_capability(false);
+#endif
             avdtp_source_discover_stream_endpoints(media_tracker.avdtp_cid);
             printf("AVDTP signaling up, cid 0x%04x\n", media_tracker.avdtp_cid);
 
@@ -1156,6 +1201,9 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             sep->media_type = avdtp_subevent_signaling_sep_found_get_media_type(packet);
             sep->type       = avdtp_subevent_signaling_sep_found_get_sep_type(packet);
 
+            printf("AVDTP SEP: seid=%u type=%u in_use=%u media=%u\n",
+                   (unsigned)sep->seid, (unsigned)sep->type,
+                   (unsigned)sep->in_use, (unsigned)sep->media_type);
             if (sep->type == AVDTP_SINK)
             {
                 remote_seps[num_remote_seps].have_media_codec_apabilities = false;
@@ -1203,6 +1251,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
         {
             const uint8_t seid = avdtp_subevent_signaling_media_codec_mpeg_aac_capability_get_remote_seid(packet);
             const int     index = find_remote_seid(seid);
+            printf("AVDTP AAC capability: seid=%u\n", (unsigned)seid);
             if (index >= 0)
             {
                 uint16_t copy = size;
@@ -1224,11 +1273,73 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             break;
 #endif
 
+        case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CAPABILITY:
+        {
+            const uint8_t seid  = avdtp_subevent_signaling_media_codec_other_capability_get_remote_seid(packet);
+            const int     index = find_remote_seid(seid);
+            if (index < 0)
+            {
+                break;
+            }
+
+            uint16_t copy = size;
+            if (copy > sizeof(remote_seps[index].media_codec_event))
+            {
+                copy = sizeof(remote_seps[index].media_codec_event);
+            }
+            memcpy(remote_seps[index].media_codec_event, packet, copy);
+            remote_seps[index].sep.capabilities.media_codec.media_codec_type = AVDTP_CODEC_NON_A2DP;
+            remote_seps[index].have_media_codec_apabilities = true;
+
+            const uint8_t *info = avdtp_subevent_signaling_media_codec_other_capability_get_media_codec_information(packet);
+            const uint16_t len  = avdtp_subevent_signaling_media_codec_other_capability_get_media_codec_information_len(packet);
+            printf("AVDTP OTHER capability: seid=%u len=%u\n", (unsigned)seid, (unsigned)len);
+            if (len >= 6U)
+            {
+                const uint32_t vendor = get_vendor_id(info);
+                const uint16_t codec  = get_codec_id(info);
+                remote_seps[index].vendor_id = vendor;
+                remote_seps[index].codec_id  = codec;
+#ifdef HAVE_LDAC
+                if (codec_ldac_matches(vendor, codec))
+                {
+                    codec_ldac_note_capability(true);
+                    printf("LDAC capability: remote seid %u, info %u bytes\n",
+                           (unsigned)seid, (unsigned)len);
+                    break;
+                }
+#endif
+                printf("A2DP: OTHER capability vendor=0x%08lx codec=0x%04x (ignored)\n",
+                       (unsigned long)vendor, (unsigned)codec);
+            }
+            break;
+        }
+
         case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AUDIO_CONFIGURATION:
         case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_ATRAC_CONFIGURATION:
-        case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION:
-            printf("A2DP: codec configuration ignored (V1 SBC/AAC only)\n");
+            printf("A2DP: codec configuration ignored (V1 SBC/AAC/LDAC only)\n");
             break;
+
+        case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION:
+        {
+            const uint8_t *info = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information(packet);
+            const uint16_t len  = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information_len(packet);
+            if (len >= 6U)
+            {
+                const uint32_t vendor = get_vendor_id(info);
+                const uint16_t codec  = get_codec_id(info);
+#ifdef HAVE_LDAC
+                if (codec_ldac_matches(vendor, codec))
+                {
+                    codec_ldac_on_configuration(packet);
+                    break;
+                }
+#endif
+                printf("A2DP: OTHER configuration ignored (vendor 0x%08lx codec 0x%04x)\n",
+                       (unsigned long)vendor, (unsigned)codec);
+            }
+            break;
+        }
 
         case AVDTP_SUBEVENT_STREAMING_CONNECTION_ESTABLISHED:
         {
@@ -1247,6 +1358,10 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                                                            media_tracker.local_seid);
                 media_tracker.max_media_payload_size = (m >= 0x290 && m <= 1024) ? m : 0x290;
             }
+#ifdef HAVE_LDAC
+            /* 媒体 MTU 已知：LDAC 重新计算打包预算。 */
+            codec_ldac_on_media_open();
+#endif
 
             printf("A2DP: media channel up, starting stream\n");
             s_stream_start_pending  = true;

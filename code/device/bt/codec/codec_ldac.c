@@ -12,7 +12,7 @@
 #include "codec.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"   /* AUDIO_SLOT_COUNT_* */
-#include "../../settings.h"
+#include "service/settings/settings.h"
 
 #define A2DP_CODEC_VENDOR_ID_SONY 0x12d
 #define A2DP_SONY_CODEC_LDAC      0xaa

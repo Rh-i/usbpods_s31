@@ -240,6 +240,8 @@ class App:
         self.codec = "none"
         self.volume = 0
         self.stream = 0
+        self.ldac_kbps = 660
+        self.ldac_on = True
         self.store = ""
         self.pending_confirm: str | None = None
         self.pending_pair: tuple[int, str, str] | None = None
@@ -278,10 +280,8 @@ class App:
         return STATE_LABELS.get(self.link_state, self.link_state)
 
     def codec_label(self) -> str:
-        if self.codec == "SBC":
-            return "SBC"
-        if self.codec == "AAC":
-            return "AAC"
+        if self.codec in ("SBC", "AAC", "LDAC"):
+            return self.codec
         return "无"
 
     # ---- 协议解析 ----
@@ -432,7 +432,7 @@ class App:
             self.cur_slot = 0
         self.mac = kv.get("mac", "")
         codec_id = kv.get("codec", "0")
-        self.codec = {"1": "SBC", "2": "AAC"}.get(codec_id, "none")
+        self.codec = {"1": "SBC", "2": "AAC", "3": "LDAC"}.get(codec_id, "none")
         try:
             self.volume = int(kv.get("vol", "0"))
         except ValueError:
@@ -441,6 +441,10 @@ class App:
             self.stream = int(kv.get("stream", "0"))
         except ValueError:
             self.stream = 0
+        try:
+            self.ldac_kbps = int(kv.get("ldac", str(self.ldac_kbps)))
+        except ValueError:
+            pass
         self.link_state = "connected" if self.connected else "idle"
         for n, slot in self.slots.items():
             slot["cur"] = n == self.cur_slot
@@ -552,6 +556,23 @@ class App:
             self.send("codec aac on")
             self.log("已开启 AAC（下次连接生效）")
 
+    def ldac_cycle(self) -> None:
+        order = [330, 660, 990]
+        try:
+            idx = order.index(self.ldac_kbps)
+        except ValueError:
+            idx = 1
+        nxt = order[(idx + 1) % len(order)]
+        self.ldac_kbps = nxt
+        self.send(f"ldac {nxt}")
+        self.log(f"LDAC 码率切换为 {nxt} kbps（运行中生效）")
+
+    def ldac_toggle(self) -> None:
+        self.ldac_on = not self.ldac_on
+        self.send("codec ldac on" if self.ldac_on else "codec ldac off")
+        self.log("已开启 LDAC（下次连接生效）" if self.ldac_on
+                 else "已关闭 LDAC（下次连接生效）")
+
     # ---- 帮助 ----
     def show_help(self, stdscr) -> None:
         h, w = stdscr.getmaxyx()
@@ -570,6 +591,8 @@ class App:
             "f          忘记当前槽位（按 y 确认，会删链路密钥）",
             "r          重命名当前槽位",
             "c          切换 AAC 开/关（下次连接生效）",
+            "l          切换 LDAC 码率 330/660/990（运行中生效）",
+            "k          开关 LDAC（下次连接生效）",
             "i          立即刷新",
             "h          显示本帮助",
             "q          退出",
@@ -577,6 +600,8 @@ class App:
             "首次配对：耳机进入配对模式 → s 扫描 → 1-4 选槽位 → Enter",
             "          → 右侧 ↑/↓ 选设备 → Enter 配对（已占用槽位需 y 确认）",
             "切换耳机：1-4 选目标槽位 → g；固件会先断开旧耳机再连新的",
+            "LDAC：耳机需在 Sony App 开启“声音质量优先/LDAC”，",
+            "      连接后按 l 循环 330/660/990；状态栏显示实际协商结果",
             "",
             "按任意键返回",
         ]
@@ -610,7 +635,8 @@ class App:
         stdscr.addstr(0, 0, fit(head, w - 1), curses.A_BOLD)
         line2 = (
             f"槽位 {self.cur_slot or '-'}  MAC {self.mac or '--'}  "
-            f"编码 {self.codec_label()}  音量 {self.volume}  码流 {self.stream}"
+            f"编码 {self.codec_label()}  LDAC {self.ldac_kbps}  "
+            f"音量 {self.volume}  码流 {self.stream}"
         )
         stdscr.addstr(1, 0, fit(line2, w - 1))
 
@@ -673,7 +699,7 @@ class App:
         # 帮助行
         help_text = (
             "[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]选槽/配对 [g]连接 "
-            "[d]断开 [f]忘记 [r]改名 [c]编码 [s]扫描 [h]帮助 [q]退出"
+            "[d]断开 [f]忘记 [r]改名 [c]AAC [l]LDAC码率 [k]LDAC开关 [s]扫描 [h]帮助 [q]退出"
         )
         stdscr.addstr(h - 1, 0, fit(help_text, w - 1), curses.A_REVERSE)
         stdscr.refresh()
@@ -744,6 +770,10 @@ class App:
             self.rename(stdscr)
         elif ch == "c":
             self.codec_toggle()
+        elif ch == "l":
+            self.ldac_cycle()
+        elif ch == "k":
+            self.ldac_toggle()
         elif ch == "i":
             self.refresh()
         elif ch == "h":

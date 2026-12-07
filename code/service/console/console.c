@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "device/bt/btstack_avdtp_source.h"
+#include "device/bt/codec/codec.h"
 #include "device/usb/usb_serial.h"
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
@@ -79,6 +80,8 @@ void console_show_menu(void)
                   "  rename <1-4> <name>\r\n"
                   "  list\r\n"
                   "  codec aac on|off\r\n"
+                  "  codec ldac on|off\r\n"
+                  "  ldac 330|660|990\r\n"
                   "  disconnect\r\n"
                   "  vol <0-127>\r\n"
                   "  factory\r\n"
@@ -126,13 +129,23 @@ static void handle_line(char *line)
             snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
                      peer[0], peer[1], peer[2], peer[3], peer[4], peer[5]);
         }
-        console_printf("status: connected=%d handle=0x%04x slot=%u mac=%s codec=%u vol=%u stream=%d playing=%d\r\n",
+#ifdef HAVE_LDAC
+        int ldac_kbps = codec_ldac_live_kbps();
+        if (ldac_kbps == 0)
+        {
+            ldac_kbps = codec_ldac_quality_kbps();
+        }
+#else
+        const int ldac_kbps = 0;
+#endif
+        console_printf("status: connected=%d handle=0x%04x slot=%u mac=%s codec=%u vol=%u ldac=%d stream=%d playing=%d\r\n",
                        get_a2dp_connected_flag() ? 1 : 0,
                        a2dp_source_con_handle(),
                        (unsigned)pair_slots_cur(),
                        mac,
                        (unsigned)(get_a2dp_connected_flag() ? get_cur_codec() : 0U),
                        (unsigned)get_bt_volume(),
+                       ldac_kbps,
                        check_is_streaming() ? 1 : 0,
                        a2dp_source_is_playing() ? 1 : 0);
         return;
@@ -263,10 +276,33 @@ static void handle_line(char *line)
             a2dp_source_set_aac_enabled(false);
             console_write("OK codec aac off\r\n");
         }
+        else if (strcmp(arg, "ldac on") == 0)
+        {
+            a2dp_source_set_ldac_enabled(true);
+            console_write("OK codec ldac on\r\n");
+        }
+        else if (strcmp(arg, "ldac off") == 0)
+        {
+            a2dp_source_set_ldac_enabled(false);
+            console_write("OK codec ldac off\r\n");
+        }
         else
         {
             console_write("ERR codec\r\n");
         }
+        return;
+    }
+
+    if (strncmp(line, "ldac ", 5) == 0)
+    {
+        const int kbps = atoi(line + 5);
+        if (kbps != 330 && kbps != 660 && kbps != 990)
+        {
+            console_write("ERR ldac\r\n");
+            return;
+        }
+        a2dp_source_set_ldac_quality((uint16_t)kbps);
+        console_printf("OK ldac %d\r\n", kbps);
         return;
     }
 

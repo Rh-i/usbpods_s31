@@ -92,6 +92,12 @@ void a2dp_source_forget_addr(const uint8_t mac[6]);
 /** @brief 启用/禁用 AAC-LC（SBC 永远启用） */
 void a2dp_source_set_aac_enabled(bool enabled);
 
+/** @brief 启用/禁用 LDAC（下次连接生效；SBC 永远启用） */
+void a2dp_source_set_ldac_enabled(bool enabled);
+
+/** @brief 设置 LDAC 码率 330/660/990；运行中的流由 pump tick 实时切换 */
+void a2dp_source_set_ldac_quality(uint16_t kbps);
+
 /** @brief 诊断计数器 */
 uint32_t a2dp_source_tx_packets(void);
 uint32_t a2dp_source_push_drops(void);

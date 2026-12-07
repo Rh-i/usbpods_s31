@@ -8,6 +8,7 @@ idf_component_register(
         "../code/device/bt/btstack_avdtp_source.c"
         "../code/device/bt/btstack_port.c"
         "../code/device/bt/codec/codec_aac.c"
+        "../code/device/bt/codec/codec_ldac.c"
         "../code/device/bt/codec/codec_registry.c"
         "../code/device/bt/codec/codec_sbc.c"
         "../code/device/bt/stubs/usbpods_stubs.c"
@@ -32,6 +33,7 @@ idf_component_register(
         btstack
         btstack_config
         fdk-aac
+        ldac
         esp_driver_rmt
         esp_hw_support
         esp_psram
@@ -43,8 +45,8 @@ idf_component_register(
     WHOLE_ARCHIVE
 )
 
-# V1 编解码：SBC 永远启用；AAC-LC 由 FDK-AAC 组件提供（M4）
-target_compile_definitions(${COMPONENT_LIB} PRIVATE HAVE_AAC_FDK=1)
+# 编解码：SBC 永远启用；AAC-LC 由 FDK-AAC 提供；LDAC 由 ldacBT 组件提供
+target_compile_definitions(${COMPONENT_LIB} PRIVATE HAVE_AAC_FDK=1 HAVE_LDAC=1)
 
 # TinyUSB 的源码在 espressif__tinyusb 组件里编译，tusb_config.h 必须出现在
 # 该组件的包含路径上（usb_device_uac 也用同样的做法）。

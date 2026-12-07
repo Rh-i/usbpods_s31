@@ -7,8 +7,11 @@
 #include "codec.h"
 #include "service/settings/settings.h"
 
-/* S31 V1：AAC 在 M4 打开（HAVE_AAC_FDK）；SBC 永远是最后的基线。 */
+/* 优先级：LDAC > AAC-LC > SBC。耳机不通告 LDAC 时自动回退。 */
 const codec_ops_t * const codec_registry[] = {
+#ifdef HAVE_LDAC
+    &codec_ldac_ops,
+#endif
 #ifdef HAVE_AAC_FDK
     &codec_aac_ops,
 #endif
