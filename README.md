@@ -528,6 +528,13 @@ AVDTP vendor `0x012D` / codec `0x00AA`；330/660/990 kbps 可在运行中通过 
 下次连接沿用。已在 WF-1000XM4 上验证三种码率的实时切换；32 槽 PCM 缓冲下近距离
 `push_drops=0`。远距离（约 1 m 外）受射频/吞吐限制，330 最稳，660/990 更容易断续。
 
+调试中还修复/加强了：
+
+- LDAC 只有帧数头、没有编码帧的 `frames=0 len=1` 空包已丢弃，正常包统一为
+  `frames=2 len=661`（330 kbps）；
+- BR/EDR ACL 默认 TX 功率从配置的 `-13..+4 dBm` 强制到芯片支持的 **+18 dBm**
+  （`esp_bredr_acl_dft_tx_power_range_set()`，新连接生效），用于改善 1 m 级距离的链路余量。
+
 当前已支持 **标准 A2DP AAC-LC**；RP2350 项目的第二条 AAC 途径是 **Apple 专用 AAC-ELD**
 （vendor `0x004C` / codec `0x8001`，AOT=39，480 samples/10 ms，4 字节 Apple 帧头）。
 用户要求两条 AAC 途径都支持。
