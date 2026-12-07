@@ -242,6 +242,8 @@ class App:
         self.stream = 0
         self.store = ""
         self.pending_confirm: str | None = None
+        self.pending_pair: tuple[int, str, str] | None = None
+        self.pair_target_slot = 0
         self.link_state = "idle"
         self.last_retry = 0.0
 
@@ -457,15 +459,56 @@ class App:
         self.send(f"connect {self.slot_sel}")
         self.log(f"正在连接槽位 {self.slot_sel}")
 
+    def begin_pair(self) -> None:
+        """在槽位面板按 Enter：选定配对槽位，焦点跳到扫描结果。"""
+        slot = self.slots.get(self.slot_sel)
+        if slot and slot["used"]:
+            name = slot["name"] or slot["mac"]
+            self.log(f"槽位 {self.slot_sel} 已有 {name}；配对成功将覆盖")
+        self.pair_target_slot = self.slot_sel
+        self.focus = 1
+        if not self.scan:
+            self.log(f"已选择槽位 {self.slot_sel}；按 s 扫描，再在右侧选择设备")
+        else:
+            self.log(f"已选择槽位 {self.slot_sel}；在右侧选择设备后按 Enter 配对")
+
+    def send_pair(self, slot: int, mac: str, name: str) -> None:
+        self.send(f"pair {slot} {mac}")
+        self.log(f"配对 {name or mac} 到槽位 {slot}")
+        self.pair_target_slot = 0
+        self.pending_pair = None
+        self.pending_confirm = None
+        self.focus = 0
+
     def pair_scan(self) -> None:
+        """把扫描选中设备配对到已选槽位（Enter/p 共用）。"""
         if not self.scan:
             self.log("扫描列表为空，请先按 s 扫描")
             return
         if self.scan_sel >= len(self.scan):
             self.scan_sel = 0
+        slot = self.pair_target_slot or self.slot_sel
         item = self.scan[self.scan_sel]
-        self.send(f"pair {self.slot_sel} {item['mac']}")
-        self.log(f"配对 {item['name'] or item['mac']} 到槽位 {self.slot_sel}")
+        existing = self.slots.get(slot)
+        if existing and existing["used"] and existing["mac"] != item["mac"]:
+            self.pending_confirm = "pair"
+            self.pending_pair = (slot, item["mac"], item["name"])
+            self.log(f"槽位 {slot} 已有耳机；按 y 确认覆盖，其他取消")
+            return
+        self.send_pair(slot, item["mac"], item["name"])
+
+    def do_pair_from_scan(self) -> None:
+        if self.pair_target_slot == 0:
+            self.log("请先在左侧选择槽位并按 Enter，再选择扫描设备")
+            self.focus = 0
+            return
+        self.pair_scan()
+
+    def quick_pair(self) -> None:
+        if self.pair_target_slot == 0:
+            self.pair_target_slot = self.slot_sel
+            self.focus = 1
+        self.pair_scan()
 
     def forget(self) -> None:
         slot = self.slots.get(self.slot_sel)
@@ -517,9 +560,12 @@ class App:
             "",
             "1-4        选择槽位",
             "↑ / ↓      移动选择；Tab 在槽位/扫描结果之间切换",
-            "Enter      连接当前槽位（自动断开旧耳机）",
+            "Enter      在槽位：选定配对槽位，焦点跳到扫描结果",
+            "           在扫描结果：把选中设备配对到已选槽位",
+            "g          连接当前槽位（切换已配对耳机）",
+            "p          快捷配对：当前槽位 + 选中的扫描设备",
+            "Esc        取消配对选择",
             "s          扫描约 13 秒，结果出现在右侧",
-            "p          把扫描选中的设备配对到当前槽位",
             "d          断开当前耳机（不会自动重连）",
             "f          忘记当前槽位（按 y 确认，会删链路密钥）",
             "r          重命名当前槽位",
@@ -528,8 +574,9 @@ class App:
             "h          显示本帮助",
             "q          退出",
             "",
-            "首次配对：耳机进入配对模式 → s 扫描 → 选中设备 → 1-4 选槽位 → p",
-            "切换耳机：1-4 选目标槽位 → Enter；固件会先断开旧耳机再连新的",
+            "首次配对：耳机进入配对模式 → s 扫描 → 1-4 选槽位 → Enter",
+            "          → 右侧 ↑/↓ 选设备 → Enter 配对（已占用槽位需 y 确认）",
+            "切换耳机：1-4 选目标槽位 → g；固件会先断开旧耳机再连新的",
             "",
             "按任意键返回",
         ]
@@ -571,7 +618,11 @@ class App:
         bottom = h - LOG_LINES - 3
 
         # 槽位面板
-        title = "配对槽位" + ("（焦点）" if self.focus == 0 else "")
+        title = "配对槽位"
+        if self.pair_target_slot:
+            title = f"配对槽位（目标 {self.pair_target_slot}）"
+        elif self.focus == 0:
+            title += "（焦点）"
         stdscr.addstr(top, 0, fit(title, left_w), curses.A_BOLD)
         for idx, n in enumerate(range(1, SLOT_COUNT + 1)):
             row = top + 1 + idx
@@ -587,7 +638,10 @@ class App:
 
         # 扫描面板
         sx = left_w + 1
-        scan_title = "扫描结果"
+        if self.pair_target_slot:
+            scan_title = f"槽位 {self.pair_target_slot} 选设备（Enter 配对）"
+        else:
+            scan_title = "扫描结果"
         if self.scan_active:
             scan_title += "（扫描中…）"
         stdscr.addstr(top, sx, fit(scan_title, right_w), curses.A_BOLD)
@@ -618,8 +672,8 @@ class App:
 
         # 帮助行
         help_text = (
-            "[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]连接 [p]配对 [d]断开 "
-            "[f]忘记 [r]重命名 [c]编码 [s]扫描 [i]刷新 [h]帮助 [q]退出"
+            "[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]选槽/配对 [g]连接 "
+            "[d]断开 [f]忘记 [r]改名 [c]编码 [s]扫描 [h]帮助 [q]退出"
         )
         stdscr.addstr(h - 1, 0, fit(help_text, w - 1), curses.A_REVERSE)
         stdscr.refresh()
@@ -631,8 +685,14 @@ class App:
                 if self.pending_confirm == "forget":
                     self.send(f"forget {self.slot_sel}")
                     self.log(f"已忘记槽位 {self.slot_sel}")
+                elif self.pending_confirm == "pair" and self.pending_pair:
+                    slot, mac, name = self.pending_pair
+                    self.send_pair(slot, mac, name)
             else:
                 self.log("已取消")
+                self.pair_target_slot = 0
+                self.pending_pair = None
+                self.focus = 0
             self.pending_confirm = None
             return
 
@@ -647,23 +707,34 @@ class App:
                     self.slot_sel = min(SLOT_COUNT, self.slot_sel + 1)
                 elif self.scan:
                     self.scan_sel = min(len(self.scan) - 1, self.scan_sel + 1)
+            elif ch == 27:  # Esc
+                if self.pair_target_slot:
+                    self.log("已取消配对选择")
+                    self.pair_target_slot = 0
+                    self.pending_pair = None
+                    self.focus = 0
             return
 
         if ch in ("\n", "\r"):
             if self.focus == 1:
-                self.pair_scan()
+                self.do_pair_from_scan()
             else:
-                self.connect_slot()
+                self.begin_pair()
         elif ch == "\t":
             self.focus = 1 - self.focus
         elif ch in "1234":
             self.slot_sel = int(ch)
-            self.focus = 0
+            if self.pair_target_slot:
+                self.pair_target_slot = int(ch)
+            else:
+                self.focus = 0
         elif ch == "s":
             self.send("scan")
             self.log("请求扫描")
+        elif ch == "g":
+            self.connect_slot()
         elif ch == "p":
-            self.pair_scan()
+            self.quick_pair()
         elif ch == "d":
             self.send("disconnect")
             self.log("断开")
