@@ -15,6 +15,7 @@ idf_component_register(
         "../code/device/usb/usb_descriptors.c"
         "../code/device/usb/usb_serial.c"
         "../code/service/console/console.c"
+        "../code/service/settings/pair_slots.c"
         "../code/service/settings/settings.c"
         "../code/service/system/pico_compat.c"
         "../code/service/system/system.cpp"

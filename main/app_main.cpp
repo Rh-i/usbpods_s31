@@ -10,6 +10,7 @@
 
 #include "app/app.hpp"
 #include "board/board_init.hpp"
+#include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
 #include "service/system/system.hpp"
 
@@ -30,6 +31,7 @@ extern "C" void app_main(void)
   }
 
   settings_init();
+  pair_slots_init();
 
   status = board_init();
   if (status != Status::OK)
