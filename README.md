@@ -401,9 +401,9 @@ console/TUI 命令
 
 | 分支 | 内容 | 状态 |
 | --- | --- | --- |
-| `main` | 文档 + 基线（SBC/AAC 已验证） | 基线提交 |
-| `feature/multi-slot` | 4 槽位存储、连接/切换状态机、控制台事件协议 | 已实现并实机验证 |
-| `feature/tui` | Linux TUI | 已实现并验证，基于 `feature/multi-slot` |
+| `main` | 文档 + 基线 + 4 槽位 + TUI（当前工作分支） | 已合并 |
+| `feature/multi-slot` | 4 槽位存储、连接/切换状态机、控制台事件协议 | 已实现并实机验证，已合并 |
+| `feature/tui` | Linux TUI + README/根目录文档 | 已实现并验证，已合并 |
 
 合并顺序：`feature/multi-slot` → `feature/tui` → `main`。克隆：
 

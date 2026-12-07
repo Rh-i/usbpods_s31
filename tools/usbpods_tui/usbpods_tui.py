@@ -279,6 +279,7 @@ class App:
         if line == "EVT SCAN_END":
             self.scan_active = False
             self.log(f"scan done ({len(self.scan)})")
+            self.send("slots")
             return
         if line.startswith("EVT STATE "):
             self._parse_state(line[10:])
@@ -613,6 +614,7 @@ class App:
         stdscr.timeout(100)
         self.connect()
         last_poll = time.time()
+        last_slots = time.time()
         while self.running:
             try:
                 ch = stdscr.get_wch()
@@ -643,6 +645,11 @@ class App:
             if time.time() - last_poll > 5.0:
                 self.send("status")
                 last_poll = time.time()
+
+            if time.time() - last_slots > 10.0:
+                self.send("slots")
+                self.send("store")
+                last_slots = time.time()
 
             self.draw(stdscr)
 
