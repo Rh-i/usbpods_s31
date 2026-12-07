@@ -24,12 +24,14 @@
 
 #include "device/bt/btstack_avdtp_source.h"
 #include "device/usb/usb_serial.h"
+#include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
 
 #include "esp_partition.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
 
 #define CONSOLE_LINE_MAX 128U
 
@@ -67,11 +69,15 @@ void console_show_menu(void)
 {
     console_write("commands:\r\n"
                   "  help\r\n"
-                  "  status / stats\r\n"
-                  "  scan\r\n"
+                  "  status / stats / store\r\n"
+                  "  scan                  (manual, reports EVT SCAN)\r\n"
+                  "  slots                 (4 pairing slots)\r\n"
+                  "  connect <1-4>\r\n"
+                  "  pair <1-4> <aa:bb:cc:dd:ee:ff>\r\n"
+                  "  pair <aa:bb:cc:dd:ee:ff>       (legacy)\r\n"
+                  "  forget <1-4> | forget <mac>\r\n"
+                  "  rename <1-4> <name>\r\n"
                   "  list\r\n"
-                  "  pair <aa:bb:cc:dd:ee:ff>\r\n"
-                  "  forget <aa:bb:cc:dd:ee:ff>\r\n"
                   "  codec aac on|off\r\n"
                   "  disconnect\r\n"
                   "  vol <0-127>\r\n"
@@ -113,9 +119,18 @@ static void handle_line(char *line)
 
     if (strcmp(line, "status") == 0)
     {
-        console_printf("status: connected=%d handle=0x%04x codec=%u vol=%u stream=%d playing=%d\r\n",
+        char mac[18] = "--";
+        const uint8_t *peer = a2dp_source_peer_addr();
+        if (a2dp_source_con_handle() != 0U && peer != NULL)
+        {
+            snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                     peer[0], peer[1], peer[2], peer[3], peer[4], peer[5]);
+        }
+        console_printf("status: connected=%d handle=0x%04x slot=%u mac=%s codec=%u vol=%u stream=%d playing=%d\r\n",
                        get_a2dp_connected_flag() ? 1 : 0,
                        a2dp_source_con_handle(),
+                       (unsigned)pair_slots_cur(),
+                       mac,
                        (unsigned)get_cur_codec(),
                        (unsigned)get_bt_volume(),
                        check_is_streaming() ? 1 : 0,
@@ -128,6 +143,56 @@ static void handle_line(char *line)
         console_printf("stats: tx_pkts=%lu push_drops=%lu\r\n",
                        (unsigned long)a2dp_source_tx_packets(),
                        (unsigned long)a2dp_source_push_drops());
+        return;
+    }
+
+    if (strcmp(line, "store") == 0)
+    {
+        nvs_stats_t stats = {0};
+        size_t used_entries = 0U;
+        nvs_handle_t h;
+
+        if (nvs_get_stats(NULL, &stats) != ESP_OK)
+        {
+            console_write("ERR store\r\n");
+            return;
+        }
+        if (nvs_open("usbpods", NVS_READONLY, &h) == ESP_OK)
+        {
+            (void)nvs_get_used_entry_count(h, &used_entries);
+            nvs_close(h);
+        }
+        console_printf("STORE nvs_used=%u nvs_free=%u nvs_total=%u entries=%u slots=%u linkkeys_est=%u\r\n",
+                       (unsigned)stats.used_entries,
+                       (unsigned)stats.free_entries,
+                       (unsigned)stats.total_entries,
+                       (unsigned)used_entries,
+                       (unsigned)pair_slots_blob_size(),
+                       (unsigned)(pair_slots_count() * 67U));
+        return;
+    }
+
+    if (strcmp(line, "slots") == 0)
+    {
+        for (uint8_t i = 1U; i <= PAIR_SLOT_COUNT; ++i)
+        {
+            pair_slot_t ps;
+            if (pair_slots_get(i, &ps))
+            {
+                console_printf("SLOT %u used=1 cur=%u mac=%02X:%02X:%02X:%02X:%02X:%02X name=%s\r\n",
+                               (unsigned)i,
+                               (pair_slots_cur() == i) ? 1U : 0U,
+                               ps.mac[0], ps.mac[1], ps.mac[2],
+                               ps.mac[3], ps.mac[4], ps.mac[5],
+                               ps.name);
+            }
+            else
+            {
+                console_printf("SLOT %u used=0 cur=%u mac=-- name=\r\n",
+                               (unsigned)i,
+                               (pair_slots_cur() == i) ? 1U : 0U);
+            }
+        }
         return;
     }
 
@@ -157,8 +222,25 @@ static void handle_line(char *line)
 
     if (strncmp(line, "forget ", 7) == 0)
     {
+        const char *arg = line + 7;
+        char *end = NULL;
+        const unsigned long slot = strtoul(arg, &end, 10);
+        pair_slot_t ps;
+        if (end != arg && *end == '\0' &&
+            slot >= 1U && slot <= PAIR_SLOT_COUNT)
+        {
+            if (!pair_slots_get((uint8_t)slot, &ps))
+            {
+                console_write("ERR slot\r\n");
+                return;
+            }
+            a2dp_source_forget_slot((uint8_t)slot);
+            console_printf("OK forget %lu\r\n", slot);
+            return;
+        }
+
         uint8_t mac[6];
-        if (!parse_mac(line + 7, mac))
+        if (!parse_mac(arg, mac))
         {
             console_write("ERR mac\r\n");
             return;
@@ -190,15 +272,53 @@ static void handle_line(char *line)
 
     if (strcmp(line, "scan") == 0)
     {
-        gap_start_scanning();
+        a2dp_source_scan_manual();
         console_write("OK scan\r\n");
+        return;
+    }
+
+    if (strncmp(line, "connect ", 8) == 0)
+    {
+        const char *arg = line + 8;
+        char *end = NULL;
+        const unsigned long slot = strtoul(arg, &end, 10);
+        pair_slot_t ps;
+        if (end == arg || *end != '\0' ||
+            slot < 1U || slot > PAIR_SLOT_COUNT ||
+            !pair_slots_get((uint8_t)slot, &ps))
+        {
+            console_write("ERR slot\r\n");
+            return;
+        }
+        a2dp_source_connect_slot((uint8_t)slot);
+        console_printf("OK connect %lu\r\n", slot);
         return;
     }
 
     if (strncmp(line, "pair ", 5) == 0)
     {
+        const char *arg = line + 5;
+        char *end = NULL;
+        const unsigned long slot = strtoul(arg, &end, 10);
+
+        /* 新格式：pair <slot> <mac> */
+        if (end != arg && *end == ' ' &&
+            slot >= 1U && slot <= PAIR_SLOT_COUNT)
+        {
+            uint8_t mac[6];
+            if (!parse_mac(end + 1, mac))
+            {
+                console_write("ERR mac\r\n");
+                return;
+            }
+            a2dp_source_pair_slot((uint8_t)slot, mac);
+            console_printf("OK pair %lu\r\n", slot);
+            return;
+        }
+
+        /* 旧格式：pair <mac> */
         uint8_t mac[6];
-        if (!parse_mac(line + 5, mac))
+        if (!parse_mac(arg, mac))
         {
             console_write("ERR mac\r\n");
             return;
@@ -208,9 +328,31 @@ static void handle_line(char *line)
         return;
     }
 
+    if (strncmp(line, "rename ", 7) == 0)
+    {
+        const char *arg = line + 7;
+        char *end = NULL;
+        const unsigned long slot = strtoul(arg, &end, 10);
+        if (end == arg || *end != ' ' ||
+            slot < 1U || slot > PAIR_SLOT_COUNT)
+        {
+            console_write("ERR slot\r\n");
+            return;
+        }
+        if (pair_slots_rename((uint8_t)slot, end + 1))
+        {
+            console_printf("OK rename %lu\r\n", slot);
+        }
+        else
+        {
+            console_write("ERR slot\r\n");
+        }
+        return;
+    }
+
     if (strcmp(line, "disconnect") == 0)
     {
-        a2dp_source_console_disconnect();
+        a2dp_source_user_disconnect();
         console_write("OK disconnect\r\n");
         return;
     }
@@ -264,10 +406,19 @@ static void console_scan_callback(const uint8_t mac[6], const char *name, uint8_
                    (unsigned)cod_major, (name != NULL) ? name : "");
 }
 
+static void console_event_callback(const char *line)
+{
+    if (line != NULL)
+    {
+        console_printf("%s\r\n", line);
+    }
+}
+
 void console_init(void)
 {
     s_line_len = 0U;
     a2dp_source_set_scan_callback(&console_scan_callback);
+    a2dp_source_set_event_callback(&console_event_callback);
 }
 
 void console_key(char cmd)

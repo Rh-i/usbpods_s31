@@ -210,10 +210,27 @@ bool pair_slots_set(uint8_t slot, const uint8_t mac[6], const char *name)
         return false;
     }
 
+    /* 同一 MAC 只保留一个槽位：配到新槽时自动搬移并清空旧槽。 */
+    char old_name[PAIR_SLOT_NAME_LEN] = {0};
+    for (uint8_t i = 0U; i < PAIR_SLOT_COUNT; ++i)
+    {
+        if (i != (uint8_t)(slot - 1U) && s_table.slot[i].used != 0U &&
+            memcmp(s_table.slot[i].mac, mac, 6U) == 0)
+        {
+            copy_name(old_name, sizeof(old_name), s_table.slot[i].name);
+            memset(&s_table.slot[i], 0, sizeof(s_table.slot[i]));
+            if (s_table.cur == (uint8_t)(i + 1U))
+            {
+                s_table.cur = slot;
+            }
+        }
+    }
+
     pair_slot_t *dst = &s_table.slot[slot - 1U];
     memset(dst, 0, sizeof(*dst));
     memcpy(dst->mac, mac, 6U);
-    copy_name(dst->name, sizeof(dst->name), name);
+    copy_name(dst->name, sizeof(dst->name),
+              (name != NULL && name[0] != '\0') ? name : old_name);
     dst->used = 1U;
 
     (void)recount();
