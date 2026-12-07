@@ -131,7 +131,7 @@ static void handle_line(char *line)
                        a2dp_source_con_handle(),
                        (unsigned)pair_slots_cur(),
                        mac,
-                       (unsigned)get_cur_codec(),
+                       (unsigned)(get_a2dp_connected_flag() ? get_cur_codec() : 0U),
                        (unsigned)get_bt_volume(),
                        check_is_streaming() ? 1 : 0,
                        a2dp_source_is_playing() ? 1 : 0);

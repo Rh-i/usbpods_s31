@@ -187,7 +187,8 @@ static void emit_state(const char *state)
     }
     emit_event("EVT STATE state=%s slot=%u mac=%s codec=%s vol=%u",
                state, (unsigned)pair_slots_cur(), mac,
-               codec_label(cur_codec), (unsigned)media_tracker.volume);
+               codec_label(s_con_handle != 0U ? cur_codec : 0U),
+               (unsigned)media_tracker.volume);
 }
 
 static void scan_name_add(const uint8_t mac[6], const char *name)
@@ -1415,6 +1416,12 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
         {
             bd_addr_t addr;
             gap_event_inquiry_result_get_bd_addr(packet, addr);
+
+            /* 控制器偶尔上报全零地址，过滤掉避免污染扫描列表。 */
+            if ((addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) == 0U)
+            {
+                break;
+            }
 
             const uint32_t cod = gap_event_inquiry_result_get_class_of_device(packet);
             const uint8_t  major = (uint8_t)((cod >> 8) & 0x1FU);
