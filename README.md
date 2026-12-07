@@ -1,7 +1,7 @@
 # USBPods S31
 
 ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。电脑通过 USB 播放的 48 kHz / 16 bit
-立体声 PCM，经 SBC 或 AAC-LC 编码后由经典蓝牙 A2DP Source 送到耳机；耳机 AVRCP
+立体声 PCM，经 SBC、AAC-LC 或 LDAC 编码后由经典蓝牙 A2DP Source 送到耳机；耳机 AVRCP
 按键回传为 USB HID 消费类媒体键。
 
 当前版本在原有 SBC/AAC 基础上增加了：
@@ -9,10 +9,12 @@ ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。电脑通过 USB 播�
 - **4 个固定耳机配对槽位**：保存 4 副耳机的 MAC、名称和链路密钥，界面里自主选择配对/连接；
   同一时间只连接 1 副耳机；
 - **Linux Python3 TUI**：扫描、配对、切换槽位、断开、忘记、重命名、查看状态与 NVS 占用；
+- **Sony LDAC**：330/660/990 kbps，可在运行中通过 TUI 或控制台切换（等待耳机开启 LDAC 实测）；
 - **机器可读控制台事件**：`EVT SCAN` / `EVT SCAN_END` / `EVT STATE` / `EVT PAIR`。
 
 > 本 README 只声明已经实测的状态：SBC、AAC-LC 在 AirPods Pro 2 上已完成长期测试。
-> LDAC / LHDC / aptX / Apple AAC-ELD 尚未接入，见文末“后续待办”。
+> LDAC 已接入（330/660/990，支持运行中切换），等待 WF-1000XM4 开启 LDAC 后完成实测；
+> LHDC / aptX / Apple AAC-ELD 尚未接入，见文末“后续待办”。
 
 ---
 
@@ -60,7 +62,7 @@ TUI 需要终端（curses），Python ≥ 3.10，**不需要 pyserial/textual/ri
 sudo usermod -aG dialout,plugdev "$USER"   # 重新登录
 ```
 
-当前构建产物约 1.22 MB，4 MB factory 分区剩余约 71%。
+当前构建产物约 1.25 MB，4 MB factory 分区剩余约 70%。
 
 ---
 
@@ -135,6 +137,8 @@ connect <n>
 | `rename <1-4> <name>` | 修改槽位显示名 |
 | `list` | 原有 MRU 列表（`settings.saved[]`） |
 | `codec aac on\|off` | 下一次连接是否启用 AAC-LC；SBC 永远可用 |
+| `codec ldac on\|off` | 下一次连接是否启用 LDAC；SBC 永远可用 |
+| `ldac 330\|660\|990` | 设置 LDAC 码率；运行中的流实时切换（EQMID），下次连接也沿用 |
 | `disconnect` | 用户主动断开，之后不自动重连 |
 | `vol <0-127>` | AVRCP 绝对音量 |
 | `factory` | 擦除整个 NVS 分区并重启（无确认，TUI 默认不提供） |
@@ -174,7 +178,7 @@ USBPods S31  /dev/ttyACM0  [已连接]
   4   （空）
 存储：NVS 已用 104/2016 条，空闲 1912；槽位表 164 B；链路密钥约 67 B
 日志
-[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]选槽/配对 [g]连接 [d]断开 [f]忘记 [r]改名 [c]编码 [s]扫描 [h]帮助 [q]退出
+[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]选槽/配对 [g]连接 [d]断开 [f]忘记 [r]改名 [c]AAC [l]LDAC [k]LDAC开关 [s]扫描 [h]帮助 [q]退出
 ```
 
 **首次配对一副新耳机（先选槽位，再选扫描结果）**
@@ -210,6 +214,8 @@ USBPods S31  /dev/ttyACM0  [已连接]
 | `f` | 忘记当前槽位（按 `y` 确认，会删除链路密钥） |
 | `r` | 重命名当前槽位 |
 | `c` | 切换 AAC 开/关（下次连接生效） |
+| `l` | 切换 LDAC 码率 330/660/990（运行中生效） |
+| `k` | 开关 LDAC（下次连接生效） |
 | `i` | 立即刷新 |
 | `h` | 打开中文帮助 |
 | `q` | 退出 |
@@ -328,7 +334,7 @@ slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
 | `device/bt/codec/codec_sbc.c` | SBC 编码器 | 是 |
 | `device/bt/codec/codec_aac.c` | AAC-LC（FDK-AAC） | 是 |
 | `device/bt/codec/codec_aaceld.c` | Apple AAC-ELD（未注册） | 否 |
-| `device/bt/codec/codec_ldac.c` | LDAC（未编译） | 否 |
+| `device/bt/codec/codec_ldac.c` | Sony LDAC（已接入，依赖 ldacBT） | 是 |
 | `device/bt/codec/codec_lhdc.c` | LHDC V5（未编译） | 否 |
 | `device/bt/codec/codec_fdk.h` | FDK 辅助接口 | 是 |
 | `device/bt/aosp/a2dp_vendor_ldac_constants.h` | AOSP LDAC 常量 | 否 |
@@ -356,6 +362,7 @@ slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
 | `components/btstack` | GLOB 编译 `third_party/btstack` 的 Classic 源；S31 VHCI 传输、ESP32 TLV、桩 |
 | `components/btstack_config` | `btstack_config.h`：HCI/AVDTP/L2CAP/AVRCP 连接池、链路密钥数 |
 | `components/fdk-aac` | GLOB 编译 FDK-AAC 编码器子集（`HAVE_AAC_FDK=1`） |
+| `components/ldac` | 编译 `third_party/ldacBT` 的 `ldaclib.c` + `ldacBT.c`（`HAVE_LDAC=1`） |
 
 ### 5.5 `third_party/`
 
@@ -363,7 +370,7 @@ slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
 | --- | --- | --- |
 | `btstack/` | BlueKitchen BTstack **v1.8.3**（git submodule，commit `51e11ce`） | 见 `btstack/LICENSE` |
 | `fdk-aac/` | Fraunhofer FDK AAC 编码器子集 | Fraunhofer FDK AAC License + `NOTICE` |
-| `ldacBT/` | Sony libldac + ldacBT（未编译） | Apache-2.0 |
+| `ldacBT/` | Sony libldac + ldacBT（由 `components/ldac` 编译） | Apache-2.0 |
 | `lhdcv5/` | LHDC V5 Rust 编码器（未编译，`target/` 不入库） | Apache-2.0 |
 | `patches/` | **RP2350 参考补丁**（flush/SSRC/L2CAP/HFP/AVDTP 诊断）；S31 工作树未应用 | 随上游 |
 | `rp2350-reference/` | RP2350 板级文件与旧 main（不参与构建） | 随上游 |
@@ -428,7 +435,7 @@ console/TUI 命令
 分区（partitions.csv）
   nvs        0x9000    64 KB
   phy_init   0x19000    4 KB
-  factory    0x20000    4 MB   ← 当前 app 约 1.22 MB，71% 空闲
+  factory    0x20000    4 MB   ← 当前 app 约 1.25 MB，70% 空闲
   coredump   0x420000  64 KB
   storage    0x430000  ≈27.8 MB（预留，未挂载）
 ```
@@ -499,11 +506,17 @@ git submodule update --init --recursive
    高频并发命令时建议改为 `btstack_run_loop_execute_on_main_thread()` 投递。
 8. **断开后 `status` 的 `codec` 字段可能保留上次值**（TUI 以 `connected` 为准）。
 9. 扫描结果无 RSSI（inquiry 已开 RSSI/EIR，但回调暂未取）。
-10. 多编解码器（LDAC/LHDC/aptX/Apple AAC-ELD）未接入，见下节。
+10. **LDAC 需要耳机侧开启**：WF-1000XM4 等 Sony 耳机必须在 Headphones Connect 里把
+    “蓝牙连接质量”设为“音质优先/LDAC”，耳机才会通告 LDAC SEP；否则只通告 SBC/AAC。
+    LDAC 代码已接入，330/660/990 可在运行中切换；LHDC/aptX/AAC-ELD 仍未接入。
 
 ---
 
-## 11. 后续待办：多编解码器
+## 11. 编解码器状态与后续待办
+
+**已接入：LDAC（Sony）**。`codec_ldac.c` + `components/ldac` 编译 libldac/ldacBT，
+AVDTP vendor `0x012D` / codec `0x00AA`；330/660/990 kbps 可在运行中通过 EQMID 切换，
+下次连接沿用。当前等待 WF-1000XM4 开启 LDAC 后完成三种码率实测。
 
 当前已支持 **标准 A2DP AAC-LC**；RP2350 项目的第二条 AAC 途径是 **Apple 专用 AAC-ELD**
 （vendor `0x004C` / codec `0x8001`，AOT=39，480 samples/10 ms，4 字节 Apple 帧头）。
@@ -512,11 +525,10 @@ git submodule update --init --recursive
 | 编解码器 | 现有基础 | 难度 | 可实现性 | 前置条件 |
 | --- | --- | --- | --- | --- |
 | AAC-ELD（Apple） | `codec_aaceld.c` 已有，FDK-AAC 已编译，未注册；需接 AVDTP `OTHER_CAPABILITY/CONFIGURATION` | 中等 | 可以 | AirPods Pro 2 实测 ELD 协商 |
-| LDAC | `codec_ldac.c` + `third_party/ldacBT` 已有，未编译 | 中等 | 可以 | LDAC 耳机；S31 990 kbps/5 ms 时序实测 |
 | LHDC V5 | `codec_lhdc.c` + Rust `lhdcv5` 已有，未编译 | 中高 | 可以 | riscv32-esp Rust 交叉编译；LHDC 耳机 |
 | aptX / HD / Adaptive | 无开源编码器 | 高/受许可限制 | 只有 Qualcomm 授权 SDK 才能实现 | 授权 SDK + aptX 耳机 |
 
-接入顺序建议：AAC-ELD → LDAC → LHDC → aptX（有授权才做）。详细步骤见
+接入顺序建议：AAC-ELD → LHDC → aptX（有授权才做）。详细步骤见
 [docs/codec-support-plan.md](docs/codec-support-plan.md)。所有 codec 都通过现有
 `codec_ops_t` + `codec_registry.c` 接入，单链路一次只选一个。
 
