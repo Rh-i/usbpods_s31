@@ -1,0 +1,295 @@
+/**
+ * @file settings.c
+ * @brief USBPods S31 设置缓存 — NVS blob + 200 ms 防抖
+ *
+ * namespace "usbpods"，key "cfg" = 完整 user_settings_t。保留 RP2350 的
+ * 结构布局；写入只发生在 settings_tick()/settings_flush()，不在 USB/BT
+ * 回调里直接 nvs_commit。
+ */
+
+#include "settings.h"
+
+#include <string.h>
+
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+static const char *TAG = "settings";
+
+#define SETTINGS_NVS_NAMESPACE "usbpods"
+#define SETTINGS_NVS_KEY       "cfg"
+#define SETTINGS_DEBOUNCE_MS   200U
+
+static user_settings_t s_cur;
+static uint8_t          s_saved_count;
+static uint8_t          s_phone_count;
+
+static nvs_handle_t     s_nvs;
+static bool             s_ready;
+static volatile bool    s_dirty;
+static TickType_t       s_dirty_tick;
+
+static void copy_name(char *dst, size_t dst_len, const char *src)
+{
+    if (src == NULL)
+    {
+        dst[0] = '\0';
+        return;
+    }
+    strncpy(dst, src, dst_len - 1U);
+    dst[dst_len - 1U] = '\0';
+}
+
+static void apply_defaults(void)
+{
+    memset(&s_cur, 0, sizeof(s_cur));
+    s_cur.cur_slot   = 1U;
+    s_cur.usbset     = USBSET_BOOTCONN;
+    s_cur.usb_vol_p1 = 0U;
+    s_saved_count    = 0U;
+    s_phone_count    = 0U;
+}
+
+static bool mac_valid(const uint8_t mac[6])
+{
+    bool any = false;
+    bool all_ff = true;
+
+    for (int i = 0; i < 6; ++i)
+    {
+        if (mac[i] != 0x00U)
+        {
+            any = true;
+        }
+        if (mac[i] != 0xFFU)
+        {
+            all_ff = false;
+        }
+    }
+    return any && !all_ff;
+}
+
+static void recount_lists(void)
+{
+    s_saved_count = 0U;
+    while (s_saved_count < SETTINGS_SAVED_N &&
+           mac_valid(s_cur.saved[s_saved_count].mac))
+    {
+        ++s_saved_count;
+    }
+
+    s_phone_count = 0U;
+    while (s_phone_count < SETTINGS_PHONES_N &&
+           mac_valid(s_cur.phones[s_phone_count].mac))
+    {
+        ++s_phone_count;
+    }
+}
+
+void settings_init(void)
+{
+    apply_defaults();
+
+    esp_err_t err = nvs_open(SETTINGS_NVS_NAMESPACE, NVS_READWRITE, &s_nvs);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "nvs_open failed: %s", esp_err_to_name(err));
+        s_ready = false;
+        return;
+    }
+
+    s_ready = true;
+
+    size_t len = sizeof(s_cur);
+    err = nvs_get_blob(s_nvs, SETTINGS_NVS_KEY, &s_cur, &len);
+    if (err == ESP_OK && len == sizeof(s_cur))
+    {
+        recount_lists();
+        ESP_LOGI(TAG, "loaded settings, saved=%u phones=%u",
+                 (unsigned)s_saved_count, (unsigned)s_phone_count);
+    }
+    else
+    {
+        apply_defaults();
+        ESP_LOGI(TAG, "settings defaults created (%s)", esp_err_to_name(err));
+        settings_mark_dirty();
+    }
+}
+
+user_settings_t *settings(void)
+{
+    return &s_cur;
+}
+
+void settings_mark_dirty(void)
+{
+    s_dirty      = true;
+    s_dirty_tick = xTaskGetTickCount();
+}
+
+bool settings_flush(void)
+{
+    if (!s_ready)
+    {
+        return false;
+    }
+
+    esp_err_t err = nvs_set_blob(s_nvs, SETTINGS_NVS_KEY, &s_cur, sizeof(s_cur));
+    if (err == ESP_OK)
+    {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "nvs write failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    s_dirty = false;
+    return true;
+}
+
+void settings_tick(void)
+{
+    if (!s_ready || !s_dirty)
+    {
+        return;
+    }
+
+    const TickType_t elapsed = xTaskGetTickCount() - s_dirty_tick;
+    if (elapsed >= pdMS_TO_TICKS(SETTINGS_DEBOUNCE_MS))
+    {
+        (void)settings_flush();
+    }
+}
+
+static int saved_find(const uint8_t mac[6])
+{
+    for (uint8_t i = 0U; i < s_saved_count; ++i)
+    {
+        if (memcmp(s_cur.saved[i].mac, mac, 6U) == 0)
+        {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+void settings_saved_add(const uint8_t mac[6], const char *name)
+{
+    int index = saved_find(mac);
+
+    if (index < 0)
+    {
+        if (s_saved_count < SETTINGS_SAVED_N)
+        {
+            index = (int)s_saved_count;
+            ++s_saved_count;
+        }
+        else
+        {
+            index = SETTINGS_SAVED_N - 1;
+        }
+    }
+
+    if (index > 0)
+    {
+        memmove(&s_cur.saved[1], &s_cur.saved[0], (size_t)index * sizeof(s_cur.saved[0]));
+    }
+
+    memset(&s_cur.saved[0], 0, sizeof(s_cur.saved[0]));
+    memcpy(s_cur.saved[0].mac, mac, 6U);
+    copy_name(s_cur.saved[0].name, sizeof(s_cur.saved[0].name), name);
+    settings_mark_dirty();
+}
+
+void settings_saved_remove(uint8_t idx)
+{
+    if (idx >= s_saved_count)
+    {
+        return;
+    }
+    if ((uint8_t)(idx + 1U) < s_saved_count)
+    {
+        memmove(&s_cur.saved[idx], &s_cur.saved[idx + 1U],
+                (size_t)(s_saved_count - idx - 1U) * sizeof(s_cur.saved[0]));
+    }
+    --s_saved_count;
+    memset(&s_cur.saved[s_saved_count], 0, sizeof(s_cur.saved[0]));
+    settings_mark_dirty();
+}
+
+void settings_saved_forget(const uint8_t mac[6])
+{
+    const int index = saved_find(mac);
+    if (index >= 0)
+    {
+        settings_saved_remove((uint8_t)index);
+    }
+}
+
+static int phone_find(const uint8_t mac[6])
+{
+    for (uint8_t i = 0U; i < s_phone_count; ++i)
+    {
+        if (memcmp(s_cur.phones[i].mac, mac, 6U) == 0)
+        {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+void settings_phone_add(const uint8_t mac[6], const char *name)
+{
+    int index = phone_find(mac);
+
+    if (index < 0)
+    {
+        if (s_phone_count < SETTINGS_PHONES_N)
+        {
+            index = (int)s_phone_count;
+            ++s_phone_count;
+        }
+        else
+        {
+            index = SETTINGS_PHONES_N - 1;
+        }
+    }
+
+    if (index > 0)
+    {
+        memmove(&s_cur.phones[1], &s_cur.phones[0], (size_t)index * sizeof(s_cur.phones[0]));
+    }
+
+    memset(&s_cur.phones[0], 0, sizeof(s_cur.phones[0]));
+    memcpy(s_cur.phones[0].mac, mac, 6U);
+    copy_name(s_cur.phones[0].name, sizeof(s_cur.phones[0].name), name);
+    settings_mark_dirty();
+}
+
+void settings_phone_remove(uint8_t idx)
+{
+    if (idx >= s_phone_count)
+    {
+        return;
+    }
+    if ((uint8_t)(idx + 1U) < s_phone_count)
+    {
+        memmove(&s_cur.phones[idx], &s_cur.phones[idx + 1U],
+                (size_t)(s_phone_count - idx - 1U) * sizeof(s_cur.phones[0]));
+    }
+    --s_phone_count;
+    memset(&s_cur.phones[s_phone_count], 0, sizeof(s_cur.phones[0]));
+    settings_mark_dirty();
+}
+
+void settings_debug_dump(void)
+{
+    ESP_LOGI(TAG, "dirty=%d saved=%u phones=%u ready=%d",
+             (int)s_dirty, (unsigned)s_saved_count,
+             (unsigned)s_phone_count, (int)s_ready);
+}

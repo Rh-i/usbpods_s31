@@ -1,0 +1,90 @@
+/**
+ * @file usb_descriptors.h
+ * @brief USBPods S31 USB 复合描述符 — UAC2 声卡 + CDC ACM + HID 消费类
+ *
+ * 单配置，接口顺序：AC(0) / AS(1) / CDC 通信(2) / CDC 数据(3) / HID(4)。
+ * 端点映射：
+ *   0x01 OUT ISO  音频 PCM（HS 196 B / bInterval=4；FS 196 B / bInterval=1）
+ *   0x83 IN  INT  音频音量/静音状态
+ *   0x84 IN  INT  CDC 通知
+ *   0x85 IN  BULK CDC 数据
+ *   0x04 OUT BULK CDC 数据
+ *   0x86 IN  INT  HID 消费类
+ *
+ * 描述符长度与 usb_descriptors.c 的 _Static_assert 绑定。
+ */
+
+#ifndef __USBPODS_USB_DESCRIPTORS_H__
+#define __USBPODS_USB_DESCRIPTORS_H__
+
+/* UAC2 实体编号（任意选择，但请求处理必须一致） */
+#define UAC2_ENTITY_CLOCK               0x04
+#define UAC2_ENTITY_SPK_INPUT_TERMINAL  0x01
+#define UAC2_ENTITY_SPK_FEATURE_UNIT    0x02
+#define UAC2_ENTITY_SPK_OUTPUT_TERMINAL 0x03
+
+enum
+{
+  ITF_NUM_AUDIO_CONTROL = 0,
+  ITF_NUM_AUDIO_STREAMING_SPK,
+  ITF_NUM_CDC,
+  ITF_NUM_CDC_DATA,
+  ITF_NUM_HID,
+  ITF_NUM_TOTAL
+};
+
+/* Audio 功能描述符长度：IAD + AC + CS AC + 实体 + AC 中断 EP
+ * + AS alt0 + AS alt1 + 格式 + ISO EP + CS ISO EP。 */
+#define TUD_AUDIO_HEADSET_STEREO_DESC_LEN (TUD_AUDIO_DESC_IAD_LEN\
+    + TUD_AUDIO_DESC_STD_AC_LEN\
+    + TUD_AUDIO_DESC_CS_AC_LEN\
+    + TUD_AUDIO_DESC_CLK_SRC_LEN\
+    + TUD_AUDIO_DESC_INPUT_TERM_LEN\
+    + TUD_AUDIO_DESC_FEATURE_UNIT_TWO_CHANNEL_LEN\
+    + TUD_AUDIO_DESC_OUTPUT_TERM_LEN\
+    + TUD_AUDIO_DESC_STD_AC_INT_EP_LEN\
+    + TUD_AUDIO_DESC_STD_AS_INT_LEN\
+    + TUD_AUDIO_DESC_STD_AS_INT_LEN\
+    + TUD_AUDIO_DESC_CS_AS_INT_LEN\
+    + TUD_AUDIO_DESC_TYPE_I_FORMAT_LEN\
+    + TUD_AUDIO_DESC_STD_AS_ISO_EP_LEN\
+    + TUD_AUDIO_DESC_CS_AS_ISO_EP_LEN)
+
+#define TUD_AUDIO_HEADSET_STEREO_DESCRIPTOR(_stridx, _epout, _epint, _epsize, _interval) \
+    /* IAD 只覆盖 AC + AS 两个接口，不能把 CDC/HID 包进来 */\
+    TUD_AUDIO_DESC_IAD(ITF_NUM_AUDIO_CONTROL, 2, 0x00),\
+    /* Standard AC Interface Descriptor */\
+    TUD_AUDIO_DESC_STD_AC(ITF_NUM_AUDIO_CONTROL, 0x01, _stridx),\
+    /* Class-Specific AC Interface Header：Clock + IT + FU + OT = 55 B */\
+    TUD_AUDIO_DESC_CS_AC(0x0200, AUDIO_FUNC_HEADSET, 55, AUDIO_CS_AS_INTERFACE_CTRL_LATENCY_POS),\
+    /* Clock Source：internal programmable，SAM_FREQ + CLK_VALID */\
+    TUD_AUDIO_DESC_CLK_SRC(UAC2_ENTITY_CLOCK, 0x01, 0x03, 0x00, 0x00),\
+    /* Input Terminal：USB Streaming，2 声道 */\
+    TUD_AUDIO_DESC_INPUT_TERM(UAC2_ENTITY_SPK_INPUT_TERMINAL, AUDIO_TERM_TYPE_USB_STREAMING,\
+        0x00, UAC2_ENTITY_CLOCK, 0x02, AUDIO_CHANNEL_CONFIG_NON_PREDEFINED, 0x00, 0, 0x00),\
+    /* Feature Unit：master 支持 mute + volume；独立声道不重复暴露 */\
+    TUD_AUDIO_DESC_FEATURE_UNIT_TWO_CHANNEL(UAC2_ENTITY_SPK_FEATURE_UNIT,\
+        UAC2_ENTITY_SPK_INPUT_TERMINAL,\
+        (AUDIO_CTRL_RW << AUDIO_FEATURE_UNIT_CTRL_MUTE_POS |\
+         AUDIO_CTRL_RW << AUDIO_FEATURE_UNIT_CTRL_VOLUME_POS),\
+        AUDIO_CTRL_NONE, AUDIO_CTRL_NONE, 0x00),\
+    /* Output Terminal：耳机 */\
+    TUD_AUDIO_DESC_OUTPUT_TERM(UAC2_ENTITY_SPK_OUTPUT_TERMINAL, AUDIO_TERM_TYPE_OUT_HEADPHONES,\
+        0x00, UAC2_ENTITY_SPK_FEATURE_UNIT, UAC2_ENTITY_CLOCK, 0x0000, 0x00),\
+    /* Standard AC Interrupt Endpoint（TinyUSB 宏固定 6 B，bInterval=6） */\
+    TUD_AUDIO_DESC_STD_AC_INT_EP(_epint, 0x06),\
+    /* Interface 1 alt 0：零带宽 */\
+    TUD_AUDIO_DESC_STD_AS_INT(ITF_NUM_AUDIO_STREAMING_SPK, 0x00, 0x00, 0x05),\
+    /* Interface 1 alt 1：48 kHz / 16 bit / 2 ch PCM */\
+    TUD_AUDIO_DESC_STD_AS_INT(ITF_NUM_AUDIO_STREAMING_SPK, 0x01, 0x01, 0x05),\
+    TUD_AUDIO_DESC_CS_AS_INT(UAC2_ENTITY_SPK_INPUT_TERMINAL, AUDIO_CTRL_NONE, AUDIO_FORMAT_TYPE_I,\
+        AUDIO_DATA_FORMAT_TYPE_I_PCM, 2, AUDIO_CHANNEL_CONFIG_NON_PREDEFINED, 0x00),\
+    TUD_AUDIO_DESC_TYPE_I_FORMAT(2, 16),\
+    /* ISO OUT：adaptive，_epsize / _interval 由 HS/FS 变体决定 */\
+    TUD_AUDIO_DESC_STD_AS_ISO_EP(_epout,\
+        (TUSB_XFER_ISOCHRONOUS | TUSB_ISO_EP_ATT_ADAPTIVE | TUSB_ISO_EP_ATT_DATA),\
+        _epsize, _interval),\
+    TUD_AUDIO_DESC_CS_AS_ISO_EP(AUDIO_CS_AS_ISO_DATA_EP_ATT_NON_MAX_PACKETS_OK, AUDIO_CTRL_NONE,\
+        AUDIO_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_MILLISEC, 0x0001)
+
+#endif /* __USBPODS_USB_DESCRIPTORS_H__ */

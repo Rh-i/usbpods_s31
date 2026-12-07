@@ -1,0 +1,309 @@
+/**
+ * @file console.c
+ * @brief USBPods S31 CDC 行命令控制台
+ *
+ * 输入：\n 结尾的 ASCII 行，单行 ≤128 B，大小写不敏感。
+ * 输出：OK / ERR / 状态文本。
+ *
+ * 命令：
+ *   help                    命令列表
+ *   status                  连接/码流/音量/流状态
+ *   scan                    启动 10 s inquiry
+ *   pair <aa:bb:cc:dd:ee:ff> 连接指定设备
+ *   disconnect              断开当前链路
+ *   vol <0-127>             设置 AVRCP 绝对音量
+ *   reboot                  重启
+ */
+
+#include "console.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "device/bt/btstack_avdtp_source.h"
+#include "device/usb/usb_serial.h"
+#include "service/settings/settings.h"
+
+#include "esp_partition.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#define CONSOLE_LINE_MAX 128U
+
+static char   s_line[CONSOLE_LINE_MAX];
+static size_t s_line_len;
+
+static void console_write(const char *text)
+{
+    if (text != NULL)
+    {
+        usb_serial_write(text, strlen(text));
+    }
+}
+
+static void console_printf(const char *fmt, ...)
+{
+    char    buf[192];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    if (n > 0)
+    {
+        size_t len = (size_t)n;
+        if (len >= sizeof(buf))
+        {
+            len = sizeof(buf) - 1U;
+        }
+        usb_serial_write(buf, len);
+    }
+}
+
+void console_show_menu(void)
+{
+    console_write("commands:\r\n"
+                  "  help\r\n"
+                  "  status / stats\r\n"
+                  "  scan\r\n"
+                  "  list\r\n"
+                  "  pair <aa:bb:cc:dd:ee:ff>\r\n"
+                  "  forget <aa:bb:cc:dd:ee:ff>\r\n"
+                  "  codec aac on|off\r\n"
+                  "  disconnect\r\n"
+                  "  vol <0-127>\r\n"
+                  "  factory\r\n"
+                  "  reboot\r\n");
+}
+
+static bool parse_mac(const char *text, uint8_t mac[6])
+{
+    unsigned int v[6];
+    if (sscanf(text, "%x:%x:%x:%x:%x:%x",
+               &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6)
+    {
+        return false;
+    }
+    for (int i = 0; i < 6; ++i)
+    {
+        if (v[i] > 0xFFU)
+        {
+            return false;
+        }
+        mac[i] = (uint8_t)v[i];
+    }
+    return true;
+}
+
+static void handle_line(char *line)
+{
+    while (*line == ' ')
+    {
+        ++line;
+    }
+
+    if (strcmp(line, "help") == 0)
+    {
+        console_show_menu();
+        return;
+    }
+
+    if (strcmp(line, "status") == 0)
+    {
+        console_printf("status: connected=%d handle=0x%04x codec=%u vol=%u stream=%d playing=%d\r\n",
+                       get_a2dp_connected_flag() ? 1 : 0,
+                       a2dp_source_con_handle(),
+                       (unsigned)get_cur_codec(),
+                       (unsigned)get_bt_volume(),
+                       check_is_streaming() ? 1 : 0,
+                       a2dp_source_is_playing() ? 1 : 0);
+        return;
+    }
+
+    if (strcmp(line, "stats") == 0)
+    {
+        console_printf("stats: tx_pkts=%lu push_drops=%lu\r\n",
+                       (unsigned long)a2dp_source_tx_packets(),
+                       (unsigned long)a2dp_source_push_drops());
+        return;
+    }
+
+    if (strcmp(line, "list") == 0)
+    {
+        user_settings_t *cfg = settings();
+        bool any = false;
+        for (uint8_t i = 0U; i < SETTINGS_SAVED_N; ++i)
+        {
+            const uint8_t *mac = cfg->saved[i].mac;
+            if ((mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0U)
+            {
+                break;
+            }
+            console_printf("%u: %02X:%02X:%02X:%02X:%02X:%02X %s\r\n",
+                           (unsigned)(i + 1U),
+                           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                           cfg->saved[i].name);
+            any = true;
+        }
+        if (!any)
+        {
+            console_write("list: empty\r\n");
+        }
+        return;
+    }
+
+    if (strncmp(line, "forget ", 7) == 0)
+    {
+        uint8_t mac[6];
+        if (!parse_mac(line + 7, mac))
+        {
+            console_write("ERR mac\r\n");
+            return;
+        }
+        a2dp_source_forget_addr(mac);
+        console_write("OK forget\r\n");
+        return;
+    }
+
+    if (strncmp(line, "codec ", 6) == 0)
+    {
+        const char *arg = line + 6;
+        if (strcmp(arg, "aac on") == 0)
+        {
+            a2dp_source_set_aac_enabled(true);
+            console_write("OK codec aac on\r\n");
+        }
+        else if (strcmp(arg, "aac off") == 0)
+        {
+            a2dp_source_set_aac_enabled(false);
+            console_write("OK codec aac off\r\n");
+        }
+        else
+        {
+            console_write("ERR codec\r\n");
+        }
+        return;
+    }
+
+    if (strcmp(line, "scan") == 0)
+    {
+        gap_start_scanning();
+        console_write("OK scan\r\n");
+        return;
+    }
+
+    if (strncmp(line, "pair ", 5) == 0)
+    {
+        uint8_t mac[6];
+        if (!parse_mac(line + 5, mac))
+        {
+            console_write("ERR mac\r\n");
+            return;
+        }
+        a2dp_source_connect_addr(mac);
+        console_write("OK pair\r\n");
+        return;
+    }
+
+    if (strcmp(line, "disconnect") == 0)
+    {
+        a2dp_source_console_disconnect();
+        console_write("OK disconnect\r\n");
+        return;
+    }
+
+    if (strncmp(line, "vol ", 4) == 0)
+    {
+        const int volume = atoi(line + 4);
+        if (volume < 0 || volume > 127)
+        {
+            console_write("ERR range\r\n");
+            return;
+        }
+        set_bt_volume((int16_t)volume);
+        console_printf("OK vol %d\r\n", volume);
+        return;
+    }
+
+    if (strcmp(line, "factory") == 0)
+    {
+        console_write("OK factory\r\n");
+        const esp_partition_t *nvs = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NULL);
+        if (nvs != NULL)
+        {
+            (void)esp_partition_erase_range(nvs, 0, nvs->size);
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+        esp_restart();
+        return;
+    }
+
+    if (strcmp(line, "reboot") == 0)
+    {
+        console_write("OK reboot\r\n");
+        (void)settings_flush();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        esp_restart();
+        return;
+    }
+
+    if (line[0] != '\0')
+    {
+        console_write("ERR unknown\r\n");
+    }
+}
+
+static void console_scan_callback(const uint8_t mac[6], const char *name, uint8_t cod_major)
+{
+    console_printf("EVT SCAN %02X:%02X:%02X:%02X:%02X:%02X major=%u %s\r\n",
+                   mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                   (unsigned)cod_major, (name != NULL) ? name : "");
+}
+
+void console_init(void)
+{
+    s_line_len = 0U;
+    a2dp_source_set_scan_callback(&console_scan_callback);
+}
+
+void console_key(char cmd)
+{
+    if (cmd == '\r')
+    {
+        return;
+    }
+
+    if (cmd == '\n')
+    {
+        s_line[s_line_len] = '\0';
+        if (s_line_len > 0U)
+        {
+            handle_line(s_line);
+        }
+        s_line_len = 0U;
+        return;
+    }
+
+    if (cmd == '\b' || (uint8_t)cmd == 0x7FU)
+    {
+        if (s_line_len > 0U)
+        {
+            --s_line_len;
+        }
+        return;
+    }
+
+    if (s_line_len + 1U < CONSOLE_LINE_MAX)
+    {
+        s_line[s_line_len++] = cmd;
+    }
+}
+
+void console_disconnect(void)
+{
+    a2dp_source_console_disconnect();
+}

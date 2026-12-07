@@ -1,0 +1,49 @@
+/**
+ * @file app_main.cpp
+ * @brief ESP-IDF 宿主入口 — 启动顺序与 M0BSP/ICBSP 一致
+ *
+ *   system_init → board_init → app_init → system_start
+ */
+
+#include "esp_log.h"
+#include "sdkconfig.h"
+
+#include "app/app.hpp"
+#include "board/board_init.hpp"
+#include "service/settings/settings.h"
+#include "service/system/system.hpp"
+
+namespace
+{
+
+const char *TAG = "main";
+
+} // namespace
+
+extern "C" void app_main(void)
+{
+  Status status = system_init();
+  if (status != Status::OK)
+  {
+    ESP_LOGE(TAG, "system_init failed (status=%d)", static_cast<int>(status));
+    return;
+  }
+
+  settings_init();
+
+  status = board_init();
+  if (status != Status::OK)
+  {
+    ESP_LOGE(TAG, "board_init failed (status=%d)", static_cast<int>(status));
+    return;
+  }
+
+  status = app_init();
+  if (status != Status::OK)
+  {
+    ESP_LOGE(TAG, "app_init failed (status=%d)", static_cast<int>(status));
+    return;
+  }
+
+  system_start();
+}

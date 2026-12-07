@@ -1,0 +1,5 @@
+# ESP32-S31 是 RISC-V；GCC 的 -f*/-m* 选项 clangd 不认识，统一剥掉后
+# 显式给一个可解析的 rv32 目标。真正的编译仍由 ESP-IDF 的 GCC 完成。
+CompileFlags:
+  Remove: [-f*, -m*]
+  Add: [-target, riscv32-unknown-elf, -march=rv32imac, -mabi=ilp32]

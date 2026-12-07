@@ -1,0 +1,21 @@
+menu "USBPods S31 Board"
+
+    config USBPODS_LED_GPIO
+        int "WS2812 GPIO number"
+        range 0 62
+        default 37
+        help
+            GPIO connected to the on-board WS2812. The S31 Korvo board uses
+            GPIO37; the S31 function core board uses GPIO60.
+
+    config USBPODS_LED_COUNT
+        int "WS2812 pixel count"
+        range 1 64
+        default 1
+
+    config USBPODS_LED_PERIOD_MS
+        int "Status LED step period (ms)"
+        range 100 10000
+        default 1000
+
+endmenu

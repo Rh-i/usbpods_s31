@@ -1,0 +1,1868 @@
+/**
+ * @file btstack_avdtp_source.c
+ * @brief USBPods S31 V1 A2DP Source 引擎（SBC）
+ *
+ * 从 RP2350 的 btstack_avdtp_source.c 裁剪重写，只保留 V1 需要的：
+ *   - PCM slot 池（USB 回调 push，BTstack 任务 pop）
+ *   - 5 ms 发送泵 + samples_ready 信用 + RTP 时间戳
+ *   - AVDTP 发现 / 能力扫描 / SET_CONFIGURATION / OPEN / START
+ *   - SBC 编码（复用 codec_sbc.c）
+ *   - 自动 inquiry + 连接第一个音频设备 + AVRCP 媒体键/音量
+ *
+ * 未包含：AAC-LC/ELD、LDAC、LHDC、relay、HFP、Core1 编码、flush/PB 标定。
+ * 公开 API 与 btstack_avdtp_source.h 保持一致，后续版本可逐项补回。
+ */
+
+#include "btstack_config.h"
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "btstack.h"
+#include "btstack_avdtp_source.h"
+#include "hci.h"
+
+#include "btstack_tlv.h"
+#include "classic/btstack_link_key_db_tlv.h"
+#include "hci_dump.h"
+#include "hci_dump_embedded_stdout.h"
+
+#include "a2dp_engine.h"
+#include "codec/codec.h"
+#include "codec/codec_fdk.h"
+
+#include "bsp/legacy/pico_w_led.h"
+#include "device/usb/uac2.h"
+#include "service/settings/settings.h"
+#include "service/system/pico_compat.h"
+
+/* ==================== 全局状态（a2dp_engine.h 约定） ==================== */
+
+a2dp_media_sending_context_t media_tracker;
+remote_sep_entry_t           remote_seps[AVDTP_MAX_SEP_NUM];
+uint16_t                     num_remote_seps;
+uint8_t                      selected_remote_sep_index;
+a2dp_stream_context_t        sc;
+
+uint16_t media_codec_config_len;
+uint8_t  media_codec_config_data[AVDTP_MAX_MEDIA_CODEC_CONFIG_LEN];
+
+uint8_t  cur_codec;
+uint8_t  audio_timer_interval = 5;
+uint16_t acc_num_simples      = 128;
+uint16_t rtp_samples_per_frame = 128;
+
+bool    eld_resample;
+int16_t eld_rs_buf[960];
+
+uint32_t      src_tx_pkts;
+uint32_t      src_splice_last_ms;
+volatile bool src_auto_kick_pending;
+bool          src_proto_log;
+
+uint32_t src_full_bitrate;
+uint8_t  src_vbr_mode;
+bool     src_relay_rate_low;
+bool     finish_setup_aac;
+uint8_t  aac_audio_timer_interval = 5;
+
+uint32_t usbpods_flush_occurred_count;
+uint32_t usbpods_enhanced_flush_done_count;
+
+#ifdef HAVE_AAC_FDK
+HANDLE_AACENCODER handleAAC;
+AACENC_InfoStruct aacinf;
+#endif
+
+/* ==================== 本地状态 ==================== */
+
+static int               s_current_sample_rate = 48000;
+static volatile bool     s_usb_streaming;
+static volatile bool     s_streaming;
+static volatile bool     s_connected;
+static volatile bool     s_avrcp_volume_changed;
+static volatile bool     s_muted;
+static uint16_t          s_con_handle;
+static bd_addr_t         s_peer_addr;
+static bd_addr_t         s_scan_peer;
+static bool              s_scan_peer_valid;
+static bool              s_inquiry_active;
+static uint8_t           s_caps_index;
+static uint8_t           s_avrcp_retries;
+static uint32_t          s_last_avrcp_op_ms;
+
+static btstack_packet_callback_registration_t s_hci_cb;
+static a2dp_source_scan_cb_t                  s_scan_cb;
+static btstack_timer_source_t                 s_avdtp_retry_timer;
+static btstack_timer_source_t                 s_rescan_timer;
+static btstack_timer_source_t                 s_acl_settle_timer;
+static btstack_timer_source_t                 s_enc_probe_timer;
+static btstack_timer_source_t                 s_wake_timer;
+static btstack_timer_source_t                 s_avrcp_retry_timer;
+static btstack_timer_source_t                 s_boot_timer;
+static bd_addr_t                              s_boot_peer;
+static bool                                   s_boot_retry_active;
+static uint8_t                                s_boot_retries;
+static void boot_connect_handler(btstack_timer_source_t *ts);
+static uint32_t                               s_last_start_attempt_ms;
+static volatile bool                          s_stream_start_pending;
+static bool                                   s_auth_done;
+static bool                                   s_avdtp_retry_sent;
+static bool                                   s_security_pending;
+static bool                                   s_bonding;
+static bool                                   s_pending_avdtp_after_bonding;
+static uint8_t                                s_sdp_retries;
+
+/* dedicated bonding 内部会调用 gap_drop_link_key_for_bd_addr()，把我们的
+   link key 删掉；但耳机侧的 key 删不掉，随后认证必然 0x05。这里包一层
+   只读 link key DB：delete 变 no-op，显式 forget 才直接调 TLV 删除。 */
+static const btstack_link_key_db_t *s_tlv_link_key_db;
+static btstack_link_key_db_t        s_link_key_db_wrap;
+
+static void link_key_db_delete_noop(bd_addr_t addr)
+{
+    (void)addr;
+}
+
+/* 临时诊断：打印控制器要走的 link key 类型，判断是否走的 Secure Connections
+   （P-256）路径。type 取值见 link_key_type_t。 */
+static int link_key_db_get_logged(bd_addr_t addr, link_key_t link_key, link_key_type_t *type)
+{
+    int found = 0;
+    if (s_tlv_link_key_db != NULL && s_tlv_link_key_db->get_link_key != NULL)
+    {
+        found = s_tlv_link_key_db->get_link_key(addr, link_key, type);
+    }
+    return found;
+}
+
+static uint8_t s_sdp_a2dp_buf[150];
+static uint8_t s_sdp_avrcp_tg_buf[150];
+static uint8_t s_sdp_avrcp_ct_buf[150];
+
+/* ==================== PCM slot 池 ==================== */
+
+#define SLOT_ARENA_INT16 16384   /* 32 KB：SBC 64×128 或 AAC 8×1024 */
+
+static int16_t           s_pcm_arena[SLOT_ARENA_INT16];
+static uint16_t          s_slot_int16 = 256;   /* samples_per_slot * 2 */
+static uint8_t           s_slot_count;
+static queue_t           s_free_q;
+static queue_t           s_ready_q;
+static int               s_fill_idx = -1;
+static uint16_t          s_fill_off;
+static volatile bool     s_pool_frozen;
+static volatile uint32_t s_push_drops;
+
+int16_t *audio_slot_data(uint8_t slot_idx)
+{
+    return &s_pcm_arena[(uint32_t)slot_idx * s_slot_int16];
+}
+
+void audio_slot_release(uint8_t slot_idx)
+{
+    (void)queue_try_add(&s_free_q, &slot_idx);
+}
+
+bool audio_slot_pop(uint8_t *slot_idx)
+{
+    return queue_try_remove(&s_ready_q, slot_idx);
+}
+
+void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t slot_count)
+{
+    if (samples_per_slot == 0U || slot_count == 0U)
+    {
+        return;
+    }
+
+    uint32_t want = (uint32_t)samples_per_slot * 2U * slot_count;
+    if (want > SLOT_ARENA_INT16)
+    {
+        slot_count = (uint8_t)(SLOT_ARENA_INT16 / ((uint32_t)samples_per_slot * 2U));
+        if (slot_count == 0U)
+        {
+            return;
+        }
+    }
+
+    s_slot_int16 = (uint16_t)(samples_per_slot * 2U);
+    s_slot_count = slot_count;
+    s_fill_idx   = -1;
+    s_fill_off   = 0U;
+    s_pool_frozen = false;
+
+    /* 重新初始化队列；M3 只在 configure 时调用，允许一次短暂分配 */
+    queue_init(&s_free_q, sizeof(uint8_t), slot_count);
+    queue_init(&s_ready_q, sizeof(uint8_t), slot_count);
+    for (uint8_t i = 0U; i < slot_count; ++i)
+    {
+        (void)queue_try_add(&s_free_q, &i);
+    }
+
+    media_tracker.samples_ready       = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_ready_to_send = 0U;
+    media_tracker.codec_num_frames    = 0U;
+}
+
+void audio_slot_queue_configure(uint16_t samples_per_slot)
+{
+    audio_slot_queue_configure_with_count(samples_per_slot, s_slot_count ? s_slot_count : 16U);
+}
+
+void audio_slot_queue_init(void)
+{
+    audio_slot_queue_configure_with_count(128U, 16U);
+}
+
+void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
+{
+    if (src == NULL || s_pool_frozen || s_slot_count == 0U)
+    {
+        s_push_drops += stereo_pair_count;
+        return;
+    }
+
+    for (uint16_t i = 0U; i < stereo_pair_count; ++i)
+    {
+        if (s_fill_idx < 0)
+        {
+            uint8_t idx;
+            if (!queue_try_remove(&s_free_q, &idx))
+            {
+                ++s_push_drops;
+                continue;
+            }
+            s_fill_idx = (int)idx;
+            s_fill_off = 0U;
+        }
+
+        int16_t *dst = audio_slot_data((uint8_t)s_fill_idx);
+        dst[s_fill_off++] = src[2U * i];
+        dst[s_fill_off++] = src[2U * i + 1U];
+
+        if (s_fill_off >= s_slot_int16)
+        {
+            uint8_t idx = (uint8_t)s_fill_idx;
+            if (!queue_try_add(&s_ready_q, &idx))
+            {
+                /* ready 满：丢最旧，保持低延迟 */
+                uint8_t old;
+                if (queue_try_remove(&s_ready_q, &old))
+                {
+                    (void)queue_try_add(&s_free_q, &old);
+                }
+                if (!queue_try_add(&s_ready_q, &idx))
+                {
+                    (void)queue_try_add(&s_free_q, &idx);
+                    ++s_push_drops;
+                }
+            }
+            s_fill_idx = -1;
+            s_fill_off = 0U;
+        }
+    }
+}
+
+/* uac2.c 的弱钩子强定义：USB UAC2 RX -> slot 池 */
+void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)
+{
+    if (frames > 0xFFFFU)
+    {
+        frames = 0xFFFFU;
+    }
+    audio_slot_push_samples(pcm, (uint16_t)frames);
+}
+
+void audio_slot_request_flush(bool live)
+{
+    (void)live;
+    s_pool_frozen = true;
+
+    uint8_t idx;
+    while (queue_try_remove(&s_ready_q, &idx))
+    {
+        (void)queue_try_add(&s_free_q, &idx);
+    }
+    while (queue_try_remove(&s_free_q, &idx))
+    {
+    }
+    for (uint8_t i = 0U; i < s_slot_count; ++i)
+    {
+        (void)queue_try_add(&s_free_q, &i);
+    }
+
+    s_fill_idx = -1;
+    s_fill_off = 0U;
+    media_tracker.samples_ready       = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_ready_to_send = 0U;
+    s_pool_frozen = false;
+}
+
+void audio_slot_live_close_grace(void)
+{
+}
+
+void audio_slot_grace_cancel(void)
+{
+}
+
+void a2dp_source_queue_jitter(uint8_t ms)
+{
+    (void)ms;
+}
+
+/* ==================== FDK-AAC 编码（AAC-LC） ==================== */
+
+#ifdef HAVE_AAC_FDK
+
+void codec_fdk_release(void)
+{
+    if (handleAAC != NULL)
+    {
+        aacEncClose(&handleAAC);
+        handleAAC = NULL;
+    }
+}
+
+int codec_fdk_fill(a2dp_media_sending_context_t *context)
+{
+    if (handleAAC == NULL || aacinf.inputChannels == 0)
+    {
+        return 0;
+    }
+
+    const unsigned samples_per_au = acc_num_simples;
+    const unsigned required_samples = samples_per_au * (unsigned)aacinf.inputChannels;
+
+    if (context->samples_ready < samples_per_au)
+    {
+        return 0;
+    }
+    if ((context->max_media_payload_size - (int)context->codec_storage_count) <= 50)
+    {
+        return 0;
+    }
+
+    uint8_t slot_idx;
+    if (!audio_slot_pop(&slot_idx))
+    {
+        return 0;
+    }
+
+    AACENC_BufDesc in_buf  = {0};
+    AACENC_BufDesc out_buf = {0};
+    AACENC_InArgs  in_args = {0};
+    AACENC_OutArgs out_args = {0};
+
+    int    in_identifier  = IN_AUDIO_DATA;
+    int    in_size        = (int)(required_samples * sizeof(int16_t));
+    int    in_elem_size   = 2;
+    int    out_identifier = OUT_BITSTREAM_DATA;
+    int    out_size       = (int)(sizeof(context->codec_storage) - context->codec_storage_count);
+    int    out_elem_size  = 1;
+    void  *in_ptr         = audio_slot_data(slot_idx);
+    void  *out_ptr        = &context->codec_storage[context->codec_storage_count];
+
+    in_buf.numBufs           = 1;
+    in_buf.bufs              = &in_ptr;
+    in_buf.bufferIdentifiers = &in_identifier;
+    in_buf.bufSizes          = &in_size;
+    in_buf.bufElSizes        = &in_elem_size;
+
+    out_buf.numBufs           = 1;
+    out_buf.bufs              = &out_ptr;
+    out_buf.bufferIdentifiers = &out_identifier;
+    out_buf.bufSizes          = &out_size;
+    out_buf.bufElSizes        = &out_elem_size;
+
+    in_args.numInSamples = (INT)required_samples;
+
+    const AACENC_ERROR err = aacEncEncode(handleAAC, &in_buf, &out_buf, &in_args, &out_args);
+    audio_slot_release(slot_idx);
+
+    if (err != AACENC_OK)
+    {
+        printf("AAC: aacEncEncode failed %d\n", (int)err);
+        return 0;
+    }
+
+    context->codec_storage_count += (uint16_t)out_args.numOutBytes;
+    context->codec_num_frames++;
+    context->samples_ready -= samples_per_au;
+    return (int)samples_per_au;
+}
+
+static void aac_selftest(void)
+{
+    HANDLE_AACENCODER h = NULL;
+    AACENC_InfoStruct info = {0};
+
+    if (aacEncOpen(&h, 0x01, 2) != AACENC_OK)
+    {
+        printf("AAC selftest: aacEncOpen failed\n");
+        return;
+    }
+
+    aacEncoder_SetParam(h, AACENC_AOT, 2);              /* AAC-LC */
+    aacEncoder_SetParam(h, AACENC_SAMPLERATE, 48000);
+    aacEncoder_SetParam(h, AACENC_CHANNELMODE, 2);
+    aacEncoder_SetParam(h, AACENC_BITRATE, 192000);
+    aacEncoder_SetParam(h, AACENC_TRANSMUX, TT_MP4_LATM_MCP1);
+    aacEncoder_SetParam(h, AACENC_HEADER_PERIOD, 1);
+    aacEncoder_SetParam(h, AACENC_AUDIOMUXVER, 1);
+
+    if (aacEncEncode(h, NULL, NULL, NULL, NULL) != AACENC_OK)
+    {
+        printf("AAC selftest: init encode failed\n");
+        aacEncClose(&h);
+        return;
+    }
+
+    aacEncInfo(h, &info);
+
+    int16_t pcm[2048] = {0};
+    uint8_t out[2048] = {0};
+
+    AACENC_BufDesc in_buf  = {0};
+    AACENC_BufDesc out_buf = {0};
+    AACENC_InArgs  in_args = {0};
+    AACENC_OutArgs out_args = {0};
+
+    int   in_identifier  = IN_AUDIO_DATA;
+    int   in_size        = (int)sizeof(pcm);
+    int   in_elem_size   = 2;
+    int   out_identifier = OUT_BITSTREAM_DATA;
+    int   out_size       = (int)sizeof(out);
+    int   out_elem_size  = 1;
+    void *in_ptr         = pcm;
+    void *out_ptr        = out;
+
+    in_buf.numBufs           = 1;
+    in_buf.bufs              = &in_ptr;
+    in_buf.bufferIdentifiers = &in_identifier;
+    in_buf.bufSizes          = &in_size;
+    in_buf.bufElSizes        = &in_elem_size;
+
+    out_buf.numBufs           = 1;
+    out_buf.bufs              = &out_ptr;
+    out_buf.bufferIdentifiers = &out_identifier;
+    out_buf.bufSizes          = &out_size;
+    out_buf.bufElSizes        = &out_elem_size;
+
+    in_args.numInSamples = info.frameLength * info.inputChannels;
+
+    const int64_t t0 = esp_timer_get_time();
+    const AACENC_ERROR err = aacEncEncode(h, &in_buf, &out_buf, &in_args, &out_args);
+    const int64_t us = esp_timer_get_time() - t0;
+
+    printf("AAC selftest: frameLength=%d ch=%d out=%d B err=%d time=%lld us\n",
+           info.frameLength, info.inputChannels, out_args.numOutBytes,
+           (int)err, (long long)us);
+
+    aacEncClose(&h);
+}
+
+#endif /* HAVE_AAC_FDK */
+
+/* ==================== 采样率 / 音量 ==================== */
+
+void configure_sample_rate(int sampling_frequency)
+{
+    s_current_sample_rate = sampling_frequency;
+    sc.sampling_frequency = (uint32_t)sampling_frequency;
+}
+
+int get_current_sample_rate(void)
+{
+    return s_current_sample_rate;
+}
+
+void set_current_sample_rate(int hz)
+{
+    s_current_sample_rate = hz;
+    sc.sampling_frequency = (uint32_t)hz;
+}
+
+void set_usb_sw_gain_pct(uint8_t pct)
+{
+    (void)pct;
+}
+
+void set_bt_volume(int16_t val)
+{
+    uint8_t volume = (val < 0) ? 0U : (val > 127 ? 127U : (uint8_t)val);
+    media_tracker.volume = volume;
+    if (media_tracker.avrcp_cid != 0U)
+    {
+        avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, volume);
+    }
+}
+
+uint8_t get_bt_volume(void)
+{
+    return media_tracker.volume;
+}
+
+bool get_bt_mute(void)
+{
+    return s_muted;
+}
+
+bool *get_is_bt_sink_volume_changed_ptr(void)
+{
+    return (bool *)&s_avrcp_volume_changed;
+}
+
+void set_usb_streaming(bool flag)
+{
+    s_usb_streaming = flag;
+    if (!flag)
+    {
+        audio_slot_request_flush(false);
+    }
+}
+
+bool check_is_streaming(void)
+{
+    return s_streaming;
+}
+
+bool get_a2dp_connected_flag(void)
+{
+    return s_connected;
+}
+
+uint8_t get_cur_codec(void)
+{
+    return cur_codec;
+}
+
+int8_t get_avrcp_battery(void)
+{
+    return -1;
+}
+
+uint16_t a2dp_source_con_handle(void)
+{
+    return s_con_handle;
+}
+
+const uint8_t *a2dp_source_peer_addr(void)
+{
+    return s_peer_addr;
+}
+
+uint32_t a2dp_source_live_kbps(void)
+{
+    if (cur_codec == CODEC_ID_SBC)
+    {
+        return 328U; /* 48 kHz joint stereo 的典型值，仅诊断用 */
+    }
+    return 0U;
+}
+
+bool radio_is_absent(void)
+{
+    return false;
+}
+
+void bt_link_tx_power(uint16_t con_handle, int8_t dbm)
+{
+    (void)con_handle;
+    (void)dbm;
+}
+
+uint32_t get_vendor_id(const uint8_t *codec_info)
+{
+    return ((uint32_t)codec_info[0] << 16) | ((uint32_t)codec_info[1] << 8) | codec_info[2];
+}
+
+uint16_t get_codec_id(const uint8_t *codec_info)
+{
+    return (uint16_t)(((uint16_t)codec_info[3] << 8) | codec_info[4]);
+}
+
+/* ==================== SBC 选择 ==================== */
+
+static int find_remote_seid(uint8_t seid)
+{
+    for (uint16_t i = 0U; i < num_remote_seps; ++i)
+    {
+        if (remote_seps[i].sep.seid == seid)
+        {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+void set_next_capablity_and_start_stream(void)
+{
+    for (int i = 0; codec_registry[i] != NULL; ++i)
+    {
+        const codec_ops_t *ops = codec_registry[i];
+
+        if (!codec_enabled(ops->id))
+        {
+            continue;
+        }
+        if (ops->available != NULL && !ops->available())
+        {
+            continue;
+        }
+
+        cur_codec = ops->id;
+        if (ops->configure != NULL && ops->configure() == 0U)
+        {
+            return;
+        }
+    }
+
+    printf("A2DP: no usable codec for this peer\n");
+}
+
+void avdtp_source_establish_stream(void)
+{
+    if (s_peer_addr[0] != 0U)
+    {
+        avdtp_source_connect(s_peer_addr, &media_tracker.avdtp_cid);
+    }
+}
+
+void a2dp_source_connect_addr(const uint8_t mac[6])
+{
+    memcpy(s_peer_addr, mac, sizeof(bd_addr_t));
+    memcpy(s_scan_peer, mac, sizeof(bd_addr_t));
+    s_scan_peer_valid = true;
+    gap_inquiry_stop();
+    s_bonding                     = false;
+    s_pending_avdtp_after_bonding = false;
+    s_security_pending            = false;
+    s_auth_done                   = false;
+    s_avdtp_retry_sent            = false;
+    s_sdp_retries                 = 0U;
+    media_tracker.avdtp_cid       = 0U;
+    const int st = hci_send_cmd(&hci_create_connection, s_peer_addr,
+                                hci_usable_acl_packet_types(), 1, 0, 0, 1);
+    if (st != 0)
+    {
+        if (s_boot_retry_active && s_boot_retries < 6U)
+        {
+            printf("create_connection rejected (%d), retry in 1 s\n", st);
+            btstack_run_loop_remove_timer(&s_boot_timer);
+            btstack_run_loop_set_timer_handler(&s_boot_timer, boot_connect_handler);
+            btstack_run_loop_set_timer(&s_boot_timer, 1000);
+            btstack_run_loop_add_timer(&s_boot_timer);
+        }
+        else
+        {
+            printf("create_connection rejected (%d), falling back to inquiry\n", st);
+            gap_inquiry_start(10);
+        }
+    }
+}
+
+void a2dp_source_forget_addr(const uint8_t mac[6])
+{
+    settings_saved_forget(mac);
+    gap_drop_link_key_for_bd_addr((uint8_t *)mac);
+    if (s_tlv_link_key_db != NULL && s_tlv_link_key_db->delete_link_key != NULL)
+    {
+        s_tlv_link_key_db->delete_link_key((uint8_t *)mac);
+    }
+    settings_mark_dirty();
+    printf("A2DP: forgot %s\n", bd_addr_to_str((uint8_t *)mac));
+}
+
+void a2dp_source_set_aac_enabled(bool enabled)
+{
+    if (enabled)
+    {
+        settings()->codec_dis &= (uint8_t)~(1U << CODEC_ID_AAC);
+    }
+    else
+    {
+        settings()->codec_dis |= (uint8_t)(1U << CODEC_ID_AAC);
+    }
+    settings_mark_dirty();
+}
+
+uint32_t a2dp_source_tx_packets(void)
+{
+    return src_tx_pkts;
+}
+
+uint32_t a2dp_source_push_drops(void)
+{
+    return s_push_drops;
+}
+
+void a2dp_source_set_scan_callback(a2dp_source_scan_cb_t callback)
+{
+    s_scan_cb = callback;
+}
+
+/* ==================== 发送泵 ==================== */
+
+static btstack_timer_source_t s_audio_timer;
+static uint32_t               s_last_pump_ms;
+
+static void audio_pump(btstack_timer_source_t *ts)
+{
+    const uint32_t now = btstack_run_loop_get_time_ms();
+    uint32_t       elapsed = now - s_last_pump_ms;
+    if (elapsed > 100U)
+    {
+        elapsed = 100U;
+    }
+    s_last_pump_ms = now;
+
+    uint32_t add = (elapsed * 48000U) / 1000U;
+    media_tracker.samples_ready += add;
+    if (media_tracker.samples_ready > 2400U) /* 50 ms 上限 */
+    {
+        media_tracker.samples_ready = 2400U;
+    }
+
+    const codec_ops_t *ops = codec_by_id(cur_codec);
+    if (ops != NULL && ops->fill != NULL)
+    {
+        (void)ops->fill(&media_tracker);
+    }
+
+    if (media_tracker.codec_storage_count > 0U && media_tracker.codec_ready_to_send == 0U)
+    {
+        media_tracker.codec_ready_to_send = 1U;
+        a2dp_source_stream_endpoint_request_can_send_now(media_tracker.avdtp_cid,
+                                                        media_tracker.local_seid);
+    }
+
+    btstack_run_loop_set_timer(ts, audio_timer_interval);
+    btstack_run_loop_add_timer(ts);
+}
+
+static void audio_pump_start(void)
+{
+    if (s_streaming)
+    {
+        return;
+    }
+    s_streaming    = true;
+    s_last_pump_ms = btstack_run_loop_get_time_ms();
+    btstack_run_loop_set_timer_handler(&s_audio_timer, audio_pump);
+    btstack_run_loop_set_timer(&s_audio_timer, audio_timer_interval);
+    btstack_run_loop_add_timer(&s_audio_timer);
+}
+
+static void audio_pump_stop(void)
+{
+    if (!s_streaming)
+    {
+        return;
+    }
+    s_streaming = false;
+    btstack_run_loop_remove_timer(&s_audio_timer);
+}
+
+void start_led_blink(void)
+{
+    led_set_mode(LED_PLAYING);
+}
+
+static void boot_connect_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    if (s_boot_retries >= 6U)
+    {
+        printf("boot direct connect exhausted, scanning\n");
+        s_boot_retry_active = false;
+        gap_inquiry_start(10);
+        return;
+    }
+    s_boot_retries++;
+    /* 不在这里无条件重排：Create_Connection 被接受时要等
+       Connection Complete；失败分支会重新调度。命令被拒时由
+       a2dp_source_connect_addr 里补一次重试。 */
+    a2dp_source_connect_addr(s_boot_peer);
+}
+
+static void avrcp_retry_handler(btstack_timer_source_t *ts)
+{
+    if (!s_connected || media_tracker.avrcp_cid != 0U || s_avrcp_retries >= 6U)
+    {
+        return;
+    }
+    s_avrcp_retries++;
+    uint16_t cid = 0U;
+    const int st = avrcp_connect(s_peer_addr, &cid);
+    (void)st;
+    media_tracker.avrcp_cid = cid;
+    if (media_tracker.avrcp_cid == 0U)
+    {
+        btstack_run_loop_set_timer(ts, 1500);
+        btstack_run_loop_add_timer(ts);
+    }
+}
+
+static void avrcp_connect_start(void)
+{
+    s_avrcp_retries = 1U;
+    uint16_t cid = 0U;
+    const int st = avrcp_connect(s_peer_addr, &cid);
+    media_tracker.avrcp_cid = cid;
+    (void)st;
+    btstack_run_loop_remove_timer(&s_avrcp_retry_timer);
+    btstack_run_loop_set_timer_handler(&s_avrcp_retry_timer, avrcp_retry_handler);
+    btstack_run_loop_set_timer(&s_avrcp_retry_timer, 1500);
+    btstack_run_loop_add_timer(&s_avrcp_retry_timer);
+}
+
+/* AirPods 在没有媒体数据时会主动 SUSPEND。PC 开始向 USB 声卡播放后，
+   这里把 A2DP 流重新拉起来。每 200 ms 检查一次，2 秒冷却避免刷请求。 */
+static void usb_wake_poll_handler(btstack_timer_source_t *ts)
+{
+    const uint32_t now = btstack_run_loop_get_time_ms();
+    if (s_stream_start_pending && (now - s_last_start_attempt_ms) > 3000U)
+    {
+        /* START 请求没有等到 ACCEPT/REJECT：超时后允许重试 */
+        s_stream_start_pending = false;
+    }
+    if (usb_audio_is_streaming() && s_connected && !s_streaming &&
+        !s_stream_start_pending && media_tracker.avdtp_cid != 0U &&
+        (s_last_start_attempt_ms == 0U || (now - s_last_start_attempt_ms) > 2000U))
+    {
+        s_last_start_attempt_ms  = now;
+        s_stream_start_pending   = true;
+        avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+    }
+    btstack_run_loop_set_timer(ts, 200);
+    btstack_run_loop_add_timer(ts);
+}
+
+/* ==================== AVDTP 事件 ==================== */
+
+static void media_codec_capability(const uint8_t *packet, uint16_t size)
+{
+    const uint8_t seid  = avdtp_subevent_signaling_media_codec_sbc_capability_get_remote_seid(packet);
+    const int     index = find_remote_seid(seid);
+
+    if (index < 0)
+    {
+        return;
+    }
+
+    uint16_t copy = size;
+    if (copy > sizeof(remote_seps[index].media_codec_event))
+    {
+        copy = sizeof(remote_seps[index].media_codec_event);
+    }
+    memcpy(remote_seps[index].media_codec_event, packet, copy);
+    remote_seps[index].sep.capabilities.media_codec.media_codec_type = AVDTP_CODEC_SBC;
+    remote_seps[index].have_media_codec_apabilities = true;
+
+    codec_sbc_on_capability(packet);
+}
+
+static void rescan_timer_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    printf("rescanning after failure\n");
+    gap_inquiry_start(10);
+}
+
+/* Orca 发完 Set_Connection_Encryption 后不一定上报 Encryption Change。
+   500 ms 后直接读加密密钥长度，确认链路是否真的进入加密。 */
+static void enc_probe_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    hci_send_cmd(&hci_read_encryption_key_size, s_con_handle);
+}
+
+/* ACL 建立后先等一会儿再发 SDP。对照 Bluedroid：AirPods 在配对模式下
+   刚接受 ACL 时可能还没准备好处理 L2CAP/SDP，过早的 SDP 请求会被忽略。 */
+static void acl_settle_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    media_tracker.avdtp_cid = 0U;
+    s_avdtp_retry_sent      = false;
+    const int st = avdtp_source_connect(s_peer_addr, &media_tracker.avdtp_cid);
+    (void)st;
+}
+
+static void avdtp_retry_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+
+    /* 初始连接在 L2CAP 失败时已被 BTstack finalize；不要再用旧 cid
+       调 avdtp_source_disconnect，否则会走到 W4_L2CAP_DISCONNECTED 分支
+       并干扰新连接。直接重发。 */
+    media_tracker.avdtp_cid = 0U;
+    s_avdtp_retry_sent      = true;
+    s_pending_avdtp_after_bonding = false;
+
+    const int st = avdtp_source_connect(s_peer_addr, &media_tracker.avdtp_cid);
+    (void)st;
+}
+
+static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
+{
+    (void)channel;
+
+    if (packet_type != HCI_EVENT_PACKET)
+    {
+        return;
+    }
+
+    /* AVDTP 子事件在 packet[2]；hci_event_packet_get_type() 返回的是
+       HCI_EVENT_AVDTP_META，不能直接拿它匹配 AVDTP_SUBEVENT_*。 */
+    if (hci_event_packet_get_type(packet) != HCI_EVENT_AVDTP_META)
+    {
+        return;
+    }
+
+    switch (packet[2])
+    {
+        case AVDTP_SUBEVENT_SIGNALING_CONNECTION_ESTABLISHED:
+        {
+            const uint8_t cs = avdtp_subevent_signaling_connection_established_get_status(packet);
+            if (cs != 0U)
+            {
+                if (s_bonding || s_pending_avdtp_after_bonding ||
+                    s_security_pending || (s_auth_done && !s_avdtp_retry_sent))
+                {
+                    /* 认证请求已发出（可能还没收到 auth complete）。
+                       初始 AVDTP 是认证前发的，失败是预期结果；不要
+                       在这里断开 ACL，否则会把正在进行的认证打断。 */
+                    printf("AVDTP initial failure %u, security pending\n", cs);
+                    break;
+                }
+
+                /* AirPods 可能刚接受 ACL、还没准备好 SDP。保持 ACL，
+                   在同一链路上隔 3 秒重试，最多 3 次。 */
+                if (s_sdp_retries < 3U && s_con_handle != 0U)
+                {
+                    s_sdp_retries++;
+                    printf("AVDTP failed: status %u, retry %u/3 on same ACL\n",
+                           cs, s_sdp_retries);
+                    media_tracker.avdtp_cid = 0U;
+                    s_avdtp_retry_sent      = false;
+                    btstack_run_loop_remove_timer(&s_acl_settle_timer);
+                    btstack_run_loop_set_timer_handler(&s_acl_settle_timer,
+                                                       acl_settle_handler);
+                    btstack_run_loop_set_timer(&s_acl_settle_timer, 3000);
+                    btstack_run_loop_add_timer(&s_acl_settle_timer);
+                    break;
+                }
+
+                printf("AVDTP signaling failed: status %u, retrying scan\n", cs);
+                if (s_con_handle != 0U)
+                {
+                    gap_disconnect(s_con_handle);
+                }
+                gap_inquiry_start(10);
+                break;
+            }
+
+            s_auth_done        = false;
+            s_avdtp_retry_sent = false;
+            s_security_pending = false;
+            s_sdp_retries      = 0U;
+
+            media_tracker.avdtp_cid = avdtp_subevent_signaling_connection_established_get_avdtp_cid(packet);
+            s_con_handle = avdtp_subevent_signaling_connection_established_get_con_handle(packet);
+            num_remote_seps         = 0U;
+            selected_remote_sep_index = 0U;
+            s_caps_index            = 0U;
+            s_connected             = true;
+            avdtp_source_discover_stream_endpoints(media_tracker.avdtp_cid);
+            printf("AVDTP signaling up, cid 0x%04x\n", media_tracker.avdtp_cid);
+            break;
+        }
+
+        case AVDTP_SUBEVENT_SIGNALING_SEP_FOUND:
+        {
+            if (num_remote_seps >= AVDTP_MAX_SEP_NUM)
+            {
+                break;
+            }
+            avdtp_sep_t *sep = &remote_seps[num_remote_seps].sep;
+            memset(sep, 0, sizeof(*sep));
+            sep->seid       = avdtp_subevent_signaling_sep_found_get_remote_seid(packet);
+            sep->in_use     = avdtp_subevent_signaling_sep_found_get_in_use(packet);
+            sep->media_type = avdtp_subevent_signaling_sep_found_get_media_type(packet);
+            sep->type       = avdtp_subevent_signaling_sep_found_get_sep_type(packet);
+
+            if (sep->type == AVDTP_SINK)
+            {
+                remote_seps[num_remote_seps].have_media_codec_apabilities = false;
+                ++num_remote_seps;
+            }
+            break;
+        }
+
+        case AVDTP_SUBEVENT_SIGNALING_SEP_DICOVERY_DONE:
+            if (num_remote_seps > 0U)
+            {
+                s_caps_index = 0U;
+                avdtp_source_get_all_capabilities(media_tracker.avdtp_cid,
+                                                  remote_seps[0].sep.seid);
+            }
+            else
+            {
+                printf("AVDTP: no SINK endpoint found\n");
+            }
+            break;
+
+        case AVDTP_SUBEVENT_SIGNALING_CAPABILITIES_DONE:
+            ++s_caps_index;
+            if (s_caps_index < num_remote_seps)
+            {
+                avdtp_source_get_all_capabilities(media_tracker.avdtp_cid,
+                                                  remote_seps[s_caps_index].sep.seid);
+            }
+            else
+            {
+                set_next_capablity_and_start_stream();
+            }
+            break;
+
+        case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CAPABILITY:
+            media_codec_capability(packet, size);
+            break;
+
+        case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION:
+            codec_sbc_on_configuration(packet);
+            break;
+
+#ifdef HAVE_AAC_FDK
+        case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CAPABILITY:
+        {
+            const uint8_t seid = avdtp_subevent_signaling_media_codec_mpeg_aac_capability_get_remote_seid(packet);
+            const int     index = find_remote_seid(seid);
+            if (index >= 0)
+            {
+                uint16_t copy = size;
+                if (copy > sizeof(remote_seps[index].media_codec_event))
+                {
+                    copy = sizeof(remote_seps[index].media_codec_event);
+                }
+                memcpy(remote_seps[index].media_codec_event, packet, copy);
+                remote_seps[index].sep.capabilities.media_codec.media_codec_type =
+                    AVDTP_CODEC_MPEG_2_4_AAC;
+                remote_seps[index].have_media_codec_apabilities = true;
+                codec_aac_on_capability(packet);
+            }
+            break;
+        }
+
+        case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CONFIGURATION:
+            codec_aac_on_configuration(packet);
+            break;
+#endif
+
+        case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AUDIO_CONFIGURATION:
+        case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_ATRAC_CONFIGURATION:
+        case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION:
+            printf("A2DP: codec configuration ignored (V1 SBC/AAC only)\n");
+            break;
+
+        case AVDTP_SUBEVENT_STREAMING_CONNECTION_ESTABLISHED:
+        {
+            const uint8_t status = avdtp_subevent_streaming_connection_established_get_status(packet);
+            if (status != 0U)
+            {
+                printf("A2DP: media connection failed (%u)\n", status);
+                break;
+            }
+
+            media_tracker.local_seid  = avdtp_subevent_streaming_connection_established_get_local_seid(packet);
+            media_tracker.remote_seid = avdtp_subevent_streaming_connection_established_get_remote_seid(packet);
+
+            {
+                const int m = avdtp_max_media_payload_size(media_tracker.avdtp_cid,
+                                                           media_tracker.local_seid);
+                media_tracker.max_media_payload_size = (m >= 0x290 && m <= 1024) ? m : 0x290;
+            }
+
+            printf("A2DP: media channel up, starting stream\n");
+            s_stream_start_pending  = true;
+            s_last_start_attempt_ms = btstack_run_loop_get_time_ms();
+            avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+
+            s_avrcp_retries = 0U;
+            avrcp_connect_start();
+            break;
+        }
+
+        case AVDTP_SUBEVENT_SIGNALING_ACCEPT:
+        {
+            const uint8_t signal = avdtp_subevent_signaling_accept_get_signal_identifier(packet);
+            if (signal == AVDTP_SI_START)
+            {
+                printf("A2DP: stream started\n");
+                s_stream_start_pending = false;
+                audio_pump_start();
+                start_led_blink();
+            }
+            else if (signal == AVDTP_SI_SUSPEND)
+            {
+                printf("A2DP: stream suspended\n");
+                audio_pump_stop();
+            }
+            break;
+        }
+
+        case AVDTP_SUBEVENT_SIGNALING_REJECT:
+        {
+            const uint8_t signal = avdtp_subevent_signaling_reject_get_signal_identifier(packet);
+            if (signal == AVDTP_SI_START)
+            {
+                printf("A2DP: start rejected\n");
+                s_stream_start_pending = false;
+            }
+            break;
+        }
+
+        case AVDTP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
+        {
+            const codec_ops_t *ops = codec_by_id(cur_codec);
+            if (ops != NULL && ops->send != NULL && media_tracker.codec_ready_to_send != 0U)
+            {
+                ops->send();
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+
+/* ==================== HCI / 扫描 / 连接 ==================== */
+
+static bool mac_is_saved(const uint8_t mac[6])
+{
+    for (int i = 0; i < SETTINGS_SAVED_N; ++i)
+    {
+        if (memcmp(settings()->saved[i].mac, mac, 6) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool have_saved_peer(void)
+{
+    for (int i = 0; i < SETTINGS_SAVED_N; ++i)
+    {
+        const uint8_t *m = settings()->saved[i].mac;
+        bool zero = true, ff = true;
+        for (int k = 0; k < 6; ++k)
+        {
+            if (m[k] != 0x00) zero = false;
+            if (m[k] != 0xFF) ff = false;
+        }
+        if (!zero && !ff) return true;
+    }
+    return false;
+}
+
+static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
+{
+    (void)channel;
+    (void)size;
+
+    if (packet_type != HCI_EVENT_PACKET)
+    {
+        return;
+    }
+
+    switch (hci_event_packet_get_type(packet))
+    {
+        case BTSTACK_EVENT_STATE:
+            if (btstack_event_state_get_state(packet) == HCI_STATE_WORKING)
+            {
+                bd_addr_t local;
+                gap_local_bd_addr(local);
+                printf("BTstack ready at %s\n", bd_addr_to_str(local));
+                /* Orca 未在 supported commands 中置位该命令，BTstack 初始化
+                   阶段不会发；这里显式补发一次。 */
+                hci_send_cmd(&hci_set_min_encryption_key_size, 16);
+                gap_set_local_name("USBPods S31");
+                gap_ssp_set_enable(1);
+                gap_ssp_set_io_capability(SSP_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
+                gap_ssp_set_auto_accept(1);
+                s_scan_peer_valid = false;
+                /* 优先直连 settings 里保存的耳机（MRU）。不要在
+                   HCI_STATE_WORKING 里立刻发 Create_Connection：同一
+                   时刻还有 Set_Min_Encryption_Key_Size，控制器命令信用
+                   只有一个，create 会返回 12 (Command Disallowed)。
+                   延迟 500 ms 再发；失败则回退扫描。 */
+                bool have_saved = false;
+                for (int i = 0; i < SETTINGS_SAVED_N; ++i)
+                {
+                    const uint8_t *m = settings()->saved[i].mac;
+                    bool zero = true, ff = true;
+                    for (int k = 0; k < 6; ++k)
+                    {
+                        if (m[k] != 0x00) zero = false;
+                        if (m[k] != 0xFF) ff = false;
+                    }
+                    if (!zero && !ff)
+                    {
+                        memcpy(s_boot_peer, m, sizeof(s_boot_peer));
+                        printf("direct reconnect to saved \"%s\" in 500 ms\n",
+                               settings()->saved[i].name);
+                        have_saved = true;
+                        break;
+                    }
+                }
+                if (have_saved)
+                {
+                    s_boot_retry_active = true;
+                    s_boot_retries = 0U;
+                    btstack_run_loop_remove_timer(&s_boot_timer);
+                    btstack_run_loop_set_timer_handler(&s_boot_timer, boot_connect_handler);
+                    btstack_run_loop_set_timer(&s_boot_timer, 500);
+                    btstack_run_loop_add_timer(&s_boot_timer);
+                }
+                else
+                {
+                    gap_inquiry_start(10);
+                }
+            }
+            break;
+
+        case GAP_EVENT_INQUIRY_RESULT:
+        {
+            bd_addr_t addr;
+            gap_event_inquiry_result_get_bd_addr(packet, addr);
+
+            const uint32_t cod = gap_event_inquiry_result_get_class_of_device(packet);
+            const uint8_t  major = (uint8_t)((cod >> 8) & 0x1FU);
+
+            char name[32] = {0};
+            if (gap_event_inquiry_result_get_name_available(packet))
+            {
+                int len = gap_event_inquiry_result_get_name_len(packet);
+                const uint8_t *name_ptr = gap_event_inquiry_result_get_name(packet);
+                if (name_ptr != NULL && len > 0)
+                {
+                    if (len > (int)sizeof(name) - 1)
+                    {
+                        len = (int)sizeof(name) - 1;
+                    }
+                    memcpy(name, name_ptr, (size_t)len);
+                    name[len] = '\0';
+                }
+            }
+
+            if (s_scan_cb != NULL)
+            {
+                s_scan_cb(addr, name, major);
+            }
+
+            /* 通用自动选择：优先已保存(MRU)的设备；没有任何保存记录时
+               才选第一个带名字的 Audio/Video 设备做首次配对。这样不会
+               在已有配对设备时误选现场其它耳机。 */
+            if (!s_scan_peer_valid && major == 0x04U && name[0] != '\0' &&
+                (mac_is_saved(addr) || !have_saved_peer()))
+            {
+                memcpy(s_scan_peer, addr, sizeof(bd_addr_t));
+                s_scan_peer_valid = true;
+                if (!mac_is_saved(addr))
+                {
+                    settings_saved_add(addr, name);
+                }
+            }
+            break;
+        }
+
+        case GAP_EVENT_INQUIRY_COMPLETE:
+            if (s_con_handle != 0U)
+            {
+                /* 已经连上了（例如刚手动 pair）：不要再为同一只耳机
+                   发起第二条 ACL，否则会把正在播放的流打断。 */
+                printf("already connected, ignoring inquiry complete\n");
+                break;
+            }
+            if (s_scan_peer_valid)
+            {
+                memcpy(s_peer_addr, s_scan_peer, sizeof(bd_addr_t));
+                /* 与 RP2350 一致：不主动认证/加密，直接建 SDP/AVDTP。
+                   Bluedroid 对照实验证明 AirPods 接受未加密链路上的
+                   A2DP 连接。 */
+                s_bonding                     = false;
+                s_pending_avdtp_after_bonding = false;
+                s_security_pending            = false;
+                s_auth_done                   = false;
+                s_avdtp_retry_sent            = false;
+                s_sdp_retries                 = 0U;
+                media_tracker.avdtp_cid       = 0U;
+                /* 不预删 key：正常情况下直接用已保存的 key 认证。
+                   只有认证失败 0x05（耳机侧已删除）时才由
+                   AUTHENTICATION_COMPLETE 分支删除并重走 SSP。 */
+                (void)hci_send_cmd(&hci_create_connection, s_peer_addr,
+                                   hci_usable_acl_packet_types(), 1, 0, 0, 1);
+            }
+            else
+            {
+                printf("no audio device, rescanning\n");
+                gap_inquiry_start(10);
+            }
+            break;
+
+        case GAP_EVENT_DEDICATED_BONDING_COMPLETED:
+            printf("dedicated bonding complete, waiting ACL teardown\n");
+            /* dedicated bonding 完成后会主动断开 ACL；必须等断开事件，
+               再在新的 ACL 上发起 AVDTP，否则 AVDTP 建在将死的链路上。 */
+            s_bonding                     = false;
+            s_pending_avdtp_after_bonding = true;
+            break;
+
+        case HCI_EVENT_CONNECTION_COMPLETE:
+        {
+            const uint8_t status = hci_event_connection_complete_get_status(packet);
+            if (status != 0U)
+            {
+                if (s_boot_retry_active && s_boot_retries < 6U)
+                {
+                    printf("boot ACL failed 0x%02x, retry %u in 1 s\n",
+                           status, s_boot_retries + 1U);
+                    btstack_run_loop_set_timer_handler(&s_boot_timer, boot_connect_handler);
+                    btstack_run_loop_set_timer(&s_boot_timer, 1000);
+                    btstack_run_loop_add_timer(&s_boot_timer);
+                    break;
+                }
+                printf("ACL connect failed: 0x%02x, retrying scan\n", status);
+                gap_inquiry_start(10);
+                break;
+            }
+            s_boot_retry_active = false;
+
+            bd_addr_t addr;
+            hci_event_connection_complete_get_bd_addr(packet, addr);
+            memcpy(s_peer_addr, addr, sizeof(bd_addr_t));
+            s_con_handle = hci_event_connection_complete_get_connection_handle(packet);
+            printf("ACL connected: %s handle 0x%04x\n",
+                   bd_addr_to_str(s_peer_addr), s_con_handle);
+            gap_inquiry_stop();
+            /* 记住最后连接的设备，下次上电直接回连，不再扫描配对。 */
+            settings_saved_add(s_peer_addr, "");
+            /* 不在这里删 key：耳机断线重连时会用现有 key 直接认证；
+               只有扫描配对流程（inquiry complete）才删旧 key 强制重配。 */
+            s_auth_done        = false;
+            s_security_pending = true;
+            s_sdp_retries      = 0U;
+            /* 先认证（AirPods 需要配对），但不要加密：Orca 的
+               Set Connection Encryption 只回 Command Status，不产生
+               Encryption Change，随后 AirPods 会主动断开。认证完成的
+               未加密链路足够跑 A2DP（Bluedroid 对照实验已证明）。 */
+            gap_request_security_level(s_con_handle, LEVEL_2);
+            /* 兜底：如果对端不触发认证，5 秒后仍然直接发 SDP。 */
+            btstack_run_loop_remove_timer(&s_acl_settle_timer);
+            btstack_run_loop_set_timer_handler(&s_acl_settle_timer, acl_settle_handler);
+            btstack_run_loop_set_timer(&s_acl_settle_timer, 5000);
+            btstack_run_loop_add_timer(&s_acl_settle_timer);
+            break;
+        }
+
+        case HCI_EVENT_PIN_CODE_REQUEST:
+        {
+            bd_addr_t addr;
+            hci_event_pin_code_request_get_bd_addr(packet, addr);
+            gap_pin_code_response(addr, "0000");
+            break;
+        }
+
+        case HCI_EVENT_IO_CAPABILITY_REQUEST:
+        {
+            bd_addr_t addr;
+            hci_event_io_capability_request_get_bd_addr(packet, addr);
+            break;
+        }
+
+        case HCI_EVENT_LINK_KEY_REQUEST:
+            break;
+
+        case HCI_EVENT_LINK_KEY_NOTIFICATION:
+            break;
+
+        case HCI_EVENT_COMMAND_STATUS:
+        {
+            const uint16_t opcode = hci_event_command_status_get_command_opcode(packet);
+            if (opcode == HCI_OPCODE_HCI_SET_CONNECTION_ENCRYPTION)
+            {
+                const uint8_t status = hci_event_command_status_get_status(packet);
+                if (status == 0U)
+                {
+                    /* Orca 不发 Encryption Change。必须在耳机发起非 SDP
+                       L2CAP 之前把 BTstack 的“已加密”状态补上，否则
+                       l2cap 会按 Security Mode 4 以 0x16 断开链路。 */
+                    hci_connection_t *conn = hci_connection_for_handle(s_con_handle);
+                    if (conn != NULL)
+                    {
+                        conn->authentication_flags |= AUTH_FLAG_CONNECTION_ENCRYPTED;
+                        conn->encryption_key_size = 16;
+                        conn->encryption_key_type = conn->link_key_type;
+                    }
+                    btstack_run_loop_remove_timer(&s_enc_probe_timer);
+                    btstack_run_loop_set_timer_handler(&s_enc_probe_timer, enc_probe_handler);
+                    btstack_run_loop_set_timer(&s_enc_probe_timer, 500);
+                    btstack_run_loop_add_timer(&s_enc_probe_timer);
+                }
+            }
+            break;
+        }
+
+        case HCI_EVENT_COMMAND_COMPLETE:
+        {
+            const uint16_t opcode = hci_event_command_complete_get_command_opcode(packet);
+            if (opcode == HCI_OPCODE_HCI_READ_ENCRYPTION_KEY_SIZE)
+            {
+                const uint8_t *r = hci_event_command_complete_get_return_parameters(packet);
+                const uint8_t status = r[0];
+                const uint8_t key_size = r[3];
+                if (status == 0U && key_size >= 16U)
+                {
+                    hci_connection_t *conn = hci_connection_for_handle(s_con_handle);
+                    if (conn != NULL)
+                    {
+                        conn->authentication_flags |= AUTH_FLAG_CONNECTION_ENCRYPTED;
+                        conn->encryption_key_size = key_size;
+                        conn->encryption_key_type = conn->link_key_type;
+                    }
+                    btstack_run_loop_remove_timer(&s_avdtp_retry_timer);
+                    btstack_run_loop_set_timer_handler(&s_avdtp_retry_timer, avdtp_retry_handler);
+                    btstack_run_loop_set_timer(&s_avdtp_retry_timer, 500);
+                    btstack_run_loop_add_timer(&s_avdtp_retry_timer);
+                }
+            }
+            break;
+        }
+
+        case HCI_EVENT_SIMPLE_PAIRING_COMPLETE:
+            break;
+
+        case HCI_EVENT_AUTHENTICATION_COMPLETE:
+        {
+            const uint8_t auth_status = hci_event_authentication_complete_get_status(packet);
+            s_security_pending = false;
+            if (auth_status == 0U)
+            {
+                s_auth_done = true;
+                /* Host_Buffer_Size 修好之后，重新走 BTstack 标准流程：
+                   认证完成 -> BTstack 自动发 Set Connection Encryption ->
+                   等 Encryption Change -> 再发 AVDTP。AirPods 在未加密
+                   链路上会对 AVDTP 回 Authentication Failure。 */
+                btstack_run_loop_remove_timer(&s_acl_settle_timer);
+            }
+            else
+            {
+                /* 耳机进入配对模式后可能已经删掉它那侧的 link key，我们
+                   还在用 NVS 里的旧 key，认证必然 0x05。删掉旧 key 后重连，
+                   让控制器重新走 SSP 配对。 */
+                printf("auth failed 0x%02x, dropping stale link key and reconnecting\n",
+                       auth_status);
+                btstack_run_loop_remove_timer(&s_acl_settle_timer);
+                if (s_tlv_link_key_db != NULL &&
+                    s_tlv_link_key_db->delete_link_key != NULL)
+                {
+                    s_tlv_link_key_db->delete_link_key(s_peer_addr);
+                }
+                if (s_con_handle != 0U)
+                {
+                    gap_disconnect(s_con_handle);
+                }
+                else
+                {
+                    s_scan_peer_valid = false;
+                    gap_inquiry_start(10);
+                }
+            }
+            break;
+        }
+
+        case HCI_EVENT_USER_CONFIRMATION_REQUEST:
+            break;
+
+        case HCI_EVENT_ENCRYPTION_CHANGE:
+        {
+            const uint8_t enc_status = hci_event_encryption_change_get_status(packet);
+            const uint8_t enc_enabled = hci_event_encryption_change_get_encryption_enabled(packet);
+            s_security_pending = false;
+            if (!s_bonding && enc_status == 0U && enc_enabled != 0U)
+            {
+                btstack_run_loop_remove_timer(&s_acl_settle_timer);
+                btstack_run_loop_remove_timer(&s_avdtp_retry_timer);
+                btstack_run_loop_set_timer_handler(&s_avdtp_retry_timer, avdtp_retry_handler);
+                btstack_run_loop_set_timer(&s_avdtp_retry_timer, 500);
+                btstack_run_loop_add_timer(&s_avdtp_retry_timer);
+            }
+            break;
+        }
+
+        case HCI_EVENT_DISCONNECTION_COMPLETE:
+            printf("ACL disconnected, reason 0x%02x\n",
+                   hci_event_disconnection_complete_get_reason(packet));
+            btstack_run_loop_remove_timer(&s_acl_settle_timer);
+            audio_pump_stop();
+            s_connected = false;
+            s_con_handle = 0U;
+            s_auth_done = false;
+            s_avdtp_retry_sent = false;
+            s_security_pending = false;
+            s_sdp_retries = 0U;
+            s_stream_start_pending = false;
+            media_tracker.avdtp_cid = 0U;
+            media_tracker.avrcp_cid = 0U;
+            audio_slot_request_flush(false);
+
+            if (s_bonding)
+            {
+                /* dedicated bonding 在完成前被对端断开（加密未成立）：
+                   清掉状态并重新扫描，避免引擎卡死。 */
+                printf("bonding ACL lost before completion, rescanning\n");
+                s_bonding                     = false;
+                s_pending_avdtp_after_bonding = false;
+                s_security_pending            = false;
+                btstack_run_loop_set_timer_handler(&s_rescan_timer, rescan_timer_handler);
+                btstack_run_loop_set_timer(&s_rescan_timer, 1000);
+                btstack_run_loop_add_timer(&s_rescan_timer);
+                break;
+            }
+
+            if (s_pending_avdtp_after_bonding)
+            {
+                /* bonding 的 ACL 已断开：现在用新 key 建 AVDTP。
+                   延迟 500 ms，等控制器清完旧链路。 */
+                s_pending_avdtp_after_bonding = false;
+                s_security_pending            = false;
+                s_auth_done                   = false;
+                s_avdtp_retry_sent            = false;
+                btstack_run_loop_remove_timer(&s_avdtp_retry_timer);
+                btstack_run_loop_set_timer_handler(&s_avdtp_retry_timer, avdtp_retry_handler);
+                btstack_run_loop_set_timer(&s_avdtp_retry_timer, 500);
+                btstack_run_loop_add_timer(&s_avdtp_retry_timer);
+                break;
+            }
+
+            /* 不要立刻重拨：耳机可能还在配对态，立即重连会反复 L2CAP 超时。
+               重新扫描，等下一轮 inquiry 再拨。 */
+            s_scan_peer_valid = false;
+            gap_inquiry_start(10);
+            break;
+
+        default:
+            break;
+    }
+}
+
+/* ==================== AVRCP ==================== */
+
+static void avrcp_target_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
+{
+    (void)channel;
+    (void)size;
+
+    if (packet_type != HCI_EVENT_PACKET || hci_event_packet_get_type(packet) != HCI_EVENT_AVRCP_META)
+    {
+        return;
+    }
+
+    if (packet[2] != AVRCP_SUBEVENT_OPERATION)
+    {
+        return;
+    }
+
+    const uint32_t now = btstack_run_loop_get_time_ms();
+    if (s_last_avrcp_op_ms != 0U && (now - s_last_avrcp_op_ms) < 250U)
+    {
+        return;
+    }
+    s_last_avrcp_op_ms = now;
+
+    switch (avrcp_subevent_operation_get_operation_id(packet))
+    {
+        case AVRCP_OPERATION_ID_PLAY:
+        case AVRCP_OPERATION_ID_PAUSE:
+            usb_hid_consumer(0x00CD);
+            break;
+        case AVRCP_OPERATION_ID_STOP:
+            usb_hid_consumer(0x00B7);
+            break;
+        case AVRCP_OPERATION_ID_FORWARD:
+            usb_hid_consumer(0x00B5);
+            break;
+        case AVRCP_OPERATION_ID_BACKWARD:
+            usb_hid_consumer(0x00B6);
+            break;
+        default:
+            break;
+    }
+}
+
+static void avrcp_controller_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
+{
+    (void)channel;
+    (void)size;
+
+    if (packet_type != HCI_EVENT_PACKET || hci_event_packet_get_type(packet) != HCI_EVENT_AVRCP_META)
+    {
+        return;
+    }
+
+    if (packet[2] == AVRCP_SUBEVENT_CONNECTION_ESTABLISHED)
+    {
+        const uint8_t st = avrcp_subevent_connection_established_get_status(packet);
+        const uint16_t cid = avrcp_subevent_connection_established_get_avrcp_cid(packet);
+        if (st == 0U)
+        {
+            media_tracker.avrcp_cid = cid;
+            s_avrcp_retries = 0U;
+            set_bt_volume(media_tracker.volume);
+        }
+        else
+        {
+            media_tracker.avrcp_cid = 0U;
+        }
+    }
+    else if (packet[2] == AVRCP_SUBEVENT_CONNECTION_RELEASED)
+    {
+        media_tracker.avrcp_cid = 0U;
+    }
+    else if (packet[2] == AVRCP_SUBEVENT_NOTIFICATION_VOLUME_CHANGED)
+    {
+        media_tracker.volume = avrcp_subevent_notification_volume_changed_get_absolute_volume(packet);
+        s_avrcp_volume_changed = true;
+    }
+}
+
+/* ==================== 对外 API ==================== */
+
+void a2dp_source_main_work(void)
+{
+}
+
+void a2dp_source_selfheal_init(void)
+{
+}
+
+void a2dp_source_on_aap_wake(void)
+{
+    if (s_connected && !s_streaming)
+    {
+        avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+    }
+}
+
+void a2dp_source_apply_eld_rate(void)
+{
+}
+
+void a2dp_source_note_send(uint8_t rc)
+{
+    if (rc == 0U)
+    {
+        ++src_tx_pkts;
+    }
+}
+
+void gap_start_scanning(void)
+{
+    s_scan_peer_valid = false;
+    gap_inquiry_start(10);
+}
+
+void avdtp_disconnect_and_scan(void)
+{
+    if (s_con_handle != 0U)
+    {
+        gap_disconnect(s_con_handle);
+    }
+    gap_start_scanning();
+}
+
+void a2dp_source_reconnect(void)
+{
+    if (s_scan_peer_valid)
+    {
+        avdtp_source_connect(s_scan_peer, &media_tracker.avdtp_cid);
+    }
+    else
+    {
+        gap_start_scanning();
+    }
+}
+
+bool get_allow_switch_slot(void)
+{
+    return true;
+}
+
+void a2dp_source_switch_slot(uint8_t want)
+{
+    settings()->cur_slot = want;
+    avdtp_disconnect_and_scan();
+}
+
+void avdtp_disconnect_keep_pairing(void)
+{
+    if (s_con_handle != 0U)
+    {
+        gap_disconnect(s_con_handle);
+    }
+}
+
+bool a2dp_user_dc_hold(void)
+{
+    return false;
+}
+
+void a2dp_user_dc_clear(void)
+{
+}
+
+void a2dp_source_remote_bye(uint16_t handle, uint8_t reason)
+{
+    (void)handle;
+    (void)reason;
+}
+
+void core1_aaceld_encoder_loop(void)
+{
+}
+
+void increase_vol_by_key(void)
+{
+    set_bt_volume((int16_t)((media_tracker.volume < 127U) ? media_tracker.volume + 1U : 127U));
+}
+
+void decrease_vol_by_key(void)
+{
+    set_bt_volume((int16_t)((media_tracker.volume > 0U) ? media_tracker.volume - 1U : 0U));
+}
+
+bool a2dp_source_console_key(char cmd)
+{
+    (void)cmd;
+    return false;
+}
+
+bool a2dp_source_is_playing(void)
+{
+    return s_streaming && usb_audio_is_streaming();
+}
+
+bool a2dp_source_wedge_hold(void)
+{
+    return false;
+}
+
+void a2dp_source_wedge_clear(void)
+{
+}
+
+void a2dp_source_set_debug_mode(bool on)
+{
+    src_proto_log = on;
+}
+
+void a2dp_source_console_disconnect(void)
+{
+    avdtp_disconnect_keep_pairing();
+}
+
+/* ==================== 初始化 ==================== */
+
+int btstack_main(int argc, const char *argv[])
+{
+    (void)argc;
+    (void)argv;
+
+    /* 默认音量 100：重启后 AVRCP 会把 0 推给耳机导致“连上但无声”。
+       控制台 vol 仍可在本次运行内调整。 */
+    media_tracker.volume = 100U;
+
+    /* 音频运行时关闭 HCI dump：每条 ACL 都会打印整包十六进制，
+       115200 串口会被打满并拖死发送泵。需要抓包时再打开。 */
+    /* hci_dump_init(hci_dump_embedded_stdout_get_instance()); */
+
+    l2cap_init();
+    sdp_init();
+
+    /* 套只读 link key DB 包装：dedicated bonding 不再删 key */
+    {
+        const btstack_tlv_t *tlv_impl = NULL;
+        void                *tlv_ctx  = NULL;
+        btstack_tlv_get_instance(&tlv_impl, &tlv_ctx);
+        if (tlv_impl != NULL)
+        {
+            s_tlv_link_key_db = btstack_link_key_db_tlv_get_instance(tlv_impl, tlv_ctx);
+            if (s_tlv_link_key_db != NULL)
+            {
+                s_link_key_db_wrap = *s_tlv_link_key_db;
+                s_link_key_db_wrap.delete_link_key = &link_key_db_delete_noop;
+                s_link_key_db_wrap.get_link_key    = &link_key_db_get_logged;
+                hci_set_link_key_db(&s_link_key_db_wrap);
+            }
+        }
+    }
+
+    /* 与 RP2350 一致：允许耳机发起角色切换；inquiry 带 RSSI/EIR */
+    hci_set_master_slave_policy(0);
+    hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
+
+    /* 与 RP2350 相同的 CoD 与链路策略 */
+    gap_set_class_of_device(0x200414);
+    gap_set_default_link_policy_settings(LM_LINK_POLICY_ENABLE_ROLE_SWITCH |
+                                         LM_LINK_POLICY_ENABLE_SNIFF_MODE);
+
+    avdtp_source_init();
+    avdtp_source_register_packet_handler(&a2dp_event_handler);
+
+    avrcp_init();
+    /* 必须注册全局 AVRCP 回调：连接建立/释放事件走这里；不注册会
+       在 avrcp_emit_connection_established 里调用 NULL 崩溃。 */
+    avrcp_register_packet_handler(&avrcp_controller_handler);
+    avrcp_target_init();
+    avrcp_target_register_packet_handler(&avrcp_target_handler);
+    avrcp_controller_init();
+    avrcp_controller_register_packet_handler(&avrcp_controller_handler);
+
+    memset(s_sdp_a2dp_buf, 0, sizeof(s_sdp_a2dp_buf));
+    a2dp_source_create_sdp_record(s_sdp_a2dp_buf, 0x10002,
+                                  AVDTP_SOURCE_FEATURE_MASK_PLAYER, NULL, NULL);
+    sdp_register_service(s_sdp_a2dp_buf);
+
+    memset(s_sdp_avrcp_tg_buf, 0, sizeof(s_sdp_avrcp_tg_buf));
+    avrcp_target_create_sdp_record(s_sdp_avrcp_tg_buf, 0x10001,
+                                   AVRCP_FEATURE_MASK_CATEGORY_PLAYER_OR_RECORDER,
+                                   NULL, NULL);
+    sdp_register_service(s_sdp_avrcp_tg_buf);
+
+    memset(s_sdp_avrcp_ct_buf, 0, sizeof(s_sdp_avrcp_ct_buf));
+    avrcp_controller_create_sdp_record(s_sdp_avrcp_ct_buf, 0x10003,
+                                       AVRCP_FEATURE_MASK_CATEGORY_MONITOR_OR_AMPLIFIER,
+                                       NULL, NULL);
+    sdp_register_service(s_sdp_avrcp_ct_buf);
+
+    audio_slot_queue_init();
+
+    s_hci_cb.callback = &hci_event_handler;
+    hci_add_event_handler(&s_hci_cb);
+
+    btstack_run_loop_set_timer_handler(&s_wake_timer, usb_wake_poll_handler);
+    btstack_run_loop_set_timer(&s_wake_timer, 200);
+    btstack_run_loop_add_timer(&s_wake_timer);
+
+    hci_power_control(HCI_POWER_ON);
+    return 0;
+}
