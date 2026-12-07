@@ -66,12 +66,12 @@ static uint8_t const desc_hid_report[] =
     TUD_HID_REPORT_DESC_CONSUMER(HID_REPORT_ID(1)),
 };
 
-/* 高速：音频 196 B / bInterval=4（1 ms），CDC bulk 512 B。 */
+/* 高速：音频 96k/24bit 612 B / bInterval=1（1 ms），CDC bulk 512 B。 */
 static uint8_t const desc_configuration_hs[] =
 {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN, 0x00, 250),
 
-    TUD_AUDIO_HEADSET_STEREO_DESCRIPTOR(5, EPNUM_AUDIO_OUT, EPNUM_AUDIO_INT, 196, 1),
+    TUD_AUDIO_HEADSET_STEREO_DESCRIPTOR(5, EPNUM_AUDIO_OUT, EPNUM_AUDIO_INT, 612, 1),
 
     TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 4, EPNUM_CDC_NOTIF, 16,
                        EPNUM_CDC_OUT, EPNUM_CDC_IN, 512),
@@ -80,12 +80,12 @@ static uint8_t const desc_configuration_hs[] =
                        sizeof(desc_hid_report), EPNUM_HID, 8, 6),
 };
 
-/* 全速 other-speed：音频 196 B / bInterval=1，CDC bulk 64 B。 */
+/* 全速 other-speed：音频 96k/24bit 612 B / bInterval=1，CDC bulk 64 B。 */
 static uint8_t const desc_configuration_fs[] =
 {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN, 0x00, 250),
 
-    TUD_AUDIO_HEADSET_STEREO_DESCRIPTOR(5, EPNUM_AUDIO_OUT, EPNUM_AUDIO_INT, 196, 1),
+    TUD_AUDIO_HEADSET_STEREO_DESCRIPTOR(5, EPNUM_AUDIO_OUT, EPNUM_AUDIO_INT, 612, 1),
 
     TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 4, EPNUM_CDC_NOTIF, 16,
                        EPNUM_CDC_OUT, EPNUM_CDC_IN, 64),

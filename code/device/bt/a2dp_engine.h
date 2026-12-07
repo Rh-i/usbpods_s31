@@ -77,8 +77,14 @@ extern uint8_t cur_codec;              /* CODEC_ID_*; 0 = none negotiated */
 bool     audio_slot_pop(uint8_t *slot_idx);
 void     audio_slot_release(uint8_t slot_idx);
 int16_t *audio_slot_data(uint8_t slot_idx);
+void    *audio_slot_data_bytes(uint8_t slot_idx);   /* 16/24-bit sample buffer */
+uint8_t  audio_slot_ready_count(void);   /* queued PCM slots, for LDAC ABR */
+bool     audio_slot_is_24bit(void);
 void     audio_slot_queue_configure_with_count(uint16_t samples_per_slot,
                                                uint8_t slot_count);
+void     audio_slot_queue_configure_bytes(uint16_t samples_per_slot,
+                                          uint8_t slot_count,
+                                          uint8_t bytes_per_sample);
 
 /* ---- pump / timing knobs (set by codecs at configure time) -------------- */
 extern uint8_t  audio_timer_interval;    /* pump tick, ms */

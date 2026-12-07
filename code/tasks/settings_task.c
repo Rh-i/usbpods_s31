@@ -6,6 +6,7 @@
 #include "tasks/task.hpp"
 
 #include "service/settings/settings.h"
+#include "service/system/cpu_stats.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -17,6 +18,7 @@ void settings_task(void *arg)
     while (true)
     {
         settings_tick();
+        cpu_stats_tick();
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 }

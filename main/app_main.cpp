@@ -12,6 +12,8 @@
 #include "board/board_init.hpp"
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
+#include "service/settings/tx_power.h"
+#include "service/system/cpu_stats.h"
 #include "service/system/system.hpp"
 
 namespace
@@ -32,6 +34,8 @@ extern "C" void app_main(void)
 
   settings_init();
   pair_slots_init();
+  tx_power_init();
+  cpu_stats_init();
 
   status = board_init();
   if (status != Status::OK)

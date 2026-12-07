@@ -18,6 +18,8 @@ idf_component_register(
         "../code/service/console/console.c"
         "../code/service/settings/pair_slots.c"
         "../code/service/settings/settings.c"
+        "../code/service/settings/tx_power.c"
+        "../code/service/system/cpu_stats.c"
         "../code/service/system/pico_compat.c"
         "../code/service/system/system.cpp"
         "../code/tasks/btstack_task.cpp"
@@ -32,6 +34,7 @@ idf_component_register(
     REQUIRES
         btstack
         btstack_config
+        bt
         fdk-aac
         ldac
         esp_driver_rmt

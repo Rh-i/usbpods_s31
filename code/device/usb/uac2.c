@@ -38,8 +38,8 @@ static int32_t spk_buf[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX / 4];
 static int8_t  mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
 static int16_t volume[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
 
-uint32_t sample_rates[] = {48000};
-uint32_t current_sample_rate = 48000;
+uint32_t sample_rates[] = {96000};
+uint32_t current_sample_rate = 96000;
 #define N_SAMPLE_RATES TU_ARRAY_SIZE(sample_rates)
 
 /* ------------------------------------------------------------------ */
@@ -47,6 +47,13 @@ uint32_t current_sample_rate = 48000;
 /* ------------------------------------------------------------------ */
 
 __attribute__((weak)) void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)
+{
+    (void)pcm;
+    (void)frames;
+}
+
+/* 96 kHz / 24 bit：每帧 6 字节（L 3 + R 3，little-endian）。 */
+__attribute__((weak)) void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
 {
     (void)pcm;
     (void)frames;
@@ -125,6 +132,22 @@ void usb_audio_get_rx_stats(uint32_t *bytes, uint32_t *packets)
     }
 }
 
+void usb_audio_get_format(uint32_t *rate, uint8_t *bits, uint8_t *channels)
+{
+    if (rate != NULL)
+    {
+        *rate = current_sample_rate;
+    }
+    if (bits != NULL)
+    {
+        *bits = 24;
+    }
+    if (channels != NULL)
+    {
+        *channels = 2;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* UAC2 Clock Source / Feature Unit                                   */
 /* ------------------------------------------------------------------ */
@@ -180,7 +203,7 @@ static bool clock_set_request(uint8_t rhport, audio_control_request_t const *req
     {
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_4_t));
         const uint32_t requested = (uint32_t)((audio_control_cur_4_t const *)buf)->bCur;
-        if (requested != 48000U)
+        if (requested != 96000U)
         {
             ESP_LOGW(TAG, "reject sample rate %u", (unsigned)requested);
             return false;
@@ -333,8 +356,8 @@ bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received,
     s_rx_bytes += n;
     s_rx_packets++;
 
-    /* 16 bit 立体声：4 字节一帧 */
-    usbpods_usb_pcm_rx((const int16_t *)spk_buf, (size_t)n / 4U);
+    /* 24 bit 立体声：6 字节一帧 */
+    usbpods_usb_pcm_rx_s24((const uint8_t *)spk_buf, (size_t)n / 6U);
     return true;
 }
 

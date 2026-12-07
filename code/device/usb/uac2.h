@@ -37,6 +37,9 @@ void usb_hid_media_task(void);
 /** @brief 读取/发送统计（调试用） */
 void usb_audio_get_rx_stats(uint32_t *bytes, uint32_t *packets);
 
+/** @brief 当前 UAC2 输入格式（采样率 / 位深 / 声道） */
+void usb_audio_get_format(uint32_t *rate, uint8_t *bits, uint8_t *channels);
+
 #ifdef __cplusplus
 }
 #endif

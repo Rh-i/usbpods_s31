@@ -53,19 +53,19 @@ extern "C" {
 #define CFG_TUD_AUDIO_FUNC_1_DESC_LEN                                143
 
 #define CFG_TUD_AUDIO_FUNC_1_N_FORMATS                               1
-#define CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE                         48000
+#define CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE                         96000
 #define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX                           0
 #define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX                           2
-#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX          2
-#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_RESOLUTION_RX                  16
+#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX          3
+#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_RESOLUTION_RX                  24
 
 #define CFG_TUD_AUDIO_ENABLE_EP_IN                                   0
 #define CFG_TUD_AUDIO_ENABLE_EP_OUT                                  1
 #define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP                             0
 
-#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT                      196
-#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX                           196
-#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ                        392
+#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT                      612
+#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX                           612
+#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ                        1224
 #define CFG_TUD_AUDIO_FUNC_1_N_AS_INT                                1
 #define CFG_TUD_AUDIO_FUNC_1_CTRL_BUF_SZ                             64
 

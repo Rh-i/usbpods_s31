@@ -4,7 +4,7 @@
  *
  * 单配置，接口顺序：AC(0) / AS(1) / CDC 通信(2) / CDC 数据(3) / HID(4)。
  * 端点映射：
- *   0x01 OUT ISO  音频 PCM（HS 196 B / bInterval=4；FS 196 B / bInterval=1）
+ *   0x01 OUT ISO  音频 PCM（96 kHz / 24 bit / 2 ch；HS 612 B / bInterval=1）
  *   0x83 IN  INT  音频音量/静音状态
  *   0x84 IN  INT  CDC 通知
  *   0x85 IN  BULK CDC 数据
@@ -75,11 +75,11 @@ enum
     TUD_AUDIO_DESC_STD_AC_INT_EP(_epint, 0x06),\
     /* Interface 1 alt 0：零带宽 */\
     TUD_AUDIO_DESC_STD_AS_INT(ITF_NUM_AUDIO_STREAMING_SPK, 0x00, 0x00, 0x05),\
-    /* Interface 1 alt 1：48 kHz / 16 bit / 2 ch PCM */\
+    /* Interface 1 alt 1：96 kHz / 24 bit / 2 ch PCM */\
     TUD_AUDIO_DESC_STD_AS_INT(ITF_NUM_AUDIO_STREAMING_SPK, 0x01, 0x01, 0x05),\
     TUD_AUDIO_DESC_CS_AS_INT(UAC2_ENTITY_SPK_INPUT_TERMINAL, AUDIO_CTRL_NONE, AUDIO_FORMAT_TYPE_I,\
         AUDIO_DATA_FORMAT_TYPE_I_PCM, 2, AUDIO_CHANNEL_CONFIG_NON_PREDEFINED, 0x00),\
-    TUD_AUDIO_DESC_TYPE_I_FORMAT(2, 16),\
+    TUD_AUDIO_DESC_TYPE_I_FORMAT(3, 24),\
     /* ISO OUT：adaptive，_epsize / _interval 由 HS/FS 变体决定 */\
     TUD_AUDIO_DESC_STD_AS_ISO_EP(_epout,\
         (TUSB_XFER_ISOCHRONOUS | TUSB_ISO_EP_ATT_ADAPTIVE | TUSB_ISO_EP_ATT_DATA),\

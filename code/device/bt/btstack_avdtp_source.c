@@ -39,6 +39,7 @@
 #include "device/usb/uac2.h"
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
+#include "service/settings/tx_power.h"
 #include "service/system/pico_compat.h"
 
 /* ==================== 全局状态（a2dp_engine.h 约定） ==================== */
@@ -263,18 +264,30 @@ static uint8_t s_sdp_avrcp_ct_buf[150];
 #define SLOT_ARENA_INT16 16384   /* 32 KB：SBC 64×128 或 AAC 8×1024 */
 
 static int16_t           s_pcm_arena[SLOT_ARENA_INT16];
-static uint16_t          s_slot_int16 = 256;   /* samples_per_slot * 2 */
+static uint16_t          s_slot_samples = 128;  /* samples per channel */
+static uint8_t           s_slot_bytes = 2;      /* 2 = S16, 3 = S24 */
+static uint16_t          s_slot_stride = 512;   /* bytes per slot */
 static uint8_t           s_slot_count;
 static queue_t           s_free_q;
 static queue_t           s_ready_q;
 static int               s_fill_idx = -1;
-static uint16_t          s_fill_off;
+static uint16_t          s_fill_off;            /* byte offset in slot */
 static volatile bool     s_pool_frozen;
 static volatile uint32_t s_push_drops;
 
+void *audio_slot_data_bytes(uint8_t slot_idx)
+{
+    return &((uint8_t *)s_pcm_arena)[(uint32_t)slot_idx * s_slot_stride];
+}
+
 int16_t *audio_slot_data(uint8_t slot_idx)
 {
-    return &s_pcm_arena[(uint32_t)slot_idx * s_slot_int16];
+    return (int16_t *)audio_slot_data_bytes(slot_idx);
+}
+
+bool audio_slot_is_24bit(void)
+{
+    return s_slot_bytes == 3U;
 }
 
 void audio_slot_release(uint8_t slot_idx)
@@ -282,35 +295,44 @@ void audio_slot_release(uint8_t slot_idx)
     (void)queue_try_add(&s_free_q, &slot_idx);
 }
 
+uint8_t audio_slot_ready_count(void)
+{
+    return (uint8_t)queue_get_level(&s_ready_q);
+}
+
 bool audio_slot_pop(uint8_t *slot_idx)
 {
     return queue_try_remove(&s_ready_q, slot_idx);
 }
 
-void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t slot_count)
+void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_count,
+                                      uint8_t bytes_per_sample)
 {
-    if (samples_per_slot == 0U || slot_count == 0U)
+    if (samples_per_slot == 0U || slot_count == 0U || bytes_per_sample == 0U)
     {
         return;
     }
 
-    uint32_t want = (uint32_t)samples_per_slot * 2U * slot_count;
-    if (want > SLOT_ARENA_INT16)
+    const uint32_t stride = (uint32_t)samples_per_slot * 2U * bytes_per_sample;
+    uint32_t want = stride * slot_count;
+    if (want > sizeof(s_pcm_arena))
     {
-        slot_count = (uint8_t)(SLOT_ARENA_INT16 / ((uint32_t)samples_per_slot * 2U));
+        slot_count = (uint8_t)(sizeof(s_pcm_arena) / stride);
         if (slot_count == 0U)
         {
             return;
         }
     }
 
-    s_slot_int16 = (uint16_t)(samples_per_slot * 2U);
-    s_slot_count = slot_count;
-    s_fill_idx   = -1;
-    s_fill_off   = 0U;
-    s_pool_frozen = false;
+    s_slot_samples = samples_per_slot;
+    s_slot_bytes   = bytes_per_sample;
+    s_slot_stride  = (uint16_t)stride;
+    s_slot_count   = slot_count;
+    s_fill_idx     = -1;
+    s_fill_off     = 0U;
+    s_pool_frozen  = false;
 
-    /* 重新初始化队列；M3 只在 configure 时调用，允许一次短暂分配 */
+    /* 重新初始化队列；只在 configure 时调用，允许一次短暂分配 */
     queue_init(&s_free_q, sizeof(uint8_t), slot_count);
     queue_init(&s_ready_q, sizeof(uint8_t), slot_count);
     for (uint8_t i = 0U; i < slot_count; ++i)
@@ -324,6 +346,11 @@ void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t sl
     media_tracker.codec_num_frames    = 0U;
 }
 
+void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t slot_count)
+{
+    audio_slot_queue_configure_bytes(samples_per_slot, slot_count, 2U);
+}
+
 void audio_slot_queue_configure(uint16_t samples_per_slot)
 {
     audio_slot_queue_configure_with_count(samples_per_slot, s_slot_count ? s_slot_count : 16U);
@@ -334,9 +361,27 @@ void audio_slot_queue_init(void)
     audio_slot_queue_configure_with_count(128U, 16U);
 }
 
+static void slot_commit(uint8_t idx)
+{
+    if (!queue_try_add(&s_ready_q, &idx))
+    {
+        /* ready 满：丢最旧，保持低延迟 */
+        uint8_t old;
+        if (queue_try_remove(&s_ready_q, &old))
+        {
+            (void)queue_try_add(&s_free_q, &old);
+        }
+        if (!queue_try_add(&s_ready_q, &idx))
+        {
+            (void)queue_try_add(&s_free_q, &idx);
+            ++s_push_drops;
+        }
+    }
+}
+
 void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
 {
-    if (src == NULL || s_pool_frozen || s_slot_count == 0U)
+    if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 2U)
     {
         s_push_drops += stereo_pair_count;
         return;
@@ -356,27 +401,48 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
             s_fill_off = 0U;
         }
 
-        int16_t *dst = audio_slot_data((uint8_t)s_fill_idx);
-        dst[s_fill_off++] = src[2U * i];
-        dst[s_fill_off++] = src[2U * i + 1U];
+        uint8_t *dst = audio_slot_data_bytes((uint8_t)s_fill_idx);
+        memcpy(dst + s_fill_off, &src[2U * i], 4U);
+        s_fill_off += 4U;
 
-        if (s_fill_off >= s_slot_int16)
+        if (s_fill_off >= s_slot_stride)
         {
-            uint8_t idx = (uint8_t)s_fill_idx;
-            if (!queue_try_add(&s_ready_q, &idx))
+            slot_commit((uint8_t)s_fill_idx);
+            s_fill_idx = -1;
+            s_fill_off = 0U;
+        }
+    }
+}
+
+void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
+{
+    if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 3U)
+    {
+        s_push_drops += stereo_pair_count;
+        return;
+    }
+
+    for (uint16_t i = 0U; i < stereo_pair_count; ++i)
+    {
+        if (s_fill_idx < 0)
+        {
+            uint8_t idx;
+            if (!queue_try_remove(&s_free_q, &idx))
             {
-                /* ready 满：丢最旧，保持低延迟 */
-                uint8_t old;
-                if (queue_try_remove(&s_ready_q, &old))
-                {
-                    (void)queue_try_add(&s_free_q, &old);
-                }
-                if (!queue_try_add(&s_ready_q, &idx))
-                {
-                    (void)queue_try_add(&s_free_q, &idx);
-                    ++s_push_drops;
-                }
+                ++s_push_drops;
+                continue;
             }
+            s_fill_idx = (int)idx;
+            s_fill_off = 0U;
+        }
+
+        uint8_t *dst = audio_slot_data_bytes((uint8_t)s_fill_idx);
+        memcpy(dst + s_fill_off, &src[6U * i], 6U);
+        s_fill_off += 6U;
+
+        if (s_fill_off >= s_slot_stride)
+        {
+            slot_commit((uint8_t)s_fill_idx);
             s_fill_idx = -1;
             s_fill_off = 0U;
         }
@@ -391,6 +457,49 @@ void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)
         frames = 0xFFFFU;
     }
     audio_slot_push_samples(pcm, (uint16_t)frames);
+}
+
+/* 96 kHz / 24 bit 输入。LDAC 直接吃 S24；其他 codec 2:1 降到 48k/16。 */
+void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
+{
+    if (pcm == NULL || frames == 0U)
+    {
+        return;
+    }
+
+    if (cur_codec == CODEC_ID_LDAC && audio_slot_is_24bit())
+    {
+        if (frames > 0xFFFFU)
+        {
+            frames = 0xFFFFU;
+        }
+        audio_slot_push_samples_s24(pcm, (uint16_t)frames);
+        return;
+    }
+
+    static int16_t tmp[512];
+    const size_t out_frames = frames / 2U;
+    size_t out_samples = 0U;
+    for (size_t f = 0U; f < out_frames; ++f)
+    {
+        const uint8_t *p = pcm + (f * 2U) * 6U; /* take every 2nd 96k frame */
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            if (out_samples + 2U > sizeof(tmp) / sizeof(tmp[0]))
+            {
+                break;
+            }
+            int32_t v = (int32_t)p[ch * 3] |
+                        ((int32_t)p[ch * 3 + 1] << 8) |
+                        ((int32_t)p[ch * 3 + 2] << 16);
+            if ((v & 0x800000) != 0)
+            {
+                v |= ~0xFFFFFF;
+            }
+            tmp[out_samples++] = (int16_t)(v >> 8);
+        }
+    }
+    audio_slot_push_samples(tmp, (uint16_t)(out_samples / 2U));
 }
 
 void audio_slot_request_flush(bool live)
@@ -847,6 +956,7 @@ void a2dp_source_set_ldac_quality(uint16_t kbps)
     uint8_t q;
     switch (kbps)
     {
+        case 0:   q = 4U; break;   /* AUTO / ABR */
         case 330: q = 1U; break;   /* LDACBT_EQMID_MQ */
         case 990: q = 3U; break;   /* LDACBT_EQMID_HQ */
         default:  q = 2U; break;   /* LDACBT_EQMID_SQ = 660 */
@@ -888,11 +998,12 @@ static void audio_pump(btstack_timer_source_t *ts)
     }
     s_last_pump_ms = now;
 
-    uint32_t add = (elapsed * 48000U) / 1000U;
+    uint32_t add = (elapsed * (uint32_t)s_current_sample_rate) / 1000U;
+    const uint32_t max_credit = (uint32_t)s_current_sample_rate / 20U; /* 50 ms 上限 */
     media_tracker.samples_ready += add;
-    if (media_tracker.samples_ready > 2400U) /* 50 ms 上限 */
+    if (media_tracker.samples_ready > max_credit)
     {
-        media_tracker.samples_ready = 2400U;
+        media_tracker.samples_ready = max_credit;
     }
 
 #ifdef HAVE_LDAC
@@ -1466,6 +1577,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 bd_addr_t local;
                 gap_local_bd_addr(local);
                 printf("BTstack ready at %s\n", bd_addr_to_str(local));
+                tx_power_apply();
                 /* Orca 未在 supported commands 中置位该命令，BTstack 初始化
                    阶段不会发；这里显式补发一次。 */
                 hci_send_cmd(&hci_set_min_encryption_key_size, 16);

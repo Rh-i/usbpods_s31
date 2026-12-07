@@ -4,9 +4,11 @@ idf_component_register(
     SRCS
         "${CMAKE_CURRENT_LIST_DIR}/../../third_party/ldacBT/libldac/src/ldaclib.c"
         "${CMAKE_CURRENT_LIST_DIR}/../../third_party/ldacBT/libldac/src/ldacBT.c"
+        "${CMAKE_CURRENT_LIST_DIR}/../../third_party/ldacBT/libldac/abr/src/ldacBT_abr.c"
     INCLUDE_DIRS
         "${CMAKE_CURRENT_LIST_DIR}/../../third_party/ldacBT/libldac/inc"
         "${CMAKE_CURRENT_LIST_DIR}/../../third_party/ldacBT/libldac/src"
+        "${CMAKE_CURRENT_LIST_DIR}/../../third_party/ldacBT/libldac/abr/inc"
 )
 
 # 与上游 LDAC_SOFT_FLOAT=ON 对齐：S31 是 RISC-V，固定点实现最稳。

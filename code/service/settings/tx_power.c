@@ -1,0 +1,144 @@
+/**
+ * @file tx_power.c
+ * @brief BR/EDR ACL 默认 TX 功率：固定 dBm 或自动范围
+ */
+
+#include "tx_power.h"
+
+#include <string.h>
+
+#include "esp_bt.h"
+#include "esp_log.h"
+#include "nvs.h"
+
+#define TX_POWER_NAMESPACE "usbpods"
+#define TX_POWER_KEY       "txpwr"
+#define TX_POWER_MAGIC     0x54585057U /* 'TXPW' */
+#define TX_POWER_VERSION   1U
+#define TX_POWER_MODE_AUTO 0U
+#define TX_POWER_MODE_FIX  1U
+#define TX_POWER_DEFAULT_DBM 18
+
+typedef struct __attribute__((packed))
+{
+    uint32_t magic;
+    uint8_t  version;
+    uint8_t  mode;   /* 0 = auto, 1 = fixed */
+    int8_t   dbm;
+} tx_power_cfg_t;
+
+static const char *TAG = "tx_power";
+static tx_power_cfg_t s_cfg;
+static nvs_handle_t   s_nvs;
+static bool           s_ready;
+
+static void set_defaults(void)
+{
+    memset(&s_cfg, 0, sizeof(s_cfg));
+    s_cfg.magic   = TX_POWER_MAGIC;
+    s_cfg.version = TX_POWER_VERSION;
+    s_cfg.mode    = TX_POWER_MODE_FIX;
+    s_cfg.dbm     = TX_POWER_DEFAULT_DBM;
+}
+
+static bool save(void)
+{
+    if (!s_ready)
+    {
+        return false;
+    }
+    esp_err_t err = nvs_set_blob(s_nvs, TX_POWER_KEY, &s_cfg, sizeof(s_cfg));
+    if (err == ESP_OK)
+    {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "nvs write failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
+void tx_power_init(void)
+{
+    set_defaults();
+
+    esp_err_t err = nvs_open(TX_POWER_NAMESPACE, NVS_READWRITE, &s_nvs);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "nvs_open failed: %s", esp_err_to_name(err));
+        s_ready = false;
+        return;
+    }
+    s_ready = true;
+
+    size_t len = sizeof(s_cfg);
+    err = nvs_get_blob(s_nvs, TX_POWER_KEY, &s_cfg, &len);
+    if (err != ESP_OK || len != sizeof(s_cfg) ||
+        s_cfg.magic != TX_POWER_MAGIC || s_cfg.version != TX_POWER_VERSION)
+    {
+        set_defaults();
+        (void)save();
+    }
+
+    ESP_LOGI(TAG, "tx power: %s%s", (s_cfg.mode == TX_POWER_MODE_AUTO) ? "auto" : "fixed",
+             (s_cfg.mode == TX_POWER_MODE_AUTO) ? "" : " dBm");
+}
+
+void tx_power_apply(void)
+{
+    int8_t chip_min = 0;
+    int8_t chip_max = 0;
+    if (esp_bredr_tx_power_range_get(&chip_min, &chip_max) != ESP_OK)
+    {
+        printf("TX power: chip range query failed\n");
+        return;
+    }
+
+    int8_t dbm = s_cfg.dbm;
+    if (dbm < chip_min) dbm = chip_min;
+    if (dbm > chip_max) dbm = chip_max;
+
+    const int8_t min = (s_cfg.mode == TX_POWER_MODE_AUTO) ? chip_min : dbm;
+    const int8_t max = (s_cfg.mode == TX_POWER_MODE_AUTO) ? chip_max : dbm;
+    const esp_err_t err = esp_bredr_acl_dft_tx_power_range_set(min, max);
+    printf("TX power: %s %d..%d dBm (%s)\n",
+           (s_cfg.mode == TX_POWER_MODE_AUTO) ? "AUTO" : "FIXED",
+           min, max, esp_err_to_name(err));
+}
+
+bool tx_power_is_auto(void)
+{
+    return s_cfg.mode == TX_POWER_MODE_AUTO;
+}
+
+int8_t tx_power_dbm(void)
+{
+    return s_cfg.dbm;
+}
+
+void tx_power_set_auto(void)
+{
+    s_cfg.mode = TX_POWER_MODE_AUTO;
+    (void)save();
+    tx_power_apply();
+}
+
+bool tx_power_set_dbm(int8_t dbm)
+{
+    if (dbm < -24 || dbm > 20)
+    {
+        return false;
+    }
+    s_cfg.mode = TX_POWER_MODE_FIX;
+    s_cfg.dbm  = dbm;
+    (void)save();
+    tx_power_apply();
+    return true;
+}
+
+uint32_t tx_power_blob_size(void)
+{
+    return (uint32_t)sizeof(tx_power_cfg_t);
+}

@@ -241,7 +241,16 @@ class App:
         self.volume = 0
         self.stream = 0
         self.ldac_kbps = 660
+        self.ldac_mode = 660
         self.ldac_on = True
+        self.kbps = 0
+        self.usb_rate = 0
+        self.usb_bits = 0
+        self.usb_ch = 0
+        self.cpu0 = 0
+        self.cpu1 = 0
+        self.tx_auto = True
+        self.tx_dbm = 18
         self.store = ""
         self.pending_confirm: str | None = None
         self.pending_pair: tuple[int, str, str] | None = None
@@ -255,6 +264,7 @@ class App:
             self.log(f"已连接串口 {self.port}")
             self.send("slots")
             self.send("status")
+            self.send("metrics")
             self.send("store")
             return True
         self.log(f"打开串口失败：{self.sp.error}")
@@ -312,6 +322,9 @@ class App:
             return
         if line.startswith("STORE "):
             self._parse_store(line[6:])
+            return
+        if line.startswith("metrics: "):
+            self._parse_metrics(line[9:])
             return
         if line.startswith("status: "):
             self._parse_status(line[8:])
@@ -411,6 +424,28 @@ class App:
             "name": name,
         }
 
+    def _parse_metrics(self, text: str) -> None:
+        kv = self._kv(text)
+        try:
+            self.cpu0 = int(kv.get("cpu0", "0"))
+            self.cpu1 = int(kv.get("cpu1", "0"))
+            self.usb_rate = int(kv.get("usb_rate", "0"))
+            self.usb_bits = int(kv.get("usb_bits", "0"))
+            self.usb_ch = int(kv.get("usb_ch", "0"))
+            self.kbps = int(kv.get("kbps", "0"))
+            self.ldac_mode = int(kv.get("ldac_mode", str(self.ldac_mode)))
+        except ValueError:
+            pass
+        txpwr = kv.get("txpwr", "")
+        if txpwr == "auto":
+            self.tx_auto = True
+        else:
+            try:
+                self.tx_dbm = int(txpwr)
+                self.tx_auto = False
+            except ValueError:
+                pass
+
     def _parse_store(self, text: str) -> None:
         kv = self._kv(text)
         used = kv.get("nvs_used", "?")
@@ -443,6 +478,10 @@ class App:
             self.stream = 0
         try:
             self.ldac_kbps = int(kv.get("ldac", str(self.ldac_kbps)))
+        except ValueError:
+            pass
+        try:
+            self.ldac_mode = int(kv.get("ldac_mode", str(self.ldac_mode)))
         except ValueError:
             pass
         self.link_state = "connected" if self.connected else "idle"
@@ -557,15 +596,37 @@ class App:
             self.log("已开启 AAC（下次连接生效）")
 
     def ldac_cycle(self) -> None:
-        order = [330, 660, 990]
+        order = [0, 330, 660, 990]
         try:
-            idx = order.index(self.ldac_kbps)
+            idx = order.index(self.ldac_mode)
         except ValueError:
-            idx = 1
+            idx = 2
         nxt = order[(idx + 1) % len(order)]
-        self.ldac_kbps = nxt
-        self.send(f"ldac {nxt}")
-        self.log(f"LDAC 码率切换为 {nxt} kbps（运行中生效）")
+        self.ldac_mode = nxt
+        if nxt == 0:
+            self.send("ldac auto")
+            self.log("LDAC 码率切换为 自动（ABR，运行中生效）")
+        else:
+            self.send(f"ldac {nxt}")
+            self.log(f"LDAC 码率切换为 {nxt} kbps（运行中生效）")
+
+    def tx_cycle(self) -> None:
+        order = ["auto", 18, 12, 8, 4]
+        current = "auto" if self.tx_auto else self.tx_dbm
+        try:
+            idx = order.index(current)
+        except ValueError:
+            idx = 0
+        nxt = order[(idx + 1) % len(order)]
+        if nxt == "auto":
+            self.tx_auto = True
+            self.send("txpower auto")
+            self.log("TX 功率切换为 自动（下次连接生效）")
+        else:
+            self.tx_auto = False
+            self.tx_dbm = int(nxt)
+            self.send(f"txpower {nxt}")
+            self.log(f"TX 功率切换为 {nxt} dBm（下次连接生效）")
 
     def ldac_toggle(self) -> None:
         self.ldac_on = not self.ldac_on
@@ -591,8 +652,9 @@ class App:
             "f          忘记当前槽位（按 y 确认，会删链路密钥）",
             "r          重命名当前槽位",
             "c          切换 AAC 开/关（下次连接生效）",
-            "l          切换 LDAC 码率 330/660/990（运行中生效）",
+            "l          切换 LDAC 码率 自动/330/660/990（运行中生效）",
             "k          开关 LDAC（下次连接生效）",
+            "t          切换 TX 功率 自动/18/12/8/4 dBm（下次连接生效）",
             "i          立即刷新",
             "h          显示本帮助",
             "q          退出",
@@ -633,14 +695,26 @@ class App:
         # 顶部状态
         head = f"USBPods S31  {self.port}  [{self.state_label()}]"
         stdscr.addstr(0, 0, fit(head, w - 1), curses.A_BOLD)
+        ldac_mode = "自动" if self.ldac_mode == 0 else f"{self.ldac_mode}"
         line2 = (
             f"槽位 {self.cur_slot or '-'}  MAC {self.mac or '--'}  "
-            f"编码 {self.codec_label()}  LDAC {self.ldac_kbps}  "
+            f"编码 {self.codec_label()}  LDAC {ldac_mode}  "
             f"音量 {self.volume}  码流 {self.stream}"
         )
         stdscr.addstr(1, 0, fit(line2, w - 1))
 
-        top = 3
+        usb = ("--" if self.usb_rate == 0
+               else f"{self.usb_rate // 1000}k/{self.usb_bits}bit/{self.usb_ch}ch")
+        limit = 990 if self.codec == "LDAC" else 0
+        line3 = (
+            f"USB {usb}  流 {self.kbps}kbps"
+            + (f" / 上限 {limit}" if limit else "")
+            + f"  CPU0 {self.cpu0}%  CPU1 {self.cpu1}%  "
+            + (f"TX 自动" if self.tx_auto else f"TX {self.tx_dbm}dBm")
+        )
+        stdscr.addstr(2, 0, fit(line3, w - 1), curses.A_DIM)
+
+        top = 4
         bottom = h - LOG_LINES - 3
 
         # 槽位面板
@@ -699,7 +773,7 @@ class App:
         # 帮助行
         help_text = (
             "[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]选槽/配对 [g]连接 "
-            "[d]断开 [f]忘记 [r]改名 [c]AAC [l]LDAC码率 [k]LDAC开关 [s]扫描 [h]帮助 [q]退出"
+            "[d]断开 [f]忘记 [r]改名 [c]AAC [l]LDAC码率 [k]LDAC开关 [t]TX功率 [s]扫描 [h]帮助 [q]退出"
         )
         stdscr.addstr(h - 1, 0, fit(help_text, w - 1), curses.A_REVERSE)
         stdscr.refresh()
@@ -774,6 +848,8 @@ class App:
             self.ldac_cycle()
         elif ch == "k":
             self.ldac_toggle()
+        elif ch == "t":
+            self.tx_cycle()
         elif ch == "i":
             self.refresh()
         elif ch == "h":
@@ -788,6 +864,7 @@ class App:
         self.connect()
         last_poll = time.time()
         last_slots = time.time()
+        last_metrics = time.time()
         while self.running:
             try:
                 ch = stdscr.get_wch()
@@ -814,6 +891,10 @@ class App:
                 self.port = port
                 self.sp = SerialPort(port, self.q)
                 self.connect()
+
+            if time.time() - last_metrics > 1.0:
+                self.send("metrics")
+                last_metrics = time.time()
 
             if time.time() - last_poll > 5.0:
                 self.send("status")

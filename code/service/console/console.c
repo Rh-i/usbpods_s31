@@ -24,9 +24,12 @@
 
 #include "device/bt/btstack_avdtp_source.h"
 #include "device/bt/codec/codec.h"
+#include "device/usb/uac2.h"
 #include "device/usb/usb_serial.h"
+#include "service/system/cpu_stats.h"
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
+#include "service/settings/tx_power.h"
 
 #include "esp_partition.h"
 #include "esp_system.h"
@@ -70,7 +73,7 @@ void console_show_menu(void)
 {
     console_write("commands:\r\n"
                   "  help\r\n"
-                  "  status / stats / store\r\n"
+                  "  status / stats / metrics / store\r\n"
                   "  scan                  (manual, reports EVT SCAN)\r\n"
                   "  slots                 (4 pairing slots)\r\n"
                   "  connect <1-4>\r\n"
@@ -81,7 +84,8 @@ void console_show_menu(void)
                   "  list\r\n"
                   "  codec aac on|off\r\n"
                   "  codec ldac on|off\r\n"
-                  "  ldac 330|660|990\r\n"
+                  "  ldac auto|330|660|990\r\n"
+                  "  txpower auto|<dBm>\r\n"
                   "  disconnect\r\n"
                   "  vol <0-127>\r\n"
                   "  factory\r\n"
@@ -130,22 +134,21 @@ static void handle_line(char *line)
                      peer[0], peer[1], peer[2], peer[3], peer[4], peer[5]);
         }
 #ifdef HAVE_LDAC
-        int ldac_kbps = codec_ldac_live_kbps();
-        if (ldac_kbps == 0)
-        {
-            ldac_kbps = codec_ldac_quality_kbps();
-        }
+        int ldac_live = codec_ldac_live_kbps();
+        const int ldac_mode = codec_ldac_setting_kbps();
 #else
-        const int ldac_kbps = 0;
+        const int ldac_live = 0;
+        const int ldac_mode = 0;
 #endif
-        console_printf("status: connected=%d handle=0x%04x slot=%u mac=%s codec=%u vol=%u ldac=%d stream=%d playing=%d\r\n",
+        console_printf("status: connected=%d handle=0x%04x slot=%u mac=%s codec=%u vol=%u ldac=%d ldac_mode=%d stream=%d playing=%d\r\n",
                        get_a2dp_connected_flag() ? 1 : 0,
                        a2dp_source_con_handle(),
                        (unsigned)pair_slots_cur(),
                        mac,
                        (unsigned)(get_a2dp_connected_flag() ? get_cur_codec() : 0U),
                        (unsigned)get_bt_volume(),
-                       ldac_kbps,
+                       ldac_live,
+                       ldac_mode,
                        check_is_streaming() ? 1 : 0,
                        a2dp_source_is_playing() ? 1 : 0);
         return;
@@ -156,6 +159,52 @@ static void handle_line(char *line)
         console_printf("stats: tx_pkts=%lu push_drops=%lu\r\n",
                        (unsigned long)a2dp_source_tx_packets(),
                        (unsigned long)a2dp_source_push_drops());
+        return;
+    }
+
+    if (strcmp(line, "metrics") == 0)
+    {
+        uint32_t usb_rate = 0U;
+        uint8_t  usb_bits = 0U;
+        uint8_t  usb_ch = 0U;
+        usb_audio_get_format(&usb_rate, &usb_bits, &usb_ch);
+
+        const uint8_t codec = get_cur_codec();
+        int kbps = 0;
+#ifdef HAVE_LDAC
+        if (codec == CODEC_ID_LDAC)
+        {
+            kbps = codec_ldac_live_kbps();
+        }
+        const int ldac_mode = codec_ldac_setting_kbps();
+#else
+        const int ldac_mode = 0;
+#endif
+#ifdef HAVE_AAC_FDK
+        if (codec == CODEC_ID_AAC)
+        {
+            kbps = codec_aac_live_kbps();
+        }
+#endif
+        char txpwr[10];
+        if (tx_power_is_auto())
+        {
+            snprintf(txpwr, sizeof(txpwr), "auto");
+        }
+        else
+        {
+            snprintf(txpwr, sizeof(txpwr), "%d", (int)tx_power_dbm());
+        }
+        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u kbps=%d ldac_mode=%d txpwr=%s\r\n",
+                       (unsigned)cpu_stats_core0(),
+                       (unsigned)cpu_stats_core1(),
+                       (unsigned long)usb_rate,
+                       (unsigned)usb_bits,
+                       (unsigned)usb_ch,
+                       (unsigned)codec,
+                       kbps,
+                       ldac_mode,
+                       txpwr);
         return;
     }
 
@@ -295,14 +344,30 @@ static void handle_line(char *line)
 
     if (strncmp(line, "ldac ", 5) == 0)
     {
-        const int kbps = atoi(line + 5);
-        if (kbps != 330 && kbps != 660 && kbps != 990)
+        const char *arg = line + 5;
+        int kbps;
+        if (strcmp(arg, "auto") == 0)
+        {
+            kbps = 0;
+        }
+        else
+        {
+            kbps = atoi(arg);
+        }
+        if (kbps != 0 && kbps != 330 && kbps != 660 && kbps != 990)
         {
             console_write("ERR ldac\r\n");
             return;
         }
         a2dp_source_set_ldac_quality((uint16_t)kbps);
-        console_printf("OK ldac %d\r\n", kbps);
+        if (kbps == 0)
+        {
+            console_write("OK ldac auto\r\n");
+        }
+        else
+        {
+            console_printf("OK ldac %d\r\n", kbps);
+        }
         return;
     }
 
@@ -361,6 +426,28 @@ static void handle_line(char *line)
         }
         a2dp_source_connect_addr(mac);
         console_write("OK pair\r\n");
+        return;
+    }
+
+    if (strncmp(line, "txpower ", 8) == 0)
+    {
+        const char *arg = line + 8;
+        if (strcmp(arg, "auto") == 0)
+        {
+            tx_power_set_auto();
+            console_write("OK txpower auto\r\n");
+        }
+        else
+        {
+            const int dbm = atoi(arg);
+            if (!tx_power_set_dbm((int8_t)dbm))
+            {
+                console_write("ERR range\r\n");
+                return;
+            }
+            console_printf("OK txpower %d\r\n", dbm);
+        }
+        console_write("NOTE next connection\r\n");
         return;
     }
 

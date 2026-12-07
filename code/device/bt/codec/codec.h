@@ -79,7 +79,8 @@ void codec_ldac_on_configuration(const uint8_t *packet);
 void codec_aaceld_on_configuration(const uint8_t *packet);
 
 bool codec_ldac_matches(uint32_t vendor_id, uint16_t codec_id);
-int  codec_ldac_quality_kbps(void);   /* persisted quality: 330 / 660 / 990 */
+int  codec_ldac_quality_kbps(void);   /* persisted quality: 330 / 660 / 990, 0 = AUTO/ABR */
+int  codec_ldac_setting_kbps(void);   /* same, explicit name for status/TUI */
 int  codec_ldac_live_kbps(void);      /* rate the encoder is actually running at */
 void codec_ldac_request_quality(uint8_t q);  /* 1/2/3 — retuned LIVE by the tick */
 void codec_ldac_on_media_open(void);   /* real MTU known — re-derive packing */
