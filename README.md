@@ -1,91 +1,501 @@
 # USBPods S31
 
-ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。目标形态：
+ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。电脑通过 USB 播放的 48 kHz / 16 bit
+立体声 PCM，经 SBC 或 AAC-LC 编码后由经典蓝牙 A2DP Source 送到耳机；耳机 AVRCP
+按键回传为 USB HID 消费类媒体键。
 
-- USB 复合设备：UAC2 声卡 + CDC ACM 控制台 + HID 消费类媒体键；
-- 电脑播放的 48 kHz / 16 bit / 立体声 PCM 经 USB 进入，编码成 SBC / AAC-LC 后由经典蓝牙 A2DP Source 送到耳机；
-- 耳机 AVRCP 按键经 HID 回传电脑，电脑音量/静音经 AVRCP 绝对音量回传耳机；
-- 无屏、无 Wi-Fi，USB 母线供电。
+当前版本在原有 SBC/AAC 基础上增加了：
 
-移植方案见 [docs/11-S31移植方案.md](docs/11-S31移植方案.md)。RP2350 原始工程的完整副本在
-`/home/rh/AAA/Obsidian/MP4/RP2350B/USBPods-Pico2W`；本工程内的原始板级文件在
-`third_party/rp2350-reference/`，原始文档在 `docs/rp2350/`。
+- **4 个固定耳机配对槽位**：保存 4 副耳机的 MAC、名称和链路密钥，界面里自主选择配对/连接；
+  同一时间只连接 1 副耳机；
+- **Linux Python3 TUI**：扫描、配对、切换槽位、断开、忘记、重命名、查看状态与 NVS 占用；
+- **机器可读控制台事件**：`EVT SCAN` / `EVT SCAN_END` / `EVT STATE` / `EVT PAIR`。
 
-## 当前状态
+> 本 README 只声明已经实测的状态：SBC、AAC-LC 在 AirPods Pro 2 上已完成长期测试。
+> LDAC / LHDC / aptX / Apple AAC-ELD 尚未接入，见文末“后续待办”。
 
-| 里程碑 | 状态 | 说明 |
-| --- | --- | --- |
-| M0 板级 bring-up | **通过** | 32 MB Flash / 16 MB PSRAM / 320 MHz；WS2812（GPIO37）；USB HS 金丝雀 480M + 播放正常 |
-| M1 USB 复合设备 | **基本通过** | `cafe:7015`；UAC2 播放、CDC 10 KB 回环、HID 枚举；Windows/HID 按键待测 |
-| M2 BTstack Classic | **通过** | v1.8.3 + VHCI；HCI up、inquiry 正常 |
-| M3 SBC 端到端 | **进行中** | S31 引擎 + slot/泵/RTP/AVDTP 已编译；等耳机复测出声 |
-| M4 AAC-LC | **进行中** | FDK 编码器子集构建；自测 4.25 ms/帧；耳机协商待测 |
-| M5 产品化 | **基本通过** | CDC 控制台（help/status/stats/scan/list/pair/forget/codec/vol/reboot）+ NVS 持久化；LED/EVT 待做 |
-| M6 稳定性 | 未开始 | flush/PB 标定、长跑 |
+---
 
-## 目录
-
-```text
-usbpods_s31/
-├─ code/                      库源码（包含路径只有 code/）
-│  ├─ bsp/                    ESP-IDF 外设封装（led / usb_phy / …）
-│  ├─ service/                系统、控制台、设置、诊断
-│  │  └─ system/              Status、system_init/system_start
-│  ├─ device/                 协议与设备逻辑（BTstack 传输、codec、UAC2）
-│  ├─ tasks/                  FreeRTOS 任务体
-│  └─ algorithm/              纯算法（V1 暂空）
-├─ main/                      ESP-IDF 宿主入口
-│  ├─ app_main.cpp            启动顺序：system_init → board_init → app_init → system_start
-│  ├─ app/                    业务任务创建
-│  └─ board/                  board_cfg（板级实例）与 board_init
-├─ components/                IDF 组件（btstack_config、fdk-aac，后续加）
-├─ third_party/               上游源码（btstack、fdk-aac、ldacBT、lhdcv5）
-│  ├─ patches/                第三方补丁（BTstack USBPods 补丁）
-│  └─ rp2350-reference/       RP2350 板级文件与旧 main.c（不参与构建）
-├─ docs/                      移植方案、bring-up 记录、rp2350/ 原始文档
-├─ tools/                    脚本、canary 工程
-└─ reference/                 原始仓库入口说明（源码在 Obsidian 路径）
-├─ partitions.csv             32 MB Flash 分区表
-├─ sdkconfig.defaults         公共默认值
-└─ sdkconfig.defaults.esp32s31  S31 板级默认值
-```
-
-分层规则沿用 M0BSP / ICBSP：`algorithm`、`bsp` → `service` → `device` → `tasks`，上层可包含下层，
-反向禁止；新代码用 C++20（`code/` 内写全子目录 include，如 `"bsp/bsp_led.hpp"`），
-从 RP2350 移植的 C 内核（`btstack_avdtp_source.c`、`codec_*`、`uac.c`）保留 C，
-通过 `extern "C"` 接口接入。
-
-## 硬件
+## 1. 硬件
 
 | 项目 | 配置 |
 | --- | --- |
 | 模组 | ESP32-S31-WROOM-3 N32R16：32 MB Flash + 16 MB PSRAM，双核 RISC-V 320 MHz |
+| 产品 USB | USB 2.0 HS OTG（HUSB／产品 Type-C）：UAC2 声卡 + CDC ACM 控制台 + HID |
+| 调试/烧录 | 独立 USB Serial/JTAG（另一个 Type-C）：`303a:1001`，枚举为 `/dev/ttyACM*` |
 | 板载灯 | WS2812，GPIO37，1 颗 |
-| 调试/烧录 | 独立 USB Serial/JTAG（Type-C），枚举为 `/dev/ttyACM0` |
-| 产品 USB | USB 2.0 HS OTG（另一个 Type-C，HUSB） |
 | 其他 | SD 卡槽、BOOT / RST 按键、排针 |
 
-## 构建与烧录
+两个 USB 口**不要混用**：
+
+| 口 | VID:PID | 用途 | 控制台命令 |
+| --- | --- | --- | --- |
+| 产品口（HUSB） | `cafe:7015` | UAC2 播放、CDC 控制台、HID | 可用（CDC 控制台） |
+| 调试口（USB Serial/JTAG） | `303a:1001` | `idf.py monitor`、烧录 | 不可用（只是 ESP 日志） |
+
+设备编号会随插拔顺序变化，按 VID:PID 识别，不要硬编码 `/dev/ttyACM0`。
+
+---
+
+## 2. 快速开始
 
 ```bash
-. ./env_idf.sh
-
+cd /home/rh/usbpods_s31
+. ./env_idf.sh            # IDF 6.1.1，riscv32-esp-elf 15.2.0，target esp32s31
 idf.py build
-idf.py -p /dev/ttyACM0 flash monitor
+idf.py -p /dev/ttyACM1 flash   # 用调试口 303a:1001，按实际枚举修改
 ```
 
-> 烧录必须用 **USB Serial/JTAG** 那个 Type-C，不是 HUSB/OTG 产品口。
-> 如果 VSCode 的 ESP-IDF 扩展点烧录失败，先检查是否有旧的 OpenOCD 进程占着 3333/4444 端口；
-> 当前 `idf.flashType` 已设为 `UART`，用 esptool 烧录不依赖 OpenOCD。
+启动 TUI：
 
-## 构建环境（2026-12-06）
+```bash
+python3 tools/usbpods_tui/usbpods_tui.py            # 自动发现 cafe:7015
+python3 tools/usbpods_tui/usbpods_tui.py --list     # 只列串口
+python3 tools/usbpods_tui/usbpods_tui.py --port /dev/ttyACM0
+```
 
-- ESP-IDF v6.1.1，`IDF_PATH=/home/rh/.espressif/v6.1.1/esp-idf`
-- 工具链 `riscv32-esp-elf` 15.2.0
-- 目标 `esp32s31`（preview target）
-- PSRAM：S31 只支持 8-line 模式，当前 200 MHz
+TUI 需要终端（curses），Python ≥ 3.10，**不需要 pyserial/textual/rich**。串口权限不足时：
 
-## 许可
+```bash
+sudo usermod -aG dialout,plugdev "$USER"   # 重新登录
+```
 
-沿用上游 USBPods 的 GPL-3.0-only + 第 7 条链接例外；BTstack、FDK-AAC、AAC 专利等
-独立许可要求见移植方案第 12 章。
+当前构建产物约 1.22 MB，4 MB factory 分区剩余约 71%。
+
+---
+
+## 3. 4 槽位耳机管理
+
+### 3.1 模型
+
+- 固定槽位 **1 ~ 4**，每个槽位保存一副耳机：MAC + 名称 + “上次使用”标记；
+- 链路密钥由 BTstack TLV 保存在 NVS `BTstack` namespace，槽位表不复制密钥；
+- **同一时间只连接 1 副耳机**（`MAX_NR_AVDTP_CONNECTIONS = 1`）；
+- 开机只自动连接“上次使用的槽位”（`cur`）；失败就停在 idle，不擅自连别的耳机；
+- 切换槽位：先断开当前耳机，收到断开事件后延迟 500 ms 再连接目标槽位；
+- 用户主动 `disconnect`：断开后不自动重连；
+- 耳机侧主动断开：重连当前槽位最多 3 次，失败后停在 idle；
+- 同一 MAC 配对到新槽位时自动搬移，旧槽位清空，名称保留；
+- 首次升级：槽位表为空时，自动把旧 `settings.saved[]` 的前 4 条导入槽位 1~4，
+  现有 AirPods 配对直接变成槽位 1，链路密钥继续可用。
+
+### 3.2 开机流程
+
+```text
+app_main
+  system_init
+  settings_init            NVS "usbpods"/"cfg"（原有配置 blob）
+  pair_slots_init          NVS "usbpods"/"slots"（4 槽位表）
+  board_init -> app_init -> system_start
+        │
+        └─ btstack_task（core 1）
+             HCI_STATE_WORKING
+               pair_slots_cur() 有效 -> 500 ms 后直连槽位 MAC
+               失败重试最多 6 次 -> emit EVT STATE idle（不扫描）
+```
+
+### 3.3 切换流程
+
+```text
+connect <n>
+  ├─ 已连接同一槽位：no-op
+  ├─ 已连接其他槽位：
+  │    pending_slot = n
+  │    gap_disconnect(handle)
+  │    HCI_EVENT_DISCONNECTION_COMPLETE
+  │      -> 500 ms 后 slot_connect_handler
+  │      -> a2dp_source_connect_addr(slot.mac)
+  └─ 未连接：500 ms 后直接连接
+        │
+        ACL -> SSP/认证/加密（保留 AirPods workaround）
+        -> AVDTP signaling -> SEP 发现 -> 配置 codec
+        -> 媒体 L2CAP -> START -> 编码泵
+```
+
+切换过程中的“断开等待”有 3 秒兜底；连接失败重试 3 次；都失败则 idle，不自动扫描。
+
+### 3.4 控制台协议
+
+控制台位于**产品口 CDC ACM**，115200 只是名义波特率；输入以 `\n` 结尾，单行 ≤128 B，
+输出 `\r\n`。命令大小写敏感。
+
+| 命令 | 说明 |
+| --- | --- |
+| `help` | 命令列表 |
+| `status` | `status: connected=.. handle=.. slot=.. mac=.. codec=.. vol=.. stream=.. playing=..` |
+| `stats` | `tx_pkts` / `push_drops` |
+| `store` | NVS 统计与槽位/链路密钥占用估算 |
+| `slots` | 4 行 `SLOT <n> used=.. cur=.. mac=.. name=..` |
+| `scan` | 手动扫描约 13 秒；只上报，不自动连接/保存 |
+| `connect <1-4>` | 连接槽位（自动断开当前）；空槽返回 `ERR slot` |
+| `pair <1-4> <mac>` | 配对到槽位；成功点 = AVDTP signaling up，异步 `EVT PAIR n ok/err` |
+| `pair <mac>` | 旧格式，兼容；直接连接指定 MAC |
+| `forget <1-4>` | 清槽位 + 删除链路密钥；当前连接会断开 |
+| `forget <mac>` | 旧格式，兼容 |
+| `rename <1-4> <name>` | 修改槽位显示名 |
+| `list` | 原有 MRU 列表（`settings.saved[]`） |
+| `codec aac on\|off` | 下一次连接是否启用 AAC-LC；SBC 永远可用 |
+| `disconnect` | 用户主动断开，之后不自动重连 |
+| `vol <0-127>` | AVRCP 绝对音量 |
+| `factory` | 擦除整个 NVS 分区并重启（无确认，TUI 默认不提供） |
+| `reboot` | 保存设置并重启 |
+
+异步事件：
+
+```text
+EVT SCAN <mac> major=<n> <name>
+EVT SCAN_BEGIN
+EVT SCAN_END
+EVT STATE state=<idle|connecting|connected|disconnecting> slot=<n> mac=<mac> codec=<SBC|AAC|none> vol=<n>
+EVT PAIR <n> connecting|ok|err
+```
+
+名称字段在行末，允许空格；TUI 按 `name=` 后的剩余部分解析。控制台任务的 BTstack
+调用目前沿用原有“控制台任务直接调用”的方式；后续如需更高并发稳定性，可改为
+`btstack_run_loop_execute_on_main_thread()` 投递（见“已知限制”）。
+
+### 3.5 TUI
+
+```text
+USBPods S31  /dev/ttyACM0  [CONNECTED]
+slot=1 mac=20:15:82:E2:9C:71 codec=AAC vol=100 stream=1
+SLOTS                    SCAN RESULTS
+> 1 * AirPods Pro 2 ...  ZHAO          30:F6:EF:F8:63:8E
+  2   (empty)            Wireless Con  D0:56:81:A2:3A:36
+  3   (empty)
+  4   (empty)
+STORE nvs_used=104 nvs_free=1912 nvs_total=2016 entries=25 slots=164 ...
+LOG
+[Tab]focus [↑↓]select [1-4]slot [Enter]connect [p]air [d]isconnect [f]orget [r]ename [c]odec [s]can [i]refresh [q]uit
+```
+
+- 自动发现 `cafe:7015` 产品口，打开后显式拉高 DTR（否则固件会清空 CDC TX 环）；
+- 中文名称按显示宽度截断/补齐（`unicodedata.east_asian_width`）；
+- 破坏性操作（忘记槽位）需要 `y` 确认；`factory` 不提供快捷入口；
+- `1`~`4` 选槽位；`Tab` 在槽位/扫描结果之间切换；`s` 扫描；`p` 把扫描选中设备配对到
+  当前槽位；`Enter` 连接当前槽位；`d` 断开；`f` 忘记；`r` 重命名；`c` 切换 AAC；
+  `i` 刷新；`q` 退出；
+- 串口拔出/重枚举时显示离线并每 2 秒尝试重连。
+
+---
+
+## 4. 配对信息存储成本
+
+### 4.1 NVS 布局
+
+NVS 分区：`partitions.csv` 中 `nvs`，偏移 `0x9000`，大小 `0x10000` = **64 KB**（16 个 4 KB 页，
+约 2016 个 entry）。
+
+| 数据 | NVS namespace / key | 有效负载 |
+| --- | --- | --- |
+| USB/用户配置（原有） | `usbpods` / `cfg` | `user_settings_t` 单 blob（约 458 B） |
+| 4 槽位配对表（新增） | `usbpods` / `slots` | `pair_slot_table_t` = **164 B** |
+| 链路密钥（BTstack） | `BTstack` / `42544Cxx` | 每条 `link_key_nvm_t` = 27 B |
+
+槽位表结构（packed）：
+
+```c
+magic(4) + version(1) + cur(1) + count(1) + reserved(1) = 8 B
+slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
+合计 164 B
+```
+
+### 4.2 实际占用估算
+
+| 项目 | 有效数据 | NVS 实际（含 32 B entry 头 + key） |
+| --- | ---: | ---: |
+| 4 槽位表 | 164 B | 约 205 B |
+| 4 条链路密钥 | 4 × 27 = 108 B | 约 4 × 67 = 268 B |
+| **合计** | **约 272 B** | **< 1 KB** |
+
+- 占 64 KB NVS 分区 **< 1.6%**；
+- NVS 页 4 KB（有效约 3836 B/页）；槽位/密钥只在配对、切换、重命名、忘记时写入；
+- NVS 页擦写寿命按 100k 次估算，每日 100 次切换也可用数十年；
+- 实测（当前 1 个槽位 + 1 条密钥 + 原有配置）：`store` 输出
+  `nvs_used=104 nvs_free=1912 nvs_total=2016 entries=25 slots=164 linkkeys_est=67`。
+
+`store` 的 `entries` 是 `usbpods` namespace 已用 entry 数；`slots` 是槽位表 blob 大小；
+`linkkeys_est = 已用槽位数 × 67 B`（27 B 数据 + NVS 开销的保守估算）。
+
+---
+
+## 5. 代码地图
+
+### 5.1 根目录
+
+| 路径 | 作用 | 参与构建 |
+| --- | --- | --- |
+| `CMakeLists.txt` | ESP-IDF 工程入口 | 是 |
+| `main/` | 宿主入口、任务创建、板级配置 | 是 |
+| `code/` | 固件库源码（BSP/service/device/tasks/algorithm） | 是（部分文件） |
+| `components/` | IDF 组件：`btstack`、`btstack_config`、`fdk-aac` | 是 |
+| `third_party/` | 上游源码：BTstack、FDK-AAC、ldacBT、lhdcv5、补丁、RP2350 参考 | 部分（GLOB） |
+| `managed_components/` | IDF 组件管理器下载的 TinyUSB、led_strip | 是（构建时自动管理） |
+| `docs/` | 移植方案、bring-up、调试记录、RP2350 原始文档 | 否 |
+| `experiments/` | Bluedroid 对照实验工程（独立） | 否 |
+| `tools/canary/` | USB UAC2 金丝雀工程（独立） | 否 |
+| `tools/usbpods_tui/` | Linux TUI | 否（主机侧） |
+| `partitions.csv` | 32 MB Flash 分区表 | 是 |
+| `sdkconfig.defaults*` | 构建默认配置 | 是（首次配置） |
+| `sdkconfig` | 本地生成配置（`.gitignore`） | 是（本地） |
+| `env_idf.sh` | 导入 ESP-IDF 环境 | 否 |
+| `dependencies.lock` | IDF 组件依赖锁定 | 是 |
+| `.clang-format` / `.clangd` / `.vscode/` | 格式化、clangd、VS Code | 否 |
+| `build/` | 构建产物（`.gitignore`） | 生成物 |
+
+更完整的“根目录每一项是什么 + 合并/重组建议”见
+[docs/00-根目录与整理方案.md](docs/00-根目录与整理方案.md)。
+
+### 5.2 `main/`
+
+| 文件 | 作用 |
+| --- | --- |
+| `main/app_main.cpp` | 启动顺序：`system_init → settings_init → pair_slots_init → board_init → app_init → system_start` |
+| `main/app/app.cpp` | 创建 status_led / usb / btstack（core1）/ console / settings 任务 |
+| `main/board/board_cfg.hpp` | 板级实例（LED 等） |
+| `main/board/board_init.cpp` | 板级初始化 |
+| `main/CMakeLists.txt` | 显式 SRCS 列表（新增/删除源文件必须改这里） |
+| `main/Kconfig.projbuild` | 工程 Kconfig |
+| `main/idf_component.yml` | 组件依赖声明 |
+
+### 5.3 `code/`（库源码，包含路径只有 `code/`）
+
+| 文件 | 作用 | 参与 S31 构建 |
+| --- | --- | --- |
+| `bsp/bsp_led.cpp/.hpp` | WS2812 状态灯 | 是 |
+| `bsp/legacy/pico_w_led_stub.c` | RP2350 LED/settings shim 的 S31 空实现 | 是 |
+| `bsp/legacy/pico_w_led.c/.h` | RP2350 CYW43 LED 原实现 | 否 |
+| `service/console/console.c/.h` | S31 CDC 行命令控制台 + 槽位命令/事件 | 是 |
+| `service/console/console_rp2350.c` | RP2350 单键菜单控制台 | 否 |
+| `service/settings/settings.c/.h` | NVS `usbpods/cfg` 单 blob，200 ms 防抖 | 是 |
+| `service/settings/pair_slots.c/.h` | **新增**：NVS `usbpods/slots` 4 槽位表 | 是 |
+| `service/settings/settings_rp2350.c` | RP2350 Flash journal 原实现 | 否 |
+| `service/system/system.cpp/.hpp` | 系统初始化/启动 | 是 |
+| `service/system/status_code.hpp` | `Status` 返回码 | 是 |
+| `service/system/version.h` | 版本号 | 是 |
+| `service/system/pico_compat.c/.h` | FreeRTOS 下的 pico-sdk 兼容层（queue 等） | 是 |
+| `device/bt/btstack_avdtp_source.c/.h` | **S31 A2DP Source 引擎**：AVDTP/RTP/编码泵/槽位状态机 | 是 |
+| `device/bt/btstack_avdtp_source_rp2350.c` | RP2350 完整引擎参考（4411 行） | 否 |
+| `device/bt/btstack_hci.c/.h` | RP2350 HCI/扫描列表/配对参考 | 否 |
+| `device/bt/btstack_port.c/.h` | `btstack_init()` + `btstack_main()` 包装 | 是 |
+| `device/bt/a2dp_engine.h` | 编码器/传输共享上下文 | 是 |
+| `device/bt/codec/codec.h` | `codec_ops_t` 统一接口 | 是 |
+| `device/bt/codec/codec_registry.c` | 优先级注册表（当前 AAC → SBC） | 是 |
+| `device/bt/codec/codec_sbc.c` | SBC 编码器 | 是 |
+| `device/bt/codec/codec_aac.c` | AAC-LC（FDK-AAC） | 是 |
+| `device/bt/codec/codec_aaceld.c` | Apple AAC-ELD（未注册） | 否 |
+| `device/bt/codec/codec_ldac.c` | LDAC（未编译） | 否 |
+| `device/bt/codec/codec_lhdc.c` | LHDC V5（未编译） | 否 |
+| `device/bt/codec/codec_fdk.h` | FDK 辅助接口 | 是 |
+| `device/bt/aosp/a2dp_vendor_ldac_constants.h` | AOSP LDAC 常量 | 否 |
+| `device/bt/future/btstack_hfp_battery.c/.h` | HFP 电池 SLC（未编译） | 否 |
+| `device/bt/stubs/usbpods_stubs.c` | Full 功能空实现（AAP/relay/WebHID/HCI shim） | 是 |
+| `device/bt/stubs/btstack_aap.h` 等 | 未启用功能的接口声明 | 头文件 |
+| `device/usb/uac2.c/.h` | UAC2 声卡、音量/静音、USB 回调 | 是 |
+| `device/usb/usb_descriptors.c/.h` | USB 设备/配置/字符串描述符，`cafe:7015` | 是 |
+| `device/usb/usb_serial.c/.h` | CDC 非阻塞 TX/RX 环 | 是 |
+| `device/usb/tusb_config.h` | TinyUSB 配置（UAC2+CDC+HID） | 是 |
+| `device/usb/rp2350/` | RP2350 TinyUSB UAC 原实现 | 否 |
+| `device/usb/future/uac1_*` | UAC1 personality（未编译） | 否 |
+| `tasks/btstack_task.cpp` | BTstack run loop（core1，优先级 10） | 是 |
+| `tasks/usb_task.cpp` | TinyUSB `tud_task_ext` 轮询 | 是 |
+| `tasks/console_task.c` | CDC RX 字符交给 console | 是 |
+| `tasks/settings_task.c` | 每 50 ms `settings_tick()` | 是 |
+| `tasks/status_led_task.cpp` | 状态灯任务 | 是 |
+| `tasks/task.hpp` | 任务声明 | 是 |
+| `algorithm/legacy/resamp44.*` | 44.1 kHz 重采样（未编译） | 否 |
+
+### 5.4 `components/`
+
+| 目录 | 作用 |
+| --- | --- |
+| `components/btstack` | GLOB 编译 `third_party/btstack` 的 Classic 源；S31 VHCI 传输、ESP32 TLV、桩 |
+| `components/btstack_config` | `btstack_config.h`：HCI/AVDTP/L2CAP/AVRCP 连接池、链路密钥数 |
+| `components/fdk-aac` | GLOB 编译 FDK-AAC 编码器子集（`HAVE_AAC_FDK=1`） |
+
+### 5.5 `third_party/`
+
+| 目录 | 作用 | 许可 |
+| --- | --- | --- |
+| `btstack/` | BlueKitchen BTstack **v1.8.3**（git submodule，commit `51e11ce`） | 见 `btstack/LICENSE` |
+| `fdk-aac/` | Fraunhofer FDK AAC 编码器子集 | Fraunhofer FDK AAC License + `NOTICE` |
+| `ldacBT/` | Sony libldac + ldacBT（未编译） | Apache-2.0 |
+| `lhdcv5/` | LHDC V5 Rust 编码器（未编译，`target/` 不入库） | Apache-2.0 |
+| `patches/` | **RP2350 参考补丁**（flush/SSRC/L2CAP/HFP/AVDTP 诊断）；S31 工作树未应用 | 随上游 |
+| `rp2350-reference/` | RP2350 板级文件与旧 main（不参与构建） | 随上游 |
+
+### 5.6 `experiments/`、`tools/`、`docs/`
+
+| 路径 | 作用 |
+| --- | --- |
+| `experiments/bluedroid_a2dp_source/` | ESP-IDF 官方 Bluedroid A2DP Source 示例；用于 `docs/S31-BT-debug.md` 的对照实验，独立工程 |
+| `tools/canary/usb_uac/` | M0 USB HS UAC2 金丝雀工程，独立构建 |
+| `tools/usbpods_tui/` | 本版本新增的 Linux TUI |
+| `docs/11-S31移植方案.md` | 4151 行完整移植方案（与 `docs/rp2350/11-S31移植方案.md` 重复） |
+| `docs/M0-bringup.md` | 板级 bring-up、USB HS 金丝雀 |
+| `docs/M1-usb-composite.md` | USB 复合设备枚举/描述符/CDC/HID |
+| `docs/M3-M5-status.md` | SBC/AAC/控制台里程碑状态 |
+| `docs/S31-BT-debug.md` | AirPods 连接失败排查全过程与最终 workaround |
+| `docs/codec-support-plan.md` | 多编解码器接入计划 |
+| `docs/编码规范评审.md` | 编码风格评审 |
+| `docs/00-根目录与整理方案.md` | 根目录逐项说明与后续合并/重组建议 |
+| `docs/rp2350/` | RP2350 原始工程文档（参考） |
+
+---
+
+## 6. 运行时数据流
+
+```text
+USB 主机 48 kHz/16 bit/立体声
+  │  1 ms 等时 OUT（196 B）
+  ▼
+TinyUSB UAC2 回调（usb_task）
+  ▼
+audio_slot_push_samples()          32 KB PCM slot 池（SBC 128 / AAC 1024 samples/slot）
+  ▼
+BTstack 任务 audio_pump
+  ▼
+codec_registry（AAC-LC → SBC）
+  ├─ SBC：BTstack SBC encoder → RTP timestamp += 128/帧，10 ms 泵
+  └─ AAC：FDK-AAC CBR/LATM → RTP timestamp += 1024/帧，5 ms 泵
+  ▼
+a2dp_source_stream_send_media_payload_rtp()
+  ▼
+AVDTP media L2CAP → HCI ACL → 控制器 → 耳机
+```
+
+槽位/控制路径：
+
+```text
+console/TUI 命令
+  → console.c（解析）
+  → a2dp_source_connect_slot / pair_slot / forget_slot / scan_manual
+  → 槽位状态机（btstack_avdtp_source.c）
+  → HCI/AVDTP 事件
+  → EVT 事件回调（console_event_callback）
+  → CDC → TUI
+```
+
+---
+
+## 7. 构建、烧录与分区
+
+```text
+分区（partitions.csv）
+  nvs        0x9000    64 KB
+  phy_init   0x19000    4 KB
+  factory    0x20000    4 MB   ← 当前 app 约 1.22 MB，71% 空闲
+  coredump   0x420000  64 KB
+  storage    0x430000  ≈27.8 MB（预留，未挂载）
+```
+
+- 目标 `esp32s31`，ESP-IDF 6.1.1，`CONFIG_BT_CONTROLLER_ONLY=y`（主机协议栈是 BTstack）；
+- 控制器 BR/EDR ACL 上限当前为 2；本版本只需要 1 条 A2DP 链路；
+- 烧录必须用调试口 `303a:1001`；产品口 `cafe:7015` 是设备模式，不能烧录。
+
+---
+
+## 8. git 分支
+
+仓库根目录已初始化 git；`third_party/btstack` 作为 submodule 保留上游历史。
+
+| 分支 | 内容 | 状态 |
+| --- | --- | --- |
+| `main` | 文档 + 基线（SBC/AAC 已验证） | 基线提交 |
+| `feature/multi-slot` | 4 槽位存储、连接/切换状态机、控制台事件协议 | 已实现并实机验证 |
+| `feature/tui` | Linux TUI | 已实现并验证，基于 `feature/multi-slot` |
+
+合并顺序：`feature/multi-slot` → `feature/tui` → `main`。克隆：
+
+```bash
+git clone --recursive <repo>
+# 或已克隆后：
+git submodule update --init --recursive
+```
+
+工作副本说明：
+
+- `third_party/btstack` 是 detached HEAD，tag `v1.8.3`，commit
+  `51e11ce3692abfe31b4ee3d66cffdeb1ae1626f2`，remote
+  `https://github.com/bluekitchen/btstack.git`；
+- `sdkconfig` / `build/` / `managed_components/` / `third_party/lhdcv5/target/` 不入库；
+- 本工作副本沿用上游 USBPods 的 **GPL-3.0-only + 第 7 条链接例外**。上游根目录的
+  `LICENSE.txt` / `LICENSE-EXCEPTIONS.md` 在早期整理中被删除，分发源码或二进制前请先从
+  上游恢复完整许可证文本：<https://github.com/wasdwasd0105/USBPods-Pico2W>。
+
+---
+
+## 9. 第三方代码与许可证
+
+| 组件 | 版本/来源 | 许可证 | 位置 |
+| --- | --- | --- | --- |
+| BlueKitchen BTstack | v1.8.3，commit `51e11ce`，`bluekitchen/btstack` | BlueKitchen 许可（见 LICENSE） | `third_party/btstack`（submodule） |
+| Fraunhofer FDK AAC | 随 RP2350 USBPods 引入 | Fraunhofer FDK AAC Codec Library for Android License | `third_party/fdk-aac/NOTICE` |
+| Sony libldac / ldacBT | 随 RP2350 USBPods 引入 | Apache-2.0 | `third_party/ldacBT/LICENSE`、`libldac/LICENSE` |
+| LHDC V5 encoder (Rust) | 随 RP2350 USBPods 引入 | Apache-2.0 | `third_party/lhdcv5/LICENSE` |
+| TinyUSB | 0.19.0~3（IDF 组件管理器） | MIT | `managed_components/`（不入库） |
+| led_strip | 3.1.1（IDF 组件管理器） | Apache-2.0 | `managed_components/`（不入库） |
+| USBPods S31 固件 | 本工程 | GPL-3.0-only + 第 7 条链接例外 | 见上节说明 |
+
+---
+
+## 10. 已知限制
+
+1. **同一时间只连接 1 副耳机**；4 个是配对槽位，不是 4 路并发音频。
+2. **44.1 kHz 路径未打通**：UAC2 只接受 48 kHz；代码中 `configure_sample_rate(sc.sampling_frequency)`
+   的 `sc` 未赋值，编码泵信用硬编码 48000。
+3. **AVRCP 音量通知未启用**：耳机侧调音量的回传没有调用
+   `avrcp_controller_enable_notification(VOLUME_CHANGED)`；USB 主机音量也不联动 AVRCP。
+   控制台/TUI 的 `vol` 仍可下发。
+4. **USB 关闭 alt 时无 flush 钩子**：S31 引擎没有提供 `usbpods_usb_stream_stop` 强符号。
+5. **AVDTP delay report 事件未处理**。
+6. **`third_party/patches/` 的 RP2350 补丁未应用到 S31 工作树**：当前 SSRC 仍是
+   `0x11223344`，flush/PB 补丁未生效。S31 的适配在 `components/btstack` 配置/VHCI 层。
+7. **控制台任务直接调用 BTstack API**：与 `btstack_task.cpp` 的线程约定不完全一致；
+   高频并发命令时建议改为 `btstack_run_loop_execute_on_main_thread()` 投递。
+8. **断开后 `status` 的 `codec` 字段可能保留上次值**（TUI 以 `connected` 为准）。
+9. 扫描结果无 RSSI（inquiry 已开 RSSI/EIR，但回调暂未取）。
+10. 多编解码器（LDAC/LHDC/aptX/Apple AAC-ELD）未接入，见下节。
+
+---
+
+## 11. 后续待办：多编解码器
+
+当前已支持 **标准 A2DP AAC-LC**；RP2350 项目的第二条 AAC 途径是 **Apple 专用 AAC-ELD**
+（vendor `0x004C` / codec `0x8001`，AOT=39，480 samples/10 ms，4 字节 Apple 帧头）。
+用户要求两条 AAC 途径都支持。
+
+| 编解码器 | 现有基础 | 难度 | 可实现性 | 前置条件 |
+| --- | --- | --- | --- | --- |
+| AAC-ELD（Apple） | `codec_aaceld.c` 已有，FDK-AAC 已编译，未注册；需接 AVDTP `OTHER_CAPABILITY/CONFIGURATION` | 中等 | 可以 | AirPods Pro 2 实测 ELD 协商 |
+| LDAC | `codec_ldac.c` + `third_party/ldacBT` 已有，未编译 | 中等 | 可以 | LDAC 耳机；S31 990 kbps/5 ms 时序实测 |
+| LHDC V5 | `codec_lhdc.c` + Rust `lhdcv5` 已有，未编译 | 中高 | 可以 | riscv32-esp Rust 交叉编译；LHDC 耳机 |
+| aptX / HD / Adaptive | 无开源编码器 | 高/受许可限制 | 只有 Qualcomm 授权 SDK 才能实现 | 授权 SDK + aptX 耳机 |
+
+接入顺序建议：AAC-ELD → LDAC → LHDC → aptX（有授权才做）。详细步骤见
+[docs/codec-support-plan.md](docs/codec-support-plan.md)。所有 codec 都通过现有
+`codec_ops_t` + `codec_registry.c` 接入，单链路一次只选一个。
+
+---
+
+## 12. 文档索引
+
+| 文档 | 内容 |
+| --- | --- |
+| [docs/00-根目录与整理方案.md](docs/00-根目录与整理方案.md) | 根目录逐项说明、合并/重组建议（后续任务） |
+| [docs/M0-bringup.md](docs/M0-bringup.md) | M0 板级 bring-up |
+| [docs/M1-usb-composite.md](docs/M1-usb-composite.md) | M1 USB 复合设备 |
+| [docs/M3-M5-status.md](docs/M3-M5-status.md) | M3/M4/M5 状态 |
+| [docs/S31-BT-debug.md](docs/S31-BT-debug.md) | AirPods 连接失败排查与 workaround |
+| [docs/codec-support-plan.md](docs/codec-support-plan.md) | 多编解码器计划 |
+| [docs/编码规范评审.md](docs/编码规范评审.md) | 编码规范 |
+| [docs/11-S31移植方案.md](docs/11-S31移植方案.md) | 完整移植方案（4151 行） |
+| [docs/rp2350/](docs/rp2350/) | RP2350 原始工程文档 |
+
+---
+
+## 13. 许可证
+
+沿用上游 USBPods：**GPL-3.0-only + GNU GPL v3 第 7 条链接例外**。BTstack、FDK-AAC、
+ldacBT、LHDC V5、TinyUSB 等第三方组件有各自许可证，详见第 9 节与各目录下的
+`LICENSE` / `NOTICE`。分发二进制前请从上游恢复完整 GPL 文本与链接例外文本。
