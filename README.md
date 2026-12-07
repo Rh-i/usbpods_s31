@@ -9,11 +9,11 @@ ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。电脑通过 USB 播�
 - **4 个固定耳机配对槽位**：保存 4 副耳机的 MAC、名称和链路密钥，界面里自主选择配对/连接；
   同一时间只连接 1 副耳机；
 - **Linux Python3 TUI**：扫描、配对、切换槽位、断开、忘记、重命名、查看状态与 NVS 占用；
-- **Sony LDAC**：330/660/990 kbps，可在运行中通过 TUI 或控制台切换（等待耳机开启 LDAC 实测）；
+- **Sony LDAC**：330/660/990 kbps，可在运行中通过 TUI 或控制台切换（WF-1000XM4 已验证）；
 - **机器可读控制台事件**：`EVT SCAN` / `EVT SCAN_END` / `EVT STATE` / `EVT PAIR`。
 
 > 本 README 只声明已经实测的状态：SBC、AAC-LC 在 AirPods Pro 2 上已完成长期测试。
-> LDAC 已接入（330/660/990，支持运行中切换），等待 WF-1000XM4 开启 LDAC 后完成实测；
+> LDAC 已在 WF-1000XM4 上验证 330/660/990 实时切换；远距离受射频/吞吐限制，330 最稳。
 > LHDC / aptX / Apple AAC-ELD 尚未接入，见文末“后续待办”。
 
 ---
@@ -508,7 +508,11 @@ git submodule update --init --recursive
 9. 扫描结果无 RSSI（inquiry 已开 RSSI/EIR，但回调暂未取）。
 10. **LDAC 需要耳机侧开启**：WF-1000XM4 等 Sony 耳机必须在 Headphones Connect 里把
     “蓝牙连接质量”设为“音质优先/LDAC”，耳机才会通告 LDAC SEP；否则只通告 SBC/AAC。
-    LDAC 代码已接入，330/660/990 可在运行中切换；LHDC/aptX/AAC-ELD 仍未接入。
+    LDAC 330/660/990 可在运行中切换；远距离受射频/吞吐限制，330 最稳。
+11. **固件不发送 HFP/电池数据**：`get_avrcp_battery()` 固定返回 -1，S31 构建也没有
+    HFP 电池 SLC。耳机播报“电池已充满”来自耳机/充电盒自身状态（常见于某只耳机在盒中
+    充电），不是适配器发错数据。
+12. LHDC/aptX/AAC-ELD 仍未接入。
 
 ---
 
@@ -516,7 +520,8 @@ git submodule update --init --recursive
 
 **已接入：LDAC（Sony）**。`codec_ldac.c` + `components/ldac` 编译 libldac/ldacBT，
 AVDTP vendor `0x012D` / codec `0x00AA`；330/660/990 kbps 可在运行中通过 EQMID 切换，
-下次连接沿用。当前等待 WF-1000XM4 开启 LDAC 后完成三种码率实测。
+下次连接沿用。已在 WF-1000XM4 上验证三种码率的实时切换；32 槽 PCM 缓冲下近距离
+`push_drops=0`。远距离（约 1 m 外）受射频/吞吐限制，330 最稳，660/990 更容易断续。
 
 当前已支持 **标准 A2DP AAC-LC**；RP2350 项目的第二条 AAC 途径是 **Apple 专用 AAC-ELD**
 （vendor `0x004C` / codec `0x8001`，AOT=39，480 samples/10 ms，4 字节 Apple 帧头）。
