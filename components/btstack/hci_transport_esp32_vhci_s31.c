@@ -260,6 +260,25 @@ static int transport_open(void){
         return -1;
     }
 
+#if CONFIG_BT_CTRL_BR_EDR_DYNAMIC_TX_PWR_EN
+    /* 默认 ACL 功率范围是 -13..+4 dBm，控制器会按对端 LMP 请求下调。
+       LDAC 高码率对链路余量敏感，这里把后续 ACL 默认功率锁到芯片
+       支持的最大值；新连接生效。 */
+    {
+        int8_t tx_min_dbm = 0;
+        int8_t tx_max_dbm = 0;
+        esp_err_t range_err = esp_bredr_tx_power_range_get(&tx_min_dbm, &tx_max_dbm);
+        if (range_err == ESP_OK) {
+            printf("BR/EDR TX power range: %d..%d dBm\n", tx_min_dbm, tx_max_dbm);
+            esp_err_t tx_err = esp_bredr_acl_dft_tx_power_range_set(tx_max_dbm, tx_max_dbm);
+            printf("BR/EDR ACL TX power forced to %d dBm: %s\n",
+                   tx_max_dbm, esp_err_to_name(tx_err));
+        } else {
+            printf("BR/EDR TX power range query failed: %s\n", esp_err_to_name(range_err));
+        }
+    }
+#endif
+
     esp_vhci_host_register_callback(&vhci_host_cb);
 
     return 0;

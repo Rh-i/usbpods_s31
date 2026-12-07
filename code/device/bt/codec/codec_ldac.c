@@ -281,10 +281,6 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
         return 0;
     }
 
-    // reserve first byte for number of frames
-    if (context->codec_storage_count == 0)
-        context->codec_storage_count = 1;
-
     while (context->samples_ready >= num_audio_samples_per_ldac_buffer && encoded == 0) {
 
         uint8_t slot_idx;
@@ -293,11 +289,18 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
         if (ldacBT_encode(handleLDAC, audio_slot_data(slot_idx), &consumed,
                           s_ldac_out, &encoded, &frames) != 0) {
             printf("LDAC encoding error: %d\n", ldacBT_get_error_code(handleLDAC));
+            audio_slot_release(slot_idx);
+            break;
         }
         consumed = consumed / (2 * ldac_configuration.num_channels);
         total_samples_read += consumed;
 
         if (encoded > 0) {
+            /* 只有真正编码出 LDAC 帧后才预留 1 字节帧数头。
+               否则会出现 frames=0、len=1 的空包，打乱耳机解码时序。 */
+            if (context->codec_storage_count == 0U) {
+                context->codec_storage_count = 1U;
+            }
             if ((uint32_t)context->codec_storage_count + (uint32_t)encoded <=
                 sizeof(context->codec_storage)) {
                 memcpy(&context->codec_storage[context->codec_storage_count],
@@ -318,14 +321,40 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
     return total_samples_read;
 }
 
+static uint32_t s_ldac_dbg_tx;
+
 static void ldac_send(void) {
+    /* 防御：没有编码帧就不要发只有头的空包。 */
+    if (media_tracker.codec_num_frames == 0U ||
+        media_tracker.codec_storage_count <= 1U) {
+        media_tracker.codec_storage_count = 0;
+        media_tracker.codec_ready_to_send = 0;
+        media_tracker.codec_num_frames = 0;
+        return;
+    }
+
     uint8_t num_frames = media_tracker.codec_num_frames;
     media_tracker.codec_storage[0] = num_frames; // frames in first byte
 
-    src_tx_pkts++;
-    a2dp_source_note_send(a2dp_source_stream_send_media_payload_rtp(
+    const int rc = a2dp_source_stream_send_media_payload_rtp(
         media_tracker.avdtp_cid, media_tracker.local_seid, 0, media_tracker.rtp_timestamp,
-        &media_tracker.codec_storage[0], media_tracker.codec_storage_count));
+        &media_tracker.codec_storage[0], media_tracker.codec_storage_count);
+    a2dp_source_note_send((uint8_t)rc);
+
+    if (s_ldac_dbg_tx < 12U) {
+        if (rc == 0) {
+            printf("LDAC tx frames=%u len=%u ts=%lu\n",
+                   (unsigned)num_frames,
+                   (unsigned)media_tracker.codec_storage_count,
+                   (unsigned long)media_tracker.rtp_timestamp);
+            ++s_ldac_dbg_tx;
+        } else {
+            printf("LDAC send failed rc=%d len=%u\n", rc,
+                   (unsigned)media_tracker.codec_storage_count);
+            ++s_ldac_dbg_tx;
+        }
+    }
+
     media_tracker.rtp_timestamp += num_frames * LDACBT_ENC_LSU;
 
     media_tracker.codec_storage_count = 0;
