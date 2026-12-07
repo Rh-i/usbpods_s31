@@ -15,8 +15,8 @@ ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。电脑通过 USB 播�
 - **机器可读控制台事件**：`EVT SCAN` / `EVT SCAN_END` / `EVT STATE` / `EVT PAIR`。
 
 > 本 README 只声明已经实测的状态：SBC、AAC-LC 在 AirPods Pro 2 上已完成长期测试。
-> LDAC 已在 WF-1000XM4 上验证：96k/24 输入下 660/330 稳定；990 受单任务编码吞吐限制，
-> 会出现丢帧/断续。远距离 330 最稳，日常建议 660。
+> LDAC 已在 WF-1000XM4 上验证：96k/24 输入下 330/660/990 均可稳定；990 由 core0
+> 独立编码任务支撑（CPU0 约 67%），BTstack 只在 core1 发送。远距离 330 最稳。
 > LHDC / aptX / Apple AAC-ELD 尚未接入，见文末“后续待办”。
 
 ---
@@ -416,7 +416,8 @@ usbpods_usb_pcm_rx_s24()
 BTstack 任务 audio_pump
   ▼
 codec_registry（LDAC → AAC-LC → SBC）
-  ├─ LDAC：S24、96k、128 samples/encode LSU、RTP timestamp += 256/帧；ABR 可 990→660→492→396→330
+  ├─ LDAC：core0 编码任务（S24、96k、128 samples/encode LSU、RTP timestamp += 256/帧）
+  │        编码包队列 → core1 BTstack 发送；ABR 可 990→660→492→396→330
   ├─ SBC：BTstack SBC encoder → RTP timestamp += 128/帧，10 ms 泵
   └─ AAC：FDK-AAC CBR/LATM → RTP timestamp += 1024/帧，5 ms 泵
   ▼
@@ -519,8 +520,8 @@ git submodule update --init --recursive
 9. 扫描结果无 RSSI（inquiry 已开 RSSI/EIR，但回调暂未取）。
 10. **LDAC 需要耳机侧开启**：WF-1000XM4 等 Sony 耳机必须在 Headphones Connect 里把
     “蓝牙连接质量”设为“音质优先/LDAC”，耳机才会通告 LDAC SEP；否则只通告 SBC/AAC。
-    LDAC 330/660/990 可在运行中切换；96k/24 下 660/330 稳定，990 受单任务编码吞吐限制
-    会丢帧/断续；远距离 330 最稳。日常建议 660。
+    LDAC 330/660/990 可在运行中切换；96k/24 下 990 由 core0 独立编码任务支撑，
+    稳态 `push_drops=0`，但 CPU0 会升到约 67%；远距离 330 最稳。日常建议 660。
 11. **固件不发送 HFP/电池数据**：`get_avrcp_battery()` 固定返回 -1，S31 构建也没有
     HFP 电池 SLC。耳机播报“电池已充满”来自耳机/充电盒自身状态（常见于某只耳机在盒中
     充电），不是适配器发错数据。
@@ -538,14 +539,15 @@ git submodule update --init --recursive
 **已接入：LDAC（Sony）**。`codec_ldac.c` + `components/ldac` 编译 libldac/ldacBT 与
 ABR，AVDTP vendor `0x012D` / codec `0x00AA`；输入为 UAC2 **96k/24（S24_3LE）**，
 LDAC 原生 96 kHz；330/660/990 可在运行中通过 EQMID 切换，`auto` 走 Sony ABR。
-64 槽 PCM 缓冲、多帧打包和发送后补编码已开启。
 
-实测（WF-1000XM4，96k/24）：
+为避免 990@96k 与 HCI 争抢 CPU，LDAC 编码已移到 **core0 独立任务**：
+编码结果进入包队列，BTstack（core1）只负责 RTP/AVDTP/HCI 发送；PCM 池 64 槽、
+多帧打包、发送后补编码。实测（WF-1000XM4）：
 
-- **660 / 330：稳定**，`push_drops=0`，3 m 以上仍可用；
-- **990：96k 下丢帧/断续**（单任务编码吞吐不足，`send_fails=0`），ABR 会自动降到
-  660/492/396/330；日常建议 660，极限距离 330。
-- 48k/990 近距离曾可用；96k/990 是目前硬件/单任务架构的上限。
+- **330 / 660 / 990 均可稳定**，稳态 `push_drops=0`、`send_fails=0`；
+- 990 时 CPU0约 67%（编码）、CPU1约 13%（BTstack）；660/330 更低；
+- 距离表现：660/330 在 3 m 以上仍比较稳定，990 对链路要求最高；日常建议 660，
+  极限距离 330。
 
 调试中还修复/加强了：
 

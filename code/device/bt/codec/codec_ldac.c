@@ -11,6 +11,10 @@
 #include <ldacBT.h>
 #include <ldacBT_abr.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+
 #include "codec.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"   /* AUDIO_SLOT_COUNT_* */
@@ -34,6 +38,36 @@ static HANDLE_LDAC_ABR handleABR;
 static avdtp_stream_endpoint_t *stream_endpoint_ldac;
 static bool have_ldac;
 static uint32_t s_abr_next_ms;
+
+/* ---- core0 独立编码任务 + 已编码包队列 -------------------------------- */
+#define LDAC_PKT_QUEUE  4
+#define LDAC_PKT_MAX    900
+
+typedef struct {
+    uint16_t len;
+    uint16_t frames;
+    uint32_t ts;
+    uint8_t  data[LDAC_PKT_MAX];
+} ldac_pkt_t;
+
+static ldac_pkt_t      s_pktq[LDAC_PKT_QUEUE];
+static volatile uint8_t s_pkt_head;
+static volatile uint8_t s_pkt_tail;
+static volatile uint8_t s_pkt_count;
+static portMUX_TYPE    s_pkt_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static TaskHandle_t      s_enc_task;
+static SemaphoreHandle_t s_ldac_lock;
+static volatile bool     s_enc_active;
+static uint32_t          s_enc_ts;
+static uint8_t           s_build[LDAC_PKT_MAX];
+static uint16_t          s_build_len;
+static uint16_t          s_build_frames;
+static uint32_t          s_build_ts;
+static uint8_t           s_enc_idle;
+
+static int ldac_rtp_samples_per_frame(void);
+static void ldac_encoder_task(void *arg);
 
 /* libldac 的定点输出按 32-bit 字打包；RISC-V 不允许非对齐访问。
    codec_storage 前面要留 1 字节帧数头，不能直接让编码器写 +1 地址。
@@ -121,6 +155,9 @@ void codec_ldac_request_quality(uint8_t q){
 }
 
 void codec_ldac_tick(void){
+    if (s_enc_active) {
+        return;   /* 质量/ABR 由编码任务处理 */
+    }
     uint8_t q = ldac_pending_quality;
     if (q != 0) {
         ldac_pending_quality = 0;
@@ -254,15 +291,41 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     printf("A2DP Source: Received LDAC configuration! Sampling frequency: %d, channel mode: %d channels: %d\n",
             ldac_configuration.sampling_frequency, ldac_configuration.channel_mode, ldac_configuration.num_channels);
 
+    s_enc_active = false;
+    vTaskDelay(pdMS_TO_TICKS(5));
+
+    if (s_ldac_lock == NULL) {
+        s_ldac_lock = xSemaphoreCreateMutex();
+    }
+    if (s_ldac_lock != NULL) {
+        xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
+    }
     if (handleLDAC != NULL) {          /* reconnect: don't leak the old instance */
         ldacBT_free_handle(handleLDAC);
         handleLDAC = NULL;
     }
     handleLDAC = ldacBT_get_handle();
+    if (s_ldac_lock != NULL) {
+        xSemaphoreGive(s_ldac_lock);
+    }
     if (handleLDAC == NULL) {
         printf("Failed to get LDAC handle\n");
         return;
     }
+
+    if (s_enc_task == NULL) {
+        (void)xTaskCreatePinnedToCore(ldac_encoder_task, "ldac_enc", 8192, NULL, 6,
+                                      &s_enc_task, 0);
+    }
+    taskENTER_CRITICAL(&s_pkt_mux);
+    s_pkt_head = 0;
+    s_pkt_tail = 0;
+    s_pkt_count = 0;
+    taskEXIT_CRITICAL(&s_pkt_mux);
+    s_build_len = 0;
+    s_build_frames = 0;
+    s_enc_ts = 0;
+    s_enc_idle = 0;
 
     // init ldac encoder
     /* MTU handed to libldac. It packs whole LDAC frames up to
@@ -305,6 +368,11 @@ void codec_ldac_on_configuration(const uint8_t *packet){
 /* ---- lifecycle ---------------------------------------------------------- */
 
 static void ldac_release(void){
+    s_enc_active = false;
+    vTaskDelay(pdMS_TO_TICKS(5));
+    if (s_ldac_lock != NULL) {
+        xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
+    }
     if (handleABR != NULL) {
         ldac_ABR_free_handle(handleABR);
         handleABR = NULL;
@@ -312,6 +380,151 @@ static void ldac_release(void){
     if (handleLDAC != NULL) {
         ldacBT_free_handle(handleLDAC);
         handleLDAC = NULL;
+    }
+    if (s_ldac_lock != NULL) {
+        xSemaphoreGive(s_ldac_lock);
+    }
+    taskENTER_CRITICAL(&s_pkt_mux);
+    s_pkt_head = 0;
+    s_pkt_tail = 0;
+    s_pkt_count = 0;
+    taskEXIT_CRITICAL(&s_pkt_mux);
+    s_build_len = 0;
+    s_build_frames = 0;
+}
+
+/* ---- 已编码包队列 + core0 编码任务 ------------------------------------- */
+
+static bool ldac_pkt_pop(ldac_pkt_t *out)
+{
+    bool ok = false;
+    taskENTER_CRITICAL(&s_pkt_mux);
+    if (s_pkt_count > 0U) {
+        *out = s_pktq[s_pkt_tail];
+        s_pkt_tail = (uint8_t)((s_pkt_tail + 1U) % LDAC_PKT_QUEUE);
+        --s_pkt_count;
+        ok = true;
+    }
+    taskEXIT_CRITICAL(&s_pkt_mux);
+    return ok;
+}
+
+static void ldac_flush_build(void)
+{
+    if (s_build_len <= 1U || s_build_frames == 0U) {
+        s_build_len = 0U;
+        s_build_frames = 0U;
+        return;
+    }
+
+    s_build[0] = (uint8_t)s_build_frames;
+
+    taskENTER_CRITICAL(&s_pkt_mux);
+    if (s_pkt_count < LDAC_PKT_QUEUE) {
+        ldac_pkt_t *pkt = &s_pktq[s_pkt_head];
+        pkt->len = s_build_len;
+        pkt->frames = s_build_frames;
+        pkt->ts = s_build_ts;
+        memcpy(pkt->data, s_build, s_build_len);
+        s_pkt_head = (uint8_t)((s_pkt_head + 1U) % LDAC_PKT_QUEUE);
+        ++s_pkt_count;
+    }
+    taskEXIT_CRITICAL(&s_pkt_mux);
+
+    s_enc_ts += (uint32_t)s_build_frames * (uint32_t)ldac_rtp_samples_per_frame();
+    s_build_len = 0U;
+    s_build_frames = 0U;
+}
+
+static void ldac_encoder_task(void *arg)
+{
+    (void)arg;
+
+    for (;;) {
+        if (!s_enc_active || handleLDAC == NULL) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+
+        if (s_pkt_count >= LDAC_PKT_QUEUE) {
+            vTaskDelay(1);
+            continue;
+        }
+
+        /* 质量切换 / ABR 只在拥有编码器的任务里做。 */
+        if (s_ldac_lock != NULL) {
+            xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
+        }
+        uint8_t q = ldac_pending_quality;
+        if (q != 0U) {
+            ldac_pending_quality = 0U;
+            (void)ldacBT_set_eqmid(handleLDAC, ldac_eqmid());
+        }
+        if (settings()->ldac_quality == 4U && handleABR != NULL) {
+            const uint32_t now = btstack_run_loop_get_time_ms();
+            if ((int32_t)(now - s_abr_next_ms) >= 0) {
+                unsigned depth = audio_slot_ready_count();
+                if (s_pkt_count > 0U) {
+                    depth += s_pkt_count;
+                }
+                (void)ldac_ABR_Proc(handleLDAC, handleABR, depth, 1U);
+                s_abr_next_ms = now + 100U;
+            }
+        }
+
+        uint8_t slot_idx;
+        if (!audio_slot_pop(&slot_idx)) {
+            if (s_build_len > 1U) {
+                if (++s_enc_idle >= 3U) {
+                    ldac_flush_build();
+                    s_enc_idle = 0U;
+                }
+            }
+            if (s_ldac_lock != NULL) {
+                xSemaphoreGive(s_ldac_lock);
+            }
+            vTaskDelay(1);
+            continue;
+        }
+        s_enc_idle = 0U;
+
+        int consumed = 0;
+        int encoded = 0;
+        int frames = 0;
+        const int rc = ldacBT_encode(handleLDAC, audio_slot_data_bytes(slot_idx),
+                                     &consumed, s_ldac_out, &encoded, &frames);
+        if (s_ldac_lock != NULL) {
+            xSemaphoreGive(s_ldac_lock);
+        }
+        audio_slot_release(slot_idx);
+
+        if (rc != 0 || encoded <= 0) {
+            continue;
+        }
+
+        const int max_payload =
+            (media_tracker.max_media_payload_size > 0 && media_tracker.max_media_payload_size <= 1024)
+                ? media_tracker.max_media_payload_size : 883;
+
+        if (s_build_len == 0U) {
+            s_build_len = 1U;
+            s_build_frames = 0U;
+            s_build_ts = s_enc_ts;
+        }
+        if ((int)s_build_len + encoded > max_payload ||
+            (uint32_t)s_build_len + (uint32_t)encoded > sizeof(s_build)) {
+            ldac_flush_build();
+            s_build_len = 1U;
+            s_build_frames = 0U;
+            s_build_ts = s_enc_ts;
+        }
+        memcpy(&s_build[s_build_len], s_ldac_out, (size_t)encoded);
+        s_build_len = (uint16_t)(s_build_len + encoded);
+        s_build_frames = (uint16_t)(s_build_frames + frames);
+
+        if ((int)s_build_len + 1 + encoded > max_payload) {
+            ldac_flush_build();
+        }
     }
 }
 
@@ -326,6 +539,25 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
     int          total_frames = 0;
     int          last_frame_size = 0;
     uint16_t     count = 0;
+
+    /* core0 编码任务已接管：BTstack 只从包队列取已编码包。 */
+    if (s_enc_active) {
+        if (context->codec_ready_to_send != 0U) {
+            return 0;
+        }
+        ldac_pkt_t pkt;
+        if (!ldac_pkt_pop(&pkt)) {
+            return 0;
+        }
+        if (pkt.len == 0U || pkt.len > sizeof(context->codec_storage)) {
+            return 0;
+        }
+        memcpy(context->codec_storage, pkt.data, pkt.len);
+        context->codec_storage_count = pkt.len;
+        context->codec_num_frames = pkt.frames;
+        context->rtp_timestamp = pkt.ts;
+        return 0;
+    }
 
     /* 上一包还在等 CAN_SEND 时不能再编码，否则会把多个 LDAC 包
        拼进同一个 codec_storage，超过 MTU 后耳机只解出单声道/断链。 */
@@ -441,17 +673,40 @@ static void ldac_send(void) {
    packing budget here; nothing has been encoded yet, so a re-init is free. */
 void codec_ldac_on_media_open(void){
     if (cur_codec != CODEC_ID_LDAC || handleLDAC == NULL) return;
+
+    s_enc_active = false;
+    vTaskDelay(pdMS_TO_TICKS(5));
+
     int payload = avdtp_max_media_payload_size(media_tracker.avdtp_cid, media_tracker.local_seid);
     if (payload < 160 || payload > 1024) payload = LDAC_FALLBACK_PAYLOAD;
-    if (payload == LDAC_FALLBACK_PAYLOAD) return;          /* already set up for this */
-    if (ldacBT_init_handle_encode(handleLDAC, ldac_mtu_for_payload(payload), ldac_eqmid(),
-                                  ldac_configuration.channel_mode, LDACBT_SMPL_FMT_S24,
-                                  ldac_configuration.sampling_frequency) == -1) {
-        printf("LDAC: re-init for %d B payload failed (%d) — keeping the safe packing\n",
-               payload, ldacBT_get_error_code(handleLDAC));
-        return;
+
+    if (s_ldac_lock != NULL) {
+        xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
     }
-    printf("LDAC: media MTU known — packing for %d B payload\n", payload);
+    if (payload != LDAC_FALLBACK_PAYLOAD) {
+        if (ldacBT_init_handle_encode(handleLDAC, ldac_mtu_for_payload(payload), ldac_eqmid(),
+                                      ldac_configuration.channel_mode, LDACBT_SMPL_FMT_S24,
+                                      ldac_configuration.sampling_frequency) == -1) {
+            printf("LDAC: re-init for %d B payload failed (%d) — keeping the safe packing\n",
+                   payload, ldacBT_get_error_code(handleLDAC));
+        } else {
+            printf("LDAC: media MTU known — packing for %d B payload\n", payload);
+        }
+    }
+    if (s_ldac_lock != NULL) {
+        xSemaphoreGive(s_ldac_lock);
+    }
+
+    taskENTER_CRITICAL(&s_pkt_mux);
+    s_pkt_head = 0;
+    s_pkt_tail = 0;
+    s_pkt_count = 0;
+    taskEXIT_CRITICAL(&s_pkt_mux);
+    s_build_len = 0;
+    s_build_frames = 0;
+    s_enc_ts = 0;
+    s_enc_idle = 0;
+    s_enc_active = true;
 }
 
 /* ---- ops ---------------------------------------------------------------- */
