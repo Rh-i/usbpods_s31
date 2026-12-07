@@ -156,26 +156,67 @@ EVT PAIR <n> connecting|ok|err
 
 ### 3.5 TUI
 
-```text
-USBPods S31  /dev/ttyACM0  [CONNECTED]
-slot=1 mac=20:15:82:E2:9C:71 codec=AAC vol=100 stream=1
-SLOTS                    SCAN RESULTS
-> 1 * AirPods Pro 2 ...  ZHAO          30:F6:EF:F8:63:8E
-  2   (empty)            Wireless Con  D0:56:81:A2:3A:36
-  3   (empty)
-  4   (empty)
-STORE nvs_used=104 nvs_free=1912 nvs_total=2016 entries=25 slots=164 ...
-LOG
-[Tab]focus [↑↓]select [1-4]slot [Enter]connect [p]air [d]isconnect [f]orget [r]ename [c]odec [s]can [i]refresh [q]uit
+启动：
+
+```bash
+python3 tools/usbpods_tui/usbpods_tui.py
 ```
 
+界面（全中文）：
+
+```text
+USBPods S31  /dev/ttyACM0  [已连接]
+槽位 1  MAC 20:15:82:E2:9C:71  编码 AAC  音量 100  码流 0
+配对槽位（焦点）              扫描结果
+> 1 * AirPods Pro 2 ...       ZHAO          30:F6:EF:F8:63:8E
+  2   （空）                  Wireless Con  D0:56:81:A2:3A:36
+  3   （空）
+  4   （空）
+存储：NVS 已用 104/2016 条，空闲 1912；槽位表 164 B；链路密钥约 67 B
+日志
+[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]连接 [p]配对 [d]断开 [f]忘记 [r]重命名 [c]编码 [s]扫描 [i]刷新 [h]帮助 [q]退出
+```
+
+**首次配对一副新耳机**
+
+1. 让耳机进入配对模式（长按耳机/充电盒按键，指示灯快闪）；
+2. 启动 TUI；
+3. 按 `s` 开始扫描（约 13 秒），扫描结果出现在右侧；
+4. 按 `1`~`4` 选择要保存的槽位；
+5. 按 `Tab` 把焦点切到扫描结果，用 `↑/↓` 选中耳机；
+6. 按 `p` 配对；成功后日志显示“配对到槽位 n 成功”，槽位保存名称/MAC；
+7. 名称不对时按 `r` 重命名。
+
+**切换耳机**
+
+1. 按 `1`~`4` 选中目标槽位；
+2. 按 `Enter`；固件自动断开当前耳机，再连接目标耳机；
+3. 状态栏依次显示“断开中 / 连接中 / 已连接”。
+
+**日常操作**
+
+| 按键 | 作用 |
+| --- | --- |
+| `1`~`4` | 选择槽位 |
+| `↑` / `↓` | 移动选择 |
+| `Tab` | 在槽位 / 扫描结果之间切换焦点 |
+| `Enter` | 连接当前槽位 |
+| `s` | 扫描约 13 秒 |
+| `p` | 把扫描选中设备配对到当前槽位 |
+| `d` | 断开当前耳机（之后不自动重连） |
+| `f` | 忘记当前槽位（按 `y` 确认，会删除链路密钥） |
+| `r` | 重命名当前槽位 |
+| `c` | 切换 AAC 开/关（下次连接生效） |
+| `i` | 立即刷新 |
+| `h` | 打开中文帮助 |
+| `q` | 退出 |
+
+说明：
+
 - 自动发现 `cafe:7015` 产品口，打开后显式拉高 DTR（否则固件会清空 CDC TX 环）；
-- 中文名称按显示宽度截断/补齐（`unicodedata.east_asian_width`）；
-- 破坏性操作（忘记槽位）需要 `y` 确认；`factory` 不提供快捷入口；
-- `1`~`4` 选槽位；`Tab` 在槽位/扫描结果之间切换；`s` 扫描；`p` 把扫描选中设备配对到
-  当前槽位；`Enter` 连接当前槽位；`d` 断开；`f` 忘记；`r` 重命名；`c` 切换 AAC；
-  `i` 刷新；`q` 退出；
-- 串口拔出/重枚举时显示离线并每 2 秒尝试重连。
+- 中文名称按显示宽度截断/补齐（`unicodedata.east_asian_width`）;
+- 串口拔出/重枚举时显示“离线”并每 2 秒尝试重连；
+- `factory` 等破坏性命令不在 TUI 提供快捷入口。
 
 ---
 

@@ -32,13 +32,21 @@ USB_PID = "7015"
 SLOT_COUNT = 4
 LOG_LINES = 6
 
+STATE_LABELS = {
+    "idle": "空闲",
+    "connecting": "连接中",
+    "connected": "已连接",
+    "disconnecting": "断开中",
+    "offline": "离线",
+}
+
 
 # --------------------------------------------------------------------------
 # 串口发现
 # --------------------------------------------------------------------------
 
 def tty_usb_ids(tty: str) -> tuple[str, str] | None:
-    """读 sysfs，返回 tty 所属 USB 设备的 (idVendor, idProduct)。"""
+    """从 sysfs 读取 tty 所属 USB 设备的 (idVendor, idProduct)。"""
     name = os.path.basename(tty)
     path = os.path.realpath(f"/sys/class/tty/{name}/device")
     for _ in range(10):
@@ -70,9 +78,9 @@ def list_ports() -> list[tuple[str, str, str]]:
             continue
         vid, pid = ids
         if (vid, pid) == (USB_VID, USB_PID):
-            desc = "USBPods S31 (console)"
+            desc = "USBPods S31（控制台）"
         elif (vid, pid) == ("303a", "1001"):
-            desc = "Espressif USB Serial/JTAG (debug)"
+            desc = "Espressif USB Serial/JTAG（调试口）"
         else:
             desc = ""
         result.append((tty, f"{vid}:{pid}", desc))
@@ -87,7 +95,7 @@ def discover_port() -> str | None:
 
 
 # --------------------------------------------------------------------------
-# 串口读写（termios + select，避免 pyserial 依赖）
+# 串口读写（termios + select，不依赖 pyserial）
 # --------------------------------------------------------------------------
 
 class SerialPort:
@@ -168,7 +176,7 @@ class SerialPort:
                 self.error = str(exc)
                 break
             if not chunk:
-                self.error = "device closed"
+                self.error = "设备已关闭"
                 break
             buf += chunk
             while b"\n" in buf:
@@ -240,29 +248,39 @@ class App:
     # ---- 串口 ----
     def connect(self) -> bool:
         if self.sp.open():
-            self.log(f"connected {self.port}")
+            self.log(f"已连接串口 {self.port}")
             self.send("slots")
             self.send("status")
             self.send("store")
             return True
-        self.log(f"open failed: {self.sp.error}")
+        self.log(f"打开串口失败：{self.sp.error}")
         return False
 
     def send(self, cmd: str) -> None:
         if not self.sp.write(cmd):
-            self.log(f"write failed: {self.sp.error}")
+            self.log(f"写入失败：{self.sp.error}")
             self.disconnected()
 
     def disconnected(self) -> None:
         self.sp.close()
         self.link_state = "offline"
-        self.log("serial disconnected; retrying...")
+        self.log("串口断开，正在重试…")
 
     def log(self, text: str) -> None:
         stamp = time.strftime("%H:%M:%S")
         self.logs.append(f"{stamp} {text}")
         if len(self.logs) > 100:
             self.logs = self.logs[-100:]
+
+    def state_label(self) -> str:
+        return STATE_LABELS.get(self.link_state, self.link_state)
+
+    def codec_label(self) -> str:
+        if self.codec == "SBC":
+            return "SBC"
+        if self.codec == "AAC":
+            return "AAC"
+        return "无"
 
     # ---- 协议解析 ----
     def handle_line(self, line: str) -> None:
@@ -274,11 +292,11 @@ class App:
         if line == "EVT SCAN_BEGIN":
             self.scan_active = True
             self.scan.clear()
-            self.log("scan started")
+            self.log("开始扫描")
             return
         if line == "EVT SCAN_END":
             self.scan_active = False
-            self.log(f"scan done ({len(self.scan)})")
+            self.log(f"扫描完成，共 {len(self.scan)} 个设备")
             self.send("slots")
             return
         if line.startswith("EVT STATE "):
@@ -291,16 +309,16 @@ class App:
             self._parse_slot(line[5:])
             return
         if line.startswith("STORE "):
-            self.store = line[6:]
+            self._parse_store(line[6:])
             return
         if line.startswith("status: "):
             self._parse_status(line[8:])
             return
         if line.startswith("OK ") or line == "OK":
-            self.log(f"> {line}")
+            self.log(f"命令成功：{line}")
             return
         if line.startswith("ERR"):
-            self.log(f"! {line}")
+            self.log(f"命令失败：{line}")
             return
 
     @staticmethod
@@ -348,7 +366,11 @@ class App:
             pass
         for n, slot in self.slots.items():
             slot["cur"] = n == self.cur_slot
-        self.log(f"state={self.link_state} slot={self.cur_slot} codec={self.codec}")
+        if self.link_state in ("connected", "idle", "disconnecting"):
+            self.log(
+                f"状态：{self.state_label()}；槽位 {self.cur_slot or '-'}；"
+                f"编码 {self.codec_label()}"
+            )
 
     def _parse_pair(self, text: str) -> None:
         parts = text.split()
@@ -357,12 +379,12 @@ class App:
         slot = parts[0]
         result = parts[1] if len(parts) > 1 else ""
         if result == "ok":
-            self.log(f"pair slot {slot} ok")
+            self.log(f"配对到槽位 {slot} 成功")
             self.send("slots")
         elif result == "err":
-            self.log(f"pair slot {slot} failed")
+            self.log(f"配对到槽位 {slot} 失败")
         else:
-            self.log(f"pair slot {slot} ...")
+            self.log(f"槽位 {slot} 配对中…")
 
     def _parse_slot(self, text: str) -> None:
         # SLOT <n> used=.. cur=.. mac=.. name=<rest>
@@ -386,6 +408,18 @@ class App:
             "mac": kv.get("mac", "--"),
             "name": name,
         }
+
+    def _parse_store(self, text: str) -> None:
+        kv = self._kv(text)
+        used = kv.get("nvs_used", "?")
+        free = kv.get("nvs_free", "?")
+        total = kv.get("nvs_total", "?")
+        slots = kv.get("slots", "?")
+        linkkeys = kv.get("linkkeys_est", "?")
+        self.store = (
+            f"存储：NVS 已用 {used}/{total} 条，空闲 {free}；"
+            f"槽位表 {slots} B；链路密钥约 {linkkeys} B"
+        )
 
     def _parse_status(self, text: str) -> None:
         kv = self._kv(text)
@@ -418,37 +452,38 @@ class App:
     def connect_slot(self) -> None:
         slot = self.slots.get(self.slot_sel)
         if slot is None or not slot["used"]:
-            self.log(f"slot {self.slot_sel}: empty")
+            self.log(f"槽位 {self.slot_sel} 为空")
             return
         self.send(f"connect {self.slot_sel}")
-        self.log(f"connect slot {self.slot_sel}")
+        self.log(f"正在连接槽位 {self.slot_sel}")
 
     def pair_scan(self) -> None:
         if not self.scan:
-            self.log("scan list empty; press s first")
+            self.log("扫描列表为空，请先按 s 扫描")
             return
         if self.scan_sel >= len(self.scan):
             self.scan_sel = 0
         item = self.scan[self.scan_sel]
         self.send(f"pair {self.slot_sel} {item['mac']}")
-        self.log(f"pair {item['name'] or item['mac']} -> slot {self.slot_sel}")
+        self.log(f"配对 {item['name'] or item['mac']} 到槽位 {self.slot_sel}")
 
     def forget(self) -> None:
         slot = self.slots.get(self.slot_sel)
         if slot is None or not slot["used"]:
-            self.log(f"slot {self.slot_sel}: empty")
+            self.log(f"槽位 {self.slot_sel} 为空")
             return
         self.pending_confirm = "forget"
-        self.log(f"press y to confirm forget slot {self.slot_sel}")
+        self.log(f"按 y 确认忘记槽位 {self.slot_sel}（会删除链路密钥）")
 
     def rename(self, stdscr) -> None:
         slot = self.slots.get(self.slot_sel)
         if slot is None or not slot["used"]:
-            self.log(f"slot {self.slot_sel}: empty")
+            self.log(f"槽位 {self.slot_sel} 为空")
             return
-        name = self.prompt(stdscr, f"rename slot {self.slot_sel}: ")
+        name = self.prompt(stdscr, f"重命名槽位 {self.slot_sel}：")
         if name:
             self.send(f"rename {self.slot_sel} {name}")
+            self.log(f"槽位 {self.slot_sel} 改名为 {name}")
 
     def prompt(self, stdscr, label: str) -> str:
         h, w = stdscr.getmaxyx()
@@ -469,39 +504,74 @@ class App:
     def codec_toggle(self) -> None:
         if self.codec == "AAC":
             self.send("codec aac off")
-            self.log("AAC disabled (next connection)")
+            self.log("已关闭 AAC（下次连接生效）")
         else:
             self.send("codec aac on")
-            self.log("AAC enabled (next connection)")
+            self.log("已开启 AAC（下次连接生效）")
+
+    # ---- 帮助 ----
+    def show_help(self, stdscr) -> None:
+        h, w = stdscr.getmaxyx()
+        lines = [
+            "USBPods S31 使用说明",
+            "",
+            "1-4        选择槽位",
+            "↑ / ↓      移动选择；Tab 在槽位/扫描结果之间切换",
+            "Enter      连接当前槽位（自动断开旧耳机）",
+            "s          扫描约 13 秒，结果出现在右侧",
+            "p          把扫描选中的设备配对到当前槽位",
+            "d          断开当前耳机（不会自动重连）",
+            "f          忘记当前槽位（按 y 确认，会删链路密钥）",
+            "r          重命名当前槽位",
+            "c          切换 AAC 开/关（下次连接生效）",
+            "i          立即刷新",
+            "h          显示本帮助",
+            "q          退出",
+            "",
+            "首次配对：耳机进入配对模式 → s 扫描 → 选中设备 → 1-4 选槽位 → p",
+            "切换耳机：1-4 选目标槽位 → Enter；固件会先断开旧耳机再连新的",
+            "",
+            "按任意键返回",
+        ]
+        stdscr.timeout(-1)
+        stdscr.erase()
+        for i, text in enumerate(lines):
+            if i >= h - 1:
+                break
+            stdscr.addstr(i, 0, fit(text, w - 1))
+        stdscr.refresh()
+        try:
+            stdscr.get_wch()
+        except (curses.error, KeyboardInterrupt):
+            pass
+        stdscr.timeout(100)
 
     # ---- 绘制 ----
     def draw(self, stdscr) -> None:
         stdscr.erase()
         h, w = stdscr.getmaxyx()
         if h < 16 or w < 60:
-            stdscr.addstr(0, 0, "terminal too small (need 60x16)")
+            stdscr.addstr(0, 0, fit("终端太小（至少需要 60×16）", w - 1))
             stdscr.refresh()
             return
 
         left_w = max(40, w // 2)
         right_w = w - left_w - 1
 
-        # Header
-        status = self.link_state.upper()
-        head = f"USBPods S31  {self.port}  [{status}]"
+        # 顶部状态
+        head = f"USBPods S31  {self.port}  [{self.state_label()}]"
         stdscr.addstr(0, 0, fit(head, w - 1), curses.A_BOLD)
         line2 = (
-            f"slot={self.cur_slot or '-'} mac={self.mac or '--'} "
-            f"codec={self.codec} vol={self.volume} stream={self.stream}"
+            f"槽位 {self.cur_slot or '-'}  MAC {self.mac or '--'}  "
+            f"编码 {self.codec_label()}  音量 {self.volume}  码流 {self.stream}"
         )
         stdscr.addstr(1, 0, fit(line2, w - 1))
 
         top = 3
         bottom = h - LOG_LINES - 3
-        panel_h = max(4, bottom - top)
 
         # 槽位面板
-        title = "SLOTS" + ("  <focus>" if self.focus == 0 else "")
+        title = "配对槽位" + ("（焦点）" if self.focus == 0 else "")
         stdscr.addstr(top, 0, fit(title, left_w), curses.A_BOLD)
         for idx, n in enumerate(range(1, SLOT_COUNT + 1)):
             row = top + 1 + idx
@@ -510,19 +580,19 @@ class App:
             slot = self.slots[n]
             mark = ">" if (self.focus == 0 and n == self.slot_sel) else " "
             cur = "*" if slot["cur"] else " "
-            name = slot["name"] or ("(empty)" if not slot["used"] else "(unnamed)")
+            name = slot["name"] or ("（空）" if not slot["used"] else "（未命名）")
             text = f"{mark} {n} {cur} " + fit(name, 14) + " " + slot["mac"]
             attr = curses.A_REVERSE if (self.focus == 0 and n == self.slot_sel) else curses.A_NORMAL
             stdscr.addstr(row, 0, fit(text, left_w), attr)
 
         # 扫描面板
         sx = left_w + 1
-        scan_title = "SCAN RESULTS"
+        scan_title = "扫描结果"
         if self.scan_active:
-            scan_title += "  [scanning...]"
+            scan_title += "（扫描中…）"
         stdscr.addstr(top, sx, fit(scan_title, right_w), curses.A_BOLD)
         if not self.scan:
-            stdscr.addstr(top + 1, sx, fit("(press s to scan)", right_w), curses.A_DIM)
+            stdscr.addstr(top + 1, sx, fit("（按 s 开始扫描）", right_w), curses.A_DIM)
         for idx, item in enumerate(self.scan):
             row = top + 1 + idx
             if row >= bottom:
@@ -535,21 +605,21 @@ class App:
 
         # 存储行
         if self.store:
-            stdscr.addstr(bottom, 0, fit("STORE " + self.store, w - 1), curses.A_DIM)
+            stdscr.addstr(bottom, 0, fit(self.store, w - 1), curses.A_DIM)
 
         # 日志
         log_top = bottom + 1
-        stdscr.addstr(log_top, 0, fit("LOG", w - 1), curses.A_BOLD)
+        stdscr.addstr(log_top, 0, fit("日志", w - 1), curses.A_BOLD)
         for i, text in enumerate(self.logs[-LOG_LINES:]):
             row = log_top + 1 + i
             if row >= h - 1:
                 break
             stdscr.addstr(row, 0, fit(text, w - 1))
 
-        # 帮助
+        # 帮助行
         help_text = (
-            "[Tab]focus [↑↓]select [1-4]slot [Enter]connect [p]air "
-            "[d]isconnect [f]orget [r]ename [c]odec [s]can [i]refresh [q]uit"
+            "[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]连接 [p]配对 [d]断开 "
+            "[f]忘记 [r]重命名 [c]编码 [s]扫描 [i]刷新 [h]帮助 [q]退出"
         )
         stdscr.addstr(h - 1, 0, fit(help_text, w - 1), curses.A_REVERSE)
         stdscr.refresh()
@@ -560,9 +630,9 @@ class App:
             if isinstance(ch, str) and ch.lower() == "y":
                 if self.pending_confirm == "forget":
                     self.send(f"forget {self.slot_sel}")
-                    self.log(f"forget slot {self.slot_sel}")
+                    self.log(f"已忘记槽位 {self.slot_sel}")
             else:
-                self.log("cancelled")
+                self.log("已取消")
             self.pending_confirm = None
             return
 
@@ -591,12 +661,12 @@ class App:
             self.focus = 0
         elif ch == "s":
             self.send("scan")
-            self.log("scan requested")
+            self.log("请求扫描")
         elif ch == "p":
             self.pair_scan()
         elif ch == "d":
             self.send("disconnect")
-            self.log("disconnect")
+            self.log("断开")
         elif ch == "f":
             self.forget()
         elif ch == "r":
@@ -605,6 +675,8 @@ class App:
             self.codec_toggle()
         elif ch == "i":
             self.refresh()
+        elif ch == "h":
+            self.show_help(stdscr)
         elif ch == "q":
             self.running = False
 
@@ -657,9 +729,9 @@ class App:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="USBPods S31 4-slot TUI")
-    parser.add_argument("--port", help="serial device (default: auto-detect cafe:7015)")
-    parser.add_argument("--list", action="store_true", help="list serial ports and exit")
+    parser = argparse.ArgumentParser(description="USBPods S31 四槽位终端界面")
+    parser.add_argument("--port", help="串口设备（默认自动发现 cafe:7015）")
+    parser.add_argument("--list", action="store_true", help="列出串口后退出")
     args = parser.parse_args(argv)
 
     locale.setlocale(locale.LC_ALL, "")
@@ -667,7 +739,7 @@ def main(argv: list[str]) -> int:
     if args.list:
         ports = list_ports()
         if not ports:
-            print("no /dev/ttyACM* found")
+            print("没有找到 /dev/ttyACM*")
             return 1
         for tty, ids, desc in ports:
             print(f"{ids}  {tty}  {desc}")
@@ -675,10 +747,10 @@ def main(argv: list[str]) -> int:
 
     port = args.port or discover_port()
     if not port:
-        print("USBPods S31 (cafe:7015) not found; use --port or --list", file=sys.stderr)
+        print("未找到 USBPods S31（cafe:7015）；请用 --port 指定或 --list 查看", file=sys.stderr)
         return 1
     if not os.path.exists(port):
-        print(f"port not found: {port}", file=sys.stderr)
+        print(f"串口不存在：{port}", file=sys.stderr)
         return 1
 
     app = App(port)
