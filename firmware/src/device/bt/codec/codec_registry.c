@@ -1,7 +1,7 @@
 /*
  * codec_registry.c — THE codec list. Priority order: selection walks this
  * top-down and takes the first available codec the remote accepts.
- * Add a codec: one file + one line here. Remove: delete both.
+ * 新增 codec 还要同步 CMake 源列表和 HAVE_* 宏。
  */
 #include <stddef.h>
 #include "codec.h"

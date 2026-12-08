@@ -1,9 +1,8 @@
 /*
- * console.h — the USBPods serial console (the UI of the no-web-UI build).
+ * console.h — USBPods CDC 行命令控制台。
  *
- * Owns key dispatch and every user-facing screen. Advanced/debug keys are
- * forwarded to the module that owns the state they poke
- * (a2dp_source_console_key), so this file stays free of protocol internals.
+ * 负责行缓冲、命令分发、状态/诊断输出和异步事件打印。命令实现按功能
+ * 分组放在 console_bt.c、console_codec.c、console_diag.c 中。
  */
 #ifndef USBPODS_CONSOLE_H
 #define USBPODS_CONSOLE_H

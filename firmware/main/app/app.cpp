@@ -28,11 +28,11 @@ Status app_init(void)
   ESP_LOGI(TAG, "input mode=%s%s", input_mode_name(boot_mode),
            use_i2s ? "" : " (USB backend)");
 
-  /* 双核基线（见 README/计划）：
-     - CPU0：BT 控制器 + BTstack + USB/I2S/串口业务 + 控制台/显示/LED/设置
-     - CPU1：LDAC/LHDC/AAC-ELD 独立编码任务，禁止业务任务漂入
-     这里所有业务任务必须显式 pin CPU0；BTstack/控制器保持 CPU0，
-     因为 LHDC 192k/1000 的编码已占 CPU1 约 95%。 */
+  /* 双核基线：
+     - CPU0：USB/I2S/串口、控制台、设置、状态灯
+     - CPU1：全部编码任务（sbc/aac/eld/ldac/lhdc）
+     - Controller 和 BTstack 的核心由 bt_core_mode 选择：
+       normal 用 CPU1，lhdc 用 CPU0。 */
   const BaseType_t created = xTaskCreatePinnedToCore(
       status_led_task, "status_led", 4096, &bsp_led, 2, nullptr, 0);
   if (created != pdPASS)

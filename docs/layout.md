@@ -1,0 +1,58 @@
+# 目录与构建
+
+## 根目录
+
+```text
+README.md              项目入口
+LICENSE                GPL-3.0 正文
+LICENSES/              第三方许可、GPL 链接例外、第三方声明
+docs/                  当前文档和归档
+tools/                 Linux TUI、环境脚本
+firmware/              ESP-IDF 工程
+```
+
+## firmware
+
+```text
+firmware/
+├── CMakeLists.txt
+├── partitions.csv
+├── sdkconfig.defaults
+├── sdkconfig.defaults.esp32s31
+├── dependencies.lock
+├── main/              入口、任务创建、板级初始化
+├── components/        BTstack、FDK-AAC、LDAC、LHDC 的 IDF 包装
+├── src/
+│   ├── bsp/           状态灯、LED 模式接口
+│   ├── service/       日志、模式、设置、系统
+│   ├── device/        A2DP/BTstack 引擎、codec、UAC2、CDC
+│   ├── usbpods_console/ 控制台命令
+│   ├── tasks/         FreeRTOS 任务体
+│   └── algorithm/     未参与构建的 44.1k→48k 重采样源码
+├── third_party/       BTstack 子模块、FDK-AAC、ldacBT、lhdcv5
+├── build/             IDF 生成，不入库
+└── managed_components/ 组件管理器生成，不入库
+```
+
+`build/`、`managed_components/`、`sdkconfig` 由 ESP-IDF 和组件管理器在 `firmware/` 下重新生成，不搬运、不入库。
+
+## 构建
+
+```sh
+git submodule update --init --recursive
+rustup target add riscv32imafc-unknown-none-elf
+export IDF_PATH=/path/to/esp-idf
+. "$IDF_PATH/export.sh"
+cd firmware
+idf.py set-target esp32s31
+idf.py build
+```
+
+本机环境脚本在 `tools/env/`。`env_idf.sh` 是本机文件，已被 `.gitignore` 忽略。
+
+## 模块和核心
+
+- normal 模式：Controller、BTstack 和全部编码任务在 CPU1；USB、控制台、设置和 LED 在 CPU0。
+- lhdc 模式：Controller 和 BTstack 在 CPU0；全部编码任务在 CPU1。
+- 编码任务：`sbc_enc`、`aac_enc`、`eld_enc`、`ldac_enc`、`lhdc_enc`，优先级 6。
+- BTstack 任务优先级 10；USB 任务优先级 7。

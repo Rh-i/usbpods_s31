@@ -14,10 +14,10 @@
 
 #include "service/system/status_code.hpp"
 
-/** @brief 初始化系统信息（调度器启动前调用） */
+/** @brief 初始化系统信息（在 app_main 中调用） */
 Status system_init(void);
 
-/** @brief 初始化完成：置运行位（调度器启动前调用） */
+/** @brief 初始化完成：置运行位（在 app_main 中调用） */
 void system_start(void);
 
 /** @brief 查询系统是否已经进入运行状态 */

@@ -5,14 +5,8 @@
  * 输入：\n 结尾的 ASCII 行，单行 ≤128 B，大小写不敏感。
  * 输出：OK / ERR / 状态文本。
  *
- * 命令：
- *   help                    命令列表
- *   status                  连接/码流/音量/流状态
- *   scan                    启动 10 s inquiry
- *   pair <aa:bb:cc:dd:ee:ff> 连接指定设备
- *   disconnect              断开当前链路
- *   vol <0-127>             设置 AVRCP 绝对音量
- *   reboot                  重启
+ * 命令较多，完整列表由 `help` 输出。常用命令包括 status、slots、
+ * connect、pair、scan、codec、slotcfg、metrics、tasks、vol、reboot。
  */
 
 #include "console.h"

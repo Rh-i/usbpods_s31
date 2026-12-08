@@ -1,30 +1,15 @@
-/* Persistent user settings — snapshot-journaled flash store.
+/* Persistent user settings — single NVS blob.
  *
- * WHY: the legacy stores (MAC page at FLASH_SIZE-256, slot byte at
- * FLASH_SIZE-1) live INSIDE the BTstack TLV flash bank (last 2 sectors,
- * pico-sdk default) — every write erased one of BTstack's link-key sectors.
- * They also erased a 4 KB sector per single-field write, from BT callback
- * context. This store fixes all three problems.
+ * The RAM cache is `user_settings_t s_cur`. settings_mark_dirty() marks it
+ * for commit; settings_tick() flushes from the settings task after a 200 ms
+ * debounce, and settings_flush() forces a commit before reboot.
  *
- * LAYOUT: two dedicated 4 KB sectors directly BELOW the BTstack bank:
- *   [ ... firmware ... | settings A | settings B | btstack TLV x2 ]
- * Each commit appends ONE 256-byte page to the active sector:
- *   u32 magic | u16 version | u16 payload_len | u32 seq | payload | pad | u32 crc
- * Load = scan all 32 pages of both sectors, highest CRC-valid seq wins — a
- * torn (power-fail) write simply loses CRC and the previous snapshot rules.
- * When a sector fills, the OTHER sector is erased and takes over (ping-pong):
- * one erase per 16 commits per sector ≈ millions of commits at 100k cycles.
+ * Concurrency: settings_flush() and the cache mutation paths must hold
+ * settings_lock(). Do not write `settings()->field` directly from BT/USB
+ * callbacks without the lock.
  *
- * CONCURRENCY: mutate the RAM cache from ANY context (USB task, BTstack
- * handlers, main loop) and call settings_mark_dirty(). Flash is written ONLY
- * by settings_tick() on the main loop, debounced 200 ms so bursts (pairing
- * writes mac+name+slot) coalesce into a single page append. Call
- * settings_flush() before any reboot.
- *
- * VERSIONING: append new fields by consuming `reserved` bytes — the loader
- * zero-fills the struct then copies payload_len bytes, so old snapshots load
- * with new fields at their zero/default values. Bump SETTINGS_VERSION only
- * for incompatible layout changes.
+ * The NVS key, namespace and struct layout are stable. New fields consume
+ * `reserved` bytes; do not reorder existing fields.
  */
 #pragma once
 
@@ -179,7 +164,7 @@ void settings_saved_remove(uint8_t idx);
 void settings_saved_forget(const uint8_t mac[6]);  /* drop a saved entry by MAC */
 void settings_phone_add(const uint8_t mac[6], const char *name);
 void settings_phone_remove(uint8_t idx);
-void settings_debug_dump(void);      /* seq/sector/page/rc — 'r' diagnostics */
+void settings_debug_dump(void);      /* dirty/saved/phones/ready 诊断 */
 
 #ifdef __cplusplus
 }

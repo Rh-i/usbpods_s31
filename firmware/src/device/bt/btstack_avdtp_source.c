@@ -1,16 +1,9 @@
 /**
  * @file btstack_avdtp_source.c
- * @brief USBPods S31 V1 A2DP Source 引擎（SBC）
+ * @brief S31 A2DP Source 引擎
  *
- * 从 参考工程 的 btstack_avdtp_source.c 裁剪重写，只保留 V1 需要的：
- *   - PCM slot 池（USB 回调 push，BTstack 任务 pop）
- *   - 5 ms 发送泵 + samples_ready 信用 + RTP 时间戳
- *   - AVDTP 发现 / 能力扫描 / SET_CONFIGURATION / OPEN / START
- *   - SBC 编码（复用 codec_sbc.c）
- *   - 自动 inquiry + 连接第一个音频设备 + AVRCP 媒体键/音量
- *
- * 未包含：AAC-LC/ELD、LDAC、LHDC、relay、HFP、Core1 编码、flush/PB 标定。
- * 公开 API 与 btstack_avdtp_source.h 保持一致，后续版本可逐项补回。
+ * 负责 PCM slot、发送泵、AVDTP 协商、codec registry、四槽位和 AVRCP。
+ * 编码任务固定在 core1；BTstack/Controller 的核心由 bt_core_mode 选择。
  */
 
 #include "btstack_config.h"
@@ -1785,7 +1778,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 
         case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AUDIO_CONFIGURATION:
         case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_ATRAC_CONFIGURATION:
-            ULOG_LITE("A2DP: codec configuration ignored (V1 SBC/AAC/LDAC only)\n");
+            ULOG_LITE("A2DP: unknown codec configuration ignored\n");
             break;
 
         case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION:
@@ -2484,7 +2477,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             btstack_run_loop_remove_timer(&s_pkt_type_timer);
             audio_pump_stop();
             {
-                /* Free the encoder (and stop its core0 task) at link loss,
+                /* Free the encoder (and stop its core1 task) at link loss,
                    then clear the stale codec id so USB PCM is not converted
                    for a codec that is no longer running. */
                 const codec_ops_t *ops = codec_by_id(cur_codec);

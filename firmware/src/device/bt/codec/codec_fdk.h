@@ -1,9 +1,8 @@
 /*
- * codec_fdk.h — the shared FDK-AAC encoder core used by BOTH AAC-LC and
- * AAC-ELD (one handle, one fill path; only one codec is configured at a
- * time). The state and fill currently live in the engine
- * (btstack_avdtp_source.c) because the ELD fill is fused with the slot
- * queue, resampler and recovery hooks; this header is the seam.
+ * codec_fdk.h — AAC-LC 与 AAC-ELD 共用的 FDK 句柄。
+ *
+ * 同一时间只配置一个 FDK codec。AAC-LC 的 fill 在引擎侧，
+ * AAC-ELD 使用自己的 core1 编码任务；这个头只暴露句柄和释放接口。
  */
 #ifndef USBPODS_CODEC_FDK_H
 #define USBPODS_CODEC_FDK_H

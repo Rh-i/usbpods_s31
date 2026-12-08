@@ -3,8 +3,8 @@
  * (btstack_avdtp_source.c: pump, slot queue, RTP session, recovery,
  * telemetry) and the codec modules (codec/codec_*.c).
  *
- * Nothing outside src/btstack/ may include this. The public firmware API
- * stays in btstack_avdtp_source.h.
+ * 只允许 device/bt 的传输层和 codec 模块包含。公共固件 API 在
+ * btstack_avdtp_source.h。
  */
 #ifndef USBPODS_A2DP_ENGINE_H
 #define USBPODS_A2DP_ENGINE_H
@@ -27,11 +27,8 @@ typedef struct a2dp_media_sending_context {
 
     uint32_t time_audio_data_sent; // ms
     uint32_t acc_num_missed_samples;
-    _Atomic uint32_t samples_ready;   /* pacing credit: touched from pump +
-                                         (historically) USB IRQ — atomic RMWs
-                                         on the M33 close the resurrection race
-                                         even if a new cross-context writer
-                                         sneaks in later */
+    _Atomic uint32_t samples_ready;   /* pacing credit：泵和 USB 路径共享，
+                                         使用原子操作避免跨核竞态 */
     btstack_timer_source_t audio_timer;
     uint8_t  streaming;
     int      max_media_payload_size;

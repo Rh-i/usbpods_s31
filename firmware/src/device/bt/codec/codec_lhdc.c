@@ -69,10 +69,10 @@ static uint32_t lhdc_frame_samples = LHDC_DEFAULT_FRAME_SAMPLES;
 static uint32_t lhdc_rate_hz       = 48000U;
 static uint8_t  lhdc_slot_bytes    = 2U;   /* 2 = S16, 3 = S24 */
 
-/* ---- core0 独立编码任务 + 已编码包队列 --------------------------------
- * 192k/900kbps 的 FFT 在 BTstack 任务里会把 CPU1 跑满并饿死 HCI，USB
- * slot 随之溢出。把编码搬到 core0（与 LDAC 相同做法），BTstack 只负责
- * 从包队列取包发送。 */
+/* ---- core1 独立编码任务 + 已编码包队列 --------------------------------
+ * 192k/900kbps 的 FFT 在 BTstack 任务里会把 CPU 跑满并饿死 HCI，USB
+ * slot 随之溢出。编码固定在 core1，lhdc 模式下 BTstack 在 core0，
+ * BTstack 只从包队列取包发送。 */
 #define LHDC_PKT_QUEUE  8
 #define LHDC_PKT_MAX    1200
 
@@ -317,7 +317,7 @@ static uint8_t lhdc_configure(void){
     return status;
 }
 
-/* ---- core0 encoder queue helpers ---------------------------------------- */
+/* ---- core1 encoder queue helpers ---------------------------------------- */
 
 static uint8_t s_enc_out[LHDC_PKT_MAX] __attribute__((aligned(4)));
 
@@ -436,7 +436,7 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
     ULOG_LITE("A2DP Source: Received LHDC V5 configuration! rate 0x%02x fmt 0x%02x ver 0x%02x\n",
            codec_info[6], codec_info[7], codec_info[8]);
 
-    /* Stop the old core0 task before touching the handle.  The mutex makes
+    /* Stop the old core1 task before touching the handle.  The mutex makes
        the free wait for an encode already in flight. */
     s_enc_active = false;
     vTaskDelay(pdMS_TO_TICKS(5));
@@ -552,7 +552,7 @@ static int lhdc_fill(a2dp_media_sending_context_t *context) {
     int total_samples_read = 0;
     if (handleLHDC == NULL) return 0;
 
-    /* core0 编码任务已接管：BTstack 只从包队列取已编码包。 */
+    /* core1 编码任务已接管：BTstack 只从包队列取已编码包。 */
     if (s_enc_active) {
         if (context->codec_ready_to_send != 0U) {
             return 0;

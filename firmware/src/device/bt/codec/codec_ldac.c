@@ -41,7 +41,7 @@ static bool have_ldac;
 static uint8_t ldac_sink_rates;
 static uint32_t s_abr_next_ms;
 
-/* ---- core0 独立编码任务 + 已编码包队列 -------------------------------- */
+/* ---- core1 独立编码任务 + 已编码包队列 -------------------------------- */
 #define LDAC_PKT_QUEUE  4
 #define LDAC_PKT_MAX    900
 
@@ -320,7 +320,8 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     }
 
     if (s_enc_task == NULL) {
-        /* BTstack/控制器/USB 在 core0；LDAC 990@96 同样需要独占编码核。 */
+        /* 编码任务固定 core1；normal 模式下 BTstack/控制器也在 core1，
+           lhdc 模式才回到 core0。LDAC 990@96 需要独立的编码核。 */
         (void)xTaskCreatePinnedToCore(ldac_encoder_task, "ldac_enc", 8192, NULL, 6,
                                       &s_enc_task, 1);
     }
@@ -404,7 +405,7 @@ static void ldac_release(void){
     s_build_frames = 0;
 }
 
-/* ---- 已编码包队列 + core0 编码任务 ------------------------------------- */
+/* ---- 已编码包队列 + core1 编码任务 ------------------------------------- */
 
 static bool ldac_pkt_pop(ldac_pkt_t *out)
 {
@@ -551,7 +552,7 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
     int          last_frame_size = 0;
     uint16_t     count = 0;
 
-    /* core0 编码任务已接管：BTstack 只从包队列取已编码包。 */
+    /* core1 编码任务已接管：BTstack 只从包队列取已编码包。 */
     if (s_enc_active) {
         if (context->codec_ready_to_send != 0U) {
             return 0;

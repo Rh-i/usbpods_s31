@@ -27,7 +27,7 @@ size_t usb_serial_read(char *buf, size_t len);
 /** @brief CDC 是否有待读数据 */
 bool usb_serial_available(void);
 
-/** @brief M1 临时回环：把 CDC RX 原样写回 TX（后续由控制台替换） */
+/** @brief 调试回环：把 CDC RX 原样写回 TX */
 void usb_serial_echo(void);
 
 /** @brief 主机是否打开串口（DTR） */

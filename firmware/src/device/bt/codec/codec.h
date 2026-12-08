@@ -1,11 +1,8 @@
 /*
  * codec/codec.h — the uniform A2DP source codec interface.
  *
- * One codec = one file in this folder + one line in codec_registry.c.
- * The registry array is priority-ordered: selection walks it top-down and
- * takes the first codec whose remote endpoint accepts our configuration.
- * Removing a codec = delete its file and its registry line; nothing else
- * in the firmware changes.
+ * 新增 codec = 新文件 + codec_registry.c 条目 + 构建源列表/HAVE_* 宏。
+ * registry 按优先级排列，选择时从上到下取第一个远端可接受的 codec。
  *
  * Split of responsibilities:
  *   codec file  — capability template, endpoint registration, remote-SEP

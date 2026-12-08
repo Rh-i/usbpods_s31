@@ -35,9 +35,8 @@ static uint32_t s_eld_rtp_base_ms;
 static uint32_t s_eld_dbg_last_ms;
 static uint32_t s_eld_dbg_count;
 
-/* ELD VBR5+SBR 在 core0 的 BTstack 任务里只有 ~62 AU/s；改由 core1
-   独立编码任务产出单 AU 包，BTstack 只搬运/发送。单 AU/包符合
-   Apple “up to 3 frames per RTP”，也让 100 AU/s 的包率保持可控。 */
+/* ELD 编码固定在 core1 独立任务，BTstack 只搬运/发送。
+   单 AU/包符合 Apple “up to 3 frames per RTP”，100 AU/s 的包率可控。 */
 #define ELD_PKT_QUEUE 8
 #define ELD_PKT_MAX   1024
 typedef struct
@@ -447,7 +446,7 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
     AACENC_ERROR err;
     /* core1 独立任务编码：VBR5 是 AirPods 能持续解码的关键；
        SBR 关闭（48k 下 SBR 太贵，而 VBR 已是 Apple 配置要求的形态）。
-       core0 单核 VBR 只有 ~62 AU/s；core1 + 5 ms 泵实测 100 AU/s。 */
+       core1 + 5 ms 泵实测 100 AU/s。 */
     if ((err = aacEncoder_SetParam(handleAAC, AACENC_AOT, 39)) != AACENC_OK ||
         (err = aacEncoder_SetParam(handleAAC, AACENC_BITRATE, ELD_DEFAULT_BITRATE)) != AACENC_OK ||
         (err = aacEncoder_SetParam(handleAAC, AACENC_SAMPLERATE, 48000)) != AACENC_OK ||

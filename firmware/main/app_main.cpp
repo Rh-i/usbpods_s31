@@ -1,8 +1,9 @@
 /**
  * @file app_main.cpp
- * @brief ESP-IDF 宿主入口 — 启动顺序与 M0BSP/ICBSP 一致
+ * @brief ESP-IDF 宿主入口
  *
- *   system_init → board_init → app_init → system_start
+ *   system_init → settings/pair_slots/tx_power/cpu_stats → board_init
+ *   → app_init → system_start
  */
 
 #include "esp_log.h"

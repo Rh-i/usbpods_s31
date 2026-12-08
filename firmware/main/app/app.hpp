@@ -8,7 +8,7 @@
 
 #include "service/system/status_code.hpp"
 
-/** @brief 创建应用任务（M0：状态灯任务） */
+/** @brief 创建应用任务 */
 Status app_init(void);
 
 #endif /* __USBPODS_APP_HPP__ */

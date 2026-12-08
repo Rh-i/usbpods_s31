@@ -1,9 +1,9 @@
 /**
  * @file btstack_task.cpp
- * @brief BTstack run loop 任务 — core 0（与控制器/USB 同核）
+ * @brief BTstack run loop 任务
  *
- * 所有 BTstack API 必须在这个任务里调用。M2 先完成 HCI up；M3 再挂
- * AVDTP/A2DP/AVRCP 事件和 5 ms 发送泵。
+ * 所有 BTstack API 必须在这个任务里调用。任务核心由 bt_core_mode 选择：
+ * normal 模式在 CPU1，lhdc 模式在 CPU0。
  */
 
 #include "tasks/task.hpp"

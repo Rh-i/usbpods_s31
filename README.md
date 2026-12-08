@@ -67,7 +67,7 @@ tools/     Linux TUI 和环境脚本
 LICENSES/  许可文本和第三方声明
 ```
 
-更详细说明见 `docs/README.md` 和 `docs/目录结构说明.md`。
+更详细说明见 `docs/README.md` 和 `docs/layout.md`。
 
 ## 当前限制
 
@@ -89,9 +89,9 @@ LICENSES/  许可文本和第三方声明
 
 AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 也未做距离标定。
 
-AirPods Pro 2 48k/16 的 AAC-ELD、AAC-LC、SBC CPU 与包率实测见 [docs/benchmarks-airpods-48k.md](docs/benchmarks-airpods-48k.md)。
+AirPods Pro 2 48k/16 的 AAC-ELD、AAC-LC、SBC CPU 与包率实测见 [docs/benchmarks/airpods-48k.md](docs/benchmarks/airpods-48k.md)。
 
-Sony WF-1000XM4 96k/24 的 LDAC 330/660/990 CPU 与包率实测见 [docs/benchmarks-wf1000xm4-ldac-96k.md](docs/benchmarks-wf1000xm4-ldac-96k.md)。
+Sony WF-1000XM4 96k/24 的 LDAC 330/660/990 CPU 与包率实测见 [docs/benchmarks/wf1000xm4-ldac-96k.md](docs/benchmarks/wf1000xm4-ldac-96k.md)。
 
 normal 模式下 Controller、BTstack 和 LDAC/AAC-LC/AAC-ELD/SBC 编码都在 CPU1。AAC-ELD 编码约 66%，加蓝牙部分约 76%–82%，CPU1 可放下。
 
@@ -101,9 +101,9 @@ lhdc 模式下 Controller 和 BTstack 回 CPU0，LHDC 编码独占 CPU1。192k/1
 
 本工程是个人项目 [wasdwasd0105/USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W) 的移植和衍生工程。上游项目和其 GPL-3.0 许可在此致谢。
 
-固件源码采用 **GPL-3.0-only**，并附带上游的 GPLv3 第 7 条链接例外，允许与 BTstack、FDK AAC、LDAC/LHDC、TinyUSB 等组件组合分发。完整文本见 `LICENSE`、`LICENSE-EXCEPTIONS.md` 和 `LICENSES/`。
+固件源码采用 **GPL-3.0-only**，并附带上游的 GPLv3 第 7 条链接例外，允许与 BTstack、FDK AAC、LDAC/LHDC、TinyUSB 等组件组合分发。完整文本见 `LICENSE`、`LICENSES/GPL-3.0-EXCEPTIONS.md` 和 `LICENSES/`。
 
-第三方组件保留各自许可，详见 `THIRD_PARTY_NOTICES.md`。商业分发仍需取得 BlueKitchen BTstack 商业许可，以及 AAC、LDAC、LHDC 相关专利或编解码器许可。
+第三方组件保留各自许可，详见 `LICENSES/THIRD_PARTY_NOTICES.md`。商业分发仍需取得 BlueKitchen BTstack 商业许可，以及 AAC、LDAC、LHDC 相关专利或编解码器许可。
 
 ---
 
@@ -127,6 +127,6 @@ idf.py build
 This is a port of the personal project
 [wasdwasd0105/USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W).
 The firmware source is GPL-3.0-only with the upstream GPLv3 section 7 link
-exception. Third-party notices are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`.
+exception. Third-party notices are in `LICENSES/THIRD_PARTY_NOTICES.md`.
 Commercial distribution still requires the third-party licenses, including a
 BlueKitchen BTstack license.

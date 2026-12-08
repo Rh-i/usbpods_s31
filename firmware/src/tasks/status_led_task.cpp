@@ -1,6 +1,6 @@
 /**
  * @file status_led_task.cpp
- * @brief 状态灯任务 — M0 颜色循环
+ * @brief 状态灯任务 — 周期颜色循环
  */
 
 #include "tasks/task.hpp"

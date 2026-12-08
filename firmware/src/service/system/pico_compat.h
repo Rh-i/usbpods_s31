@@ -7,7 +7,8 @@
  *   - hardware/sync.h        -> portMUX 临界区
  *   - pico/time.h            -> esp_timer_get_time()
  *   - hardware/watchdog.h    -> RAM 里的 scratch 数组（hang 取证占位）
- *   - pico/multicore.h       -> 空实现（V1 不使用 Core1 编码）
+ *   - pico/multicore.h       -> 空实现（编码任务直接使用 FreeRTOS 的
+ *                              xTaskCreatePinnedToCore）
  *   - pico/flash.h           -> 空实现（S31 用 NVS）
  *
  * 这是过渡层：后续模块应直接使用 FreeRTOS/ESP-IDF API，不再扩散 Pico 名字。

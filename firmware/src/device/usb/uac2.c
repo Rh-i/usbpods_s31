@@ -2,11 +2,10 @@
  * @file uac2.c
  * @brief UAC2 播放类 + HID 消费类 — ESP32-S31 移植版
  *
- * 由 参考工程 的 uac.c 裁剪而来：保留 Clock Source、Feature Unit、
- * alt-setting、RX 回调和 HID 键；去掉 UAC1、WebHID、Pico 平台和
- * 蓝牙音量联动（V1 在 M3 之后接入）。
+ * 保留 Clock Source、Feature Unit、alt-setting、PCM 回调和 HID 键。
+ * USB 音量与 A2DP 联动通过弱钩子由 BT 引擎覆盖。
  *
- * 提供给 BT 层的弱钩子：
+ * 提供给 BT 层的钩子：
  *   usbpods_usb_pcm_rx(pcm, frames)  收到 PCM（int16 交错）
  *   usbpods_usb_stream_stop()        主机关闭 alt 1
  */
@@ -55,7 +54,7 @@ static const uint32_t s_supported_rates[] = {16000U, 32000U, 44100U, 48000U, 882
 #define N_SUPPORTED_RATES (sizeof(s_supported_rates) / sizeof(s_supported_rates[0]))
 
 /* ------------------------------------------------------------------ */
-/* 弱钩子：M3 之后由 BT/A2DP 层提供强定义                              */
+/* 弱钩子：由 BT/A2DP 层提供强定义                                    */
 /* ------------------------------------------------------------------ */
 
 __attribute__((weak)) void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)

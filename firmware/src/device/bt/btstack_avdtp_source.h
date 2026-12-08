@@ -67,7 +67,7 @@ void gap_start_scanning(void);
 
 bool get_a2dp_connected_flag();
 
-uint8_t get_cur_codec(void);     /* 0 none, 1 SBC, 2 AAC, 3 LDAC, 4 AAC-ELD */
+uint8_t get_cur_codec(void);     /* 0 none, 1 SBC, 2 AAC, 3 LDAC, 4 AAC-ELD, 5 LHDC */
 int8_t  get_avrcp_battery(void); /* AVRCP enum 0-4, -1 = not reported */
 
 void a2dp_source_reconnect();
@@ -98,7 +98,7 @@ void a2dp_source_set_aac_enabled(bool enabled);
 void a2dp_source_set_ldac_enabled(bool enabled);
 void a2dp_source_set_aaceld_enabled(bool enabled);
 void a2dp_source_set_lhdc_enabled(bool enabled);
-bool a2dp_source_set_lhdc_bitrate(uint16_t kbps);   /* 0=auto, 256/400/500/900 */
+bool a2dp_source_set_lhdc_bitrate(uint16_t kbps);   /* 0=auto, 256/400/500/900/1000 */
 
 /** @brief 设置 LDAC 码率 330/660/990；运行中的流由 pump tick 实时切换 */
 void a2dp_source_set_ldac_quality(uint16_t kbps);
@@ -142,12 +142,6 @@ void a2dp_source_user_disconnect(void);
 void set_next_capablity_and_start_stream();
 
 void start_led_blink();
-
-static int setup_aac_configuration();
-
-static int setup_sbc_configuration();
-
-static int set_ldac_configuration();
 
 bool get_allow_switch_slot();
 void a2dp_source_switch_slot(uint8_t want);  /* handover: drop link, dial slot */
