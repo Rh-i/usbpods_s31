@@ -338,6 +338,7 @@ class App:
             raw = kv.get(key, "auto")
             self.slot_cfg[key] = "auto" if raw == "auto" else (
                 int(raw) if raw.isdigit() else "auto")
+        self.settings_sel = min(self.settings_sel, self.settings_max())
 
     def _parse_txpower(self, text: str) -> None:
         value = text.split()[0] if text.split() else ""
@@ -713,17 +714,28 @@ class App:
         self.log(f"槽位 {self.slot_sel} {name} 码率 "
                  f"{'自动' if mode == 'auto' else str(mode) + ' kbps'}（运行中生效）")
 
+    def format_rows(self):
+        rows = []
+        if self.codec_supported("LDAC"):
+            rows.append(("ldac_hz", "LDAC 采样率", LDAC_HZ_MODES))
+            rows.append(("ldac_bits", "LDAC 位深", LDAC_BITS_MODES))
+        if self.codec_supported("LHDC"):
+            rows.append(("lhdc_hz", "LHDC 采样率", LHDC_HZ_MODES))
+            rows.append(("lhdc_bits", "LHDC 位深", LHDC_BITS_MODES))
+        return rows
+
+    def settings_max(self) -> int:
+        return 5 + len(self.format_rows())
+
     def cycle_selected(self, step: int = 1) -> None:
         if self.settings_sel == 5:
             self.cycle_tx(step)
-        elif self.settings_sel == 6:
-            self.cycle_codec_format("ldac_hz", LDAC_HZ_MODES, step)
-        elif self.settings_sel == 7:
-            self.cycle_codec_format("ldac_bits", LDAC_BITS_MODES, step)
-        elif self.settings_sel == 8:
-            self.cycle_codec_format("lhdc_hz", LHDC_HZ_MODES, step)
-        elif self.settings_sel == 9:
-            self.cycle_codec_format("lhdc_bits", LHDC_BITS_MODES, step)
+            return
+        rows = self.format_rows()
+        idx = self.settings_sel - 6
+        if 0 <= idx < len(rows):
+            key, _label, modes = rows[idx]
+            self.cycle_codec_format(key, modes, step)
 
     def cycle_codec_format(self, key: str, modes, step: int) -> None:
         if self.slot_cfg_slot != self.slot_sel:
@@ -946,12 +958,10 @@ class App:
             attr = curses.A_REVERSE if selected else curses.A_NORMAL
             stdscr.addstr(r, sx, fit(text, width), attr)
             r += 1
-        for sel, key, label in ((6, "ldac_hz", "LDAC 采样率"),
-                                (7, "ldac_bits", "LDAC 位深"),
-                                (8, "lhdc_hz", "LHDC 采样率"),
-                                (9, "lhdc_bits", "LHDC 位深")):
+        for i, (key, label, _modes) in enumerate(self.format_rows()):
             if r >= bottom:
                 break
+            sel = 6 + i
             selected = self.focus == "settings" and self.settings_sel == sel
             value = self.slot_cfg.get(key, "auto")
             text = f"{label}  {value}"
@@ -1099,7 +1109,7 @@ class App:
             self.slot_cfg_slot = 0
             self.send(f"slotcfg {self.slot_sel}")
         elif self.focus == "settings":
-            self.settings_sel = min(9, max(0, self.settings_sel + step))
+            self.settings_sel = min(self.settings_max(), max(0, self.settings_sel + step))
         elif self.focus == "scan" and self.scan:
             self.scan_sel = min(len(self.scan) - 1, max(0, self.scan_sel + step))
 
