@@ -2456,6 +2456,27 @@ void usbpods_usb_stream_stop(void)
     a2dp_usb_stream_stop();
 }
 
+void a2dp_usb_stream_start(void)
+{
+    if (!s_connected || s_streaming || media_tracker.avdtp_cid == 0U)
+    {
+        return;
+    }
+    s_last_start_attempt_ms = btstack_run_loop_get_time_ms();
+    s_stream_start_pending  = true;
+    avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+}
+
+void usbpods_usb_stream_start(void)
+{
+    if (!bt_on_main_thread())
+    {
+        (void)bt_post_simple(BT_CMD_USB_STREAM_START);
+        return;
+    }
+    a2dp_usb_stream_start();
+}
+
 void usbpods_usb_volume_changed(uint8_t volume_0_127)
 {
     if (volume_0_127 > 127U) volume_0_127 = 127U;

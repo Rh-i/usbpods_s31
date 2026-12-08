@@ -22,6 +22,7 @@ typedef enum
     BT_CMD_FORCE_3DH5,
     BT_CMD_USB_FORMAT,
     BT_CMD_USB_STREAM_STOP,
+    BT_CMD_USB_STREAM_START,
     BT_CMD_CONSOLE_PKT,
 } bt_cmd_op_t;
 
@@ -52,5 +53,6 @@ void scan_name_add(const uint8_t mac[6], const char *name);
 const char *scan_name_lookup(const uint8_t mac[6]);
 
 void a2dp_usb_stream_stop(void);
+void a2dp_usb_stream_start(void);
 void audio_pump_start(void);
 void audio_pump_stop(void);

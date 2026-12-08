@@ -74,6 +74,10 @@ __attribute__((weak)) void usbpods_usb_stream_stop(void)
 {
 }
 
+__attribute__((weak)) void usbpods_usb_stream_start(void)
+{
+}
+
 /* 主机改变 UAC2 rate/位深（SET_CUR 或 alt 切换）时通知 BT 层。 */
 __attribute__((weak)) void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
 {
@@ -489,6 +493,7 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
         current_bytes_per_sample = (current_bits == 24U) ? 3U : 2U;
         s_streaming = true;
         ESP_LOGI(TAG, "AS alt=%u bits=%u", alt, (unsigned)current_bits);
+        usbpods_usb_stream_start();
         usbpods_usb_format_changed(current_sample_rate, current_bits);
     }
     return true;

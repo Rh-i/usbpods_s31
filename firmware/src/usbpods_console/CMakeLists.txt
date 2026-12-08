@@ -12,3 +12,10 @@ idf_component_register(
         service
         btstack
 )
+
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    HAVE_AAC_FDK=1
+    HAVE_AACELD=1
+    HAVE_LDAC=1
+    HAVE_LHDC=1
+)
