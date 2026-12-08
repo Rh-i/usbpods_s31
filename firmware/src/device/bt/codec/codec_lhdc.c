@@ -115,16 +115,9 @@ static uint8_t lhdc_bits_code_to_bits(uint8_t code)
 
 static void lhdc_host_cap(uint32_t *rate, uint8_t *bits)
 {
-    uint32_t r = 0U;
-    uint8_t  b = 0U;
-    if (!a2dp_source_get_usb_cap(&r, &b))
-    {
-        usb_audio_get_format(&r, &b, NULL);
-        if (r == 0U) r = 48000U;
-        if (b == 0U) b = 24U;
-    }
-    *rate = r;
-    *bits = b;
+    /* 不做主机源流自适应：LHDC 理论上限 192k/24。 */
+    *rate = 192000U;
+    *bits = 24U;
 }
 
 static uint32_t lhdc_highest_rate_le(uint32_t cap)
@@ -167,10 +160,6 @@ static uint8_t lhdc_expected_bits(void)
     return bits;
 }
 
-static void lhdc_high_reset_if_needed(void)
-{
-    if (lhdc_high_mode()) bt_core_mode_reset_normal();
-}
 
 /* ---- core1 独立编码任务 + 已编码包队列 --------------------------------
  * 192k/900kbps 的 FFT 在 BTstack 任务里会把 CPU 跑满并饿死 HCI，USB
@@ -639,7 +628,6 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
             ULOG_ERR("lhdc-high format mismatch: %lu/%u, want %lu/%u\n",
                      (unsigned long)rate, (unsigned)bits,
                      (unsigned long)want_hz, (unsigned)want_bits);
-            lhdc_high_reset_if_needed();
             return;
         }
     }
@@ -666,7 +654,6 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
     if (lhdcv5BT_get_handle(LHDC_VERSION_1, &handleLHDC) != LHDC_FRET_SUCCESS || handleLHDC == NULL) {
         ULOG_LITE("LHDC: failed to get encoder handle\n");
         if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
-        lhdc_high_reset_if_needed();
         return;
     }
     if (lhdcv5BT_init_encoder(handleLHDC, rate, bits == 24U ? LHDCBT_SMPL_FMT_S24 : LHDCBT_SMPL_FMT_S16,
@@ -676,7 +663,6 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
         lhdcv5BT_free_handle(handleLHDC);
         handleLHDC = NULL;
         if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
-        lhdc_high_reset_if_needed();
         return;
     }
 
@@ -687,7 +673,6 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
         lhdcv5BT_free_handle(handleLHDC);
         handleLHDC = NULL;
         if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
-        lhdc_high_reset_if_needed();
         return;
     }
     lhdc_frame_samples = block;
@@ -738,6 +723,11 @@ static void lhdc_release(void){
     vTaskDelay(pdMS_TO_TICKS(5));
     if (s_lhdc_lock != NULL) {
         xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
+    }
+    if (s_enc_task != NULL)
+    {
+        vTaskDelete(s_enc_task);
+        s_enc_task = NULL;
     }
     if (handleLHDC != NULL) {
         lhdcv5BT_free_handle(handleLHDC);

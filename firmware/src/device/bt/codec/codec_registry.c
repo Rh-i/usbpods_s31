@@ -5,7 +5,6 @@
  */
 #include <stddef.h>
 #include "codec.h"
-#include "service/mode/bt_core_mode.h"
 #include "service/settings/settings.h"
 
 /* 优先级：LDAC > LHDC > AAC-LC > SBC。耳机不通告高码率编码时自动回退。 */
@@ -36,10 +35,6 @@ const codec_ops_t *codec_by_id(uint8_t id){
    disabled codecs at the NEXT connection. SBC is the mandatory A2DP baseline
    and always reports enabled, so a headset can never be left codec-less. */
 bool codec_enabled(uint8_t id){
-    if (bt_core_mode_is_high(bt_core_mode_load()))
-    {
-        return id == CODEC_ID_LHDC;
-    }
     if (id == CODEC_ID_SBC) return true;
     return (settings()->codec_dis & (uint8_t)(1u << id)) == 0;
 }

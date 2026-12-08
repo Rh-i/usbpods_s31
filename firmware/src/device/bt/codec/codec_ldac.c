@@ -138,16 +138,9 @@ static uint8_t ldac_hz_to_rate_bit(uint32_t hz)
 
 static void ldac_host_cap(uint32_t *rate, uint8_t *bits)
 {
-    uint32_t r = 0U;
-    uint8_t  b = 0U;
-    if (!a2dp_source_get_usb_cap(&r, &b))
-    {
-        usb_audio_get_format(&r, &b, NULL);
-        if (r == 0U) r = 48000U;
-        if (b == 0U) b = 24U;
-    }
-    *rate = r;
-    *bits = b;
+    /* 不做主机源流自适应：LDAC 理论上限 96k/24。 */
+    *rate = 96000U;
+    *bits = 24U;
 }
 
 static uint32_t ldac_highest_rate_le(uint32_t cap)
@@ -532,6 +525,13 @@ static void ldac_release(void){
     vTaskDelay(pdMS_TO_TICKS(5));
     if (s_ldac_lock != NULL) {
         xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
+    }
+    /* 先删除编码任务，再释放句柄。只置 inactive 时任务仍可能留在
+       xSemaphoreTake/encode 路径上，释放 handle 后触发 btstack 任务崩溃。 */
+    if (s_enc_task != NULL)
+    {
+        vTaskDelete(s_enc_task);
+        s_enc_task = NULL;
     }
     if (handleABR != NULL) {
         ldac_ABR_free_handle(handleABR);

@@ -121,9 +121,6 @@ class App:
         self.nvs = {"used": 0, "free": 0, "total": 0}
         self.last_usbreq: tuple[int, int] | None = None
         self.last_usbreq_at = 0.0
-        self.host_cap: tuple[int, int] | None = None
-        self.host_cap_at = 0.0
-        self.host_cap_sent_at = 0.0
 
     # ---- 串口 ----
     def connect(self) -> bool:
@@ -365,10 +362,6 @@ class App:
             self.kbps = int(kv.get("kbps", "0"))
             self.req_rate = int(kv.get("req_rate", "0"))
             self.req_bits = int(kv.get("req_bits", "0"))
-            if "cap_rate" in kv and "cap_bits" in kv:
-                cr, cb = int(kv["cap_rate"]), int(kv["cap_bits"])
-                if cr > 0 and cb > 0:
-                    self.host_cap = (cr, cb)
             if (self.req_rate and self.codec_rate == self.req_rate and
                     (self.codec_bits == self.req_bits or self.codec_bits == 0) and
                     (self.usb_rate != self.req_rate or
@@ -401,84 +394,6 @@ class App:
         if "S16" in fmt:
             return 16
         return 24   # S24/S32/F32/F64：UAC2 实际按 24-bit 发送
-
-    def _detect_host_cap(self) -> tuple[int, int] | None:
-        """当前输出流能直接送出的最高 rate/bit；无源流时用当前 USB 格式。"""
-        if not shutil.which("pw-dump"):
-            return None
-        try:
-            out = subprocess.run(["pw-dump"], timeout=3, check=False,
-                                 capture_output=True, text=True)
-            data = json.loads(out.stdout or "[]")
-        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
-            return None
-        sink_id = None
-        sink_name = ""
-        for obj in data:
-            if obj.get("type") != "PipeWire:Interface:Node":
-                continue
-            props = obj.get("info", {}).get("props", {})
-            name = str(props.get("node.name", ""))
-            desc = str(props.get("node.description", ""))
-            if (("USBPods" in name or "USBPods" in desc) and
-                    str(props.get("media.class", "")).startswith("Audio/Sink")):
-                sink_id = int(obj["id"])
-                sink_name = name
-                break
-        cap_rate = 0
-        cap_bits = 0
-        if sink_id is not None:
-            for obj in data:
-                if obj.get("type") != "PipeWire:Interface:Node":
-                    continue
-                info = obj.get("info", {})
-                props = info.get("props", {})
-                if str(props.get("media.class", "")) != "Stream/Output/Audio":
-                    continue
-                if info.get("state") != "running":
-                    continue
-                try:
-                    driver_id = int(props.get("node.driver-id", -1))
-                except (TypeError, ValueError):
-                    driver_id = -1
-                if (driver_id != sink_id and
-                        str(props.get("target.object", "")) != sink_name):
-                    continue
-                enum = info.get("params", {}).get("EnumFormat", [])
-                for fmt in enum:
-                    try:
-                        rate = int(fmt.get("rate", 0))
-                    except (TypeError, ValueError):
-                        rate = 0
-                    if rate <= 0:
-                        continue
-                    bits = self._format_bits(str(fmt.get("format", "")))
-                    cap_rate = max(cap_rate, rate)
-                    cap_bits = max(cap_bits, bits)
-                    break   # EnumFormat 第一项是当前流格式
-        if cap_rate <= 0:
-            return None
-        if cap_bits <= 0:
-            cap_bits = 24
-        return cap_rate, cap_bits
-
-    def _poll_host_cap(self) -> None:
-        now = time.time()
-        if now < self.host_cap_at:
-            return
-        self.host_cap_at = now + 2.0
-        cap = self._detect_host_cap()
-        if cap is None:
-            return
-        # 固件 5 秒未收到刷新会退回当前 USB 格式，因此即使值不变也要续期。
-        if cap == self.host_cap and now - self.host_cap_sent_at < 3.0:
-            return
-        changed = cap != self.host_cap
-        self.host_cap = cap
-        self.host_cap_sent_at = now
-        self.send(f"usbcap {cap[0]} {cap[1]}")
-        if changed:
-            self.log(f"USB 源上限 {cap[0] // 1000}k/{cap[1]}bit，LHDC 不会超过它")
 
     def _apply_host_rate(self, rate: int, bits: int) -> None:
         now = time.time()
@@ -731,8 +646,6 @@ class App:
         return set(self.slots[self.slot_sel].get("caps", set()))
 
     def codec_supported(self, name: str) -> bool:
-        if self.bt_mode == "lhdc-high":
-            return name == "LHDC"
         if name == "SBC":
             return True
         caps = self.slot_caps()
@@ -750,9 +663,6 @@ class App:
             return
         if self.settings_sel >= 5:
             self.cycle_selected()
-            return
-        if self.bt_mode == "lhdc-high":
-            self.log("lhdc-high 只使用 LHDC，编码开关不生效")
             return
         name = CODEC_ORDER[self.settings_sel]
         if name == "SBC":
@@ -815,15 +725,7 @@ class App:
         elif self.settings_sel == 9:
             self.cycle_codec_format("lhdc_bits", LHDC_BITS_MODES, step)
 
-    def modes_for_cap(self, key: str, modes):
-        cap = self.host_cap
-        if not cap:
-            return list(modes)
-        limit = cap[0] if key.endswith("_hz") else cap[1]
-        return [m for m in modes if m == "auto" or int(m) <= limit]
-
     def cycle_codec_format(self, key: str, modes, step: int) -> None:
-        modes = self.modes_for_cap(key, modes)
         if self.slot_cfg_slot != self.slot_sel:
             self.log(f"正在读取槽位 {self.slot_sel} 配置…")
             self.send(f"slotcfg {self.slot_sel}")
@@ -871,7 +773,7 @@ class App:
             "",
             "编码：Tab 进入右侧“编码/功率”面板",
             "      ↑↓ 选行；Enter/空格 开关；←→ 改 LDAC/LHDC 码率/格式",
-            "      LDAC/LHDC 格式 auto 会跟随 USB 源流上限；手动可选不高于上限的值",
+            "      LDAC/LHDC 格式可选 auto 或手动值，上限由编码器和 USB 决定",
             "      每个槽位的编码设置独立保存，切耳机自动加载",
             "TX：面板最后一行，←→ 切换 自动/4/8/12/14/18 dBm",
             "    TX 功率只影响新连接，改完需要重新连接；按槽位保存",
@@ -1044,9 +946,6 @@ class App:
             attr = curses.A_REVERSE if selected else curses.A_NORMAL
             stdscr.addstr(r, sx, fit(text, width), attr)
             r += 1
-        cap = self.host_cap
-        cap_hz = f"USB≤{cap[0] // 1000}k" if cap else "USB自动"
-        cap_bits = f"USB≤{cap[1]}bit" if cap else "USB自动"
         for sel, key, label in ((6, "ldac_hz", "LDAC 采样率"),
                                 (7, "ldac_bits", "LDAC 位深"),
                                 (8, "lhdc_hz", "LHDC 采样率"),
@@ -1055,8 +954,7 @@ class App:
                 break
             selected = self.focus == "settings" and self.settings_sel == sel
             value = self.slot_cfg.get(key, "auto")
-            limit = cap_hz if key.endswith("_hz") else cap_bits
-            text = f"{label}  {value}  ({limit})"
+            text = f"{label}  {value}"
             attr = curses.A_REVERSE if selected else curses.A_NORMAL
             stdscr.addstr(r, sx, fit(text, width), attr)
             r += 1
@@ -1242,7 +1140,6 @@ class App:
                 self.connect()
 
             self._poll_host_volume()
-            self._poll_host_cap()
             if now - last_metrics > 2.0:
                 self.send("metrics")
                 last_metrics = now

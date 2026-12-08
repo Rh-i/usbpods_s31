@@ -4,26 +4,34 @@
 #include <strings.h>
 
 #include "nvs.h"
-#include "service/settings/settings.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "esp_system.h"
 
 #define BT_CORE_MODE_NS "usbpods"
 #define BT_CORE_MODE_KEY "btmode"
 
+static bt_core_mode_t s_cached_mode = BT_CORE_NORMAL;
+static volatile bool  s_mode_loaded;
+
 bt_core_mode_t bt_core_mode_load(void)
 {
+    if (s_mode_loaded)
+    {
+        return s_cached_mode;
+    }
+
     nvs_handle_t h;
     uint8_t value = BT_CORE_NORMAL;
-    if (nvs_open(BT_CORE_MODE_NS, NVS_READONLY, &h) != ESP_OK) return BT_CORE_NORMAL;
-    if (nvs_get_u8(h, BT_CORE_MODE_KEY, &value) != ESP_OK ||
-        value > (uint8_t)BT_CORE_LHDC)
+    if (nvs_open(BT_CORE_MODE_NS, NVS_READONLY, &h) == ESP_OK)
     {
-        value = BT_CORE_NORMAL;
+        if (nvs_get_u8(h, BT_CORE_MODE_KEY, &value) != ESP_OK ||
+            value > (uint8_t)BT_CORE_LHDC)
+        {
+            value = BT_CORE_NORMAL;
+        }
+        nvs_close(h);
     }
-    nvs_close(h);
-    return (bt_core_mode_t)value;
+    s_cached_mode = (bt_core_mode_t)value;
+    s_mode_loaded = true;
+    return s_cached_mode;
 }
 
 const char *bt_core_mode_name(bt_core_mode_t mode)
@@ -58,6 +66,11 @@ bool bt_core_mode_save(bt_core_mode_t mode)
     esp_err_t err = nvs_set_u8(h, BT_CORE_MODE_KEY, (uint8_t)mode);
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
+    if (err == ESP_OK)
+    {
+        s_cached_mode = mode;
+        s_mode_loaded = true;
+    }
     return err == ESP_OK;
 }
 
@@ -79,19 +92,10 @@ uint8_t bt_core_mode_eld_core(bt_core_mode_t mode)
 
 bool bt_core_mode_lhdc_enabled(bt_core_mode_t mode)
 {
-    (void)mode;
-    return true;
+    return mode == BT_CORE_LHDC;
 }
 
 bool bt_core_mode_is_high(bt_core_mode_t mode)
 {
     return mode == BT_CORE_LHDC;
-}
-
-void bt_core_mode_reset_normal(void)
-{
-    (void)bt_core_mode_save(BT_CORE_NORMAL);
-    (void)settings_flush();
-    vTaskDelay(pdMS_TO_TICKS(500));
-    esp_restart();
 }

@@ -144,7 +144,6 @@ void console_show_menu(void)
                   "  lhdc auto|256|400|500|900|1000\r\n"
                   "  slotcfg <1-4> [codec ...|ldac ...|ldac_hz ...|ldac_bits ...|lhdc ...|lhdc_hz ...|lhdc_bits ...|tx ...]\r\n"
                   "  usbfmt <rate> <16|24>  (host TUI applies the format)\r\n"
-                  "  usbcap <rate> <16|24>  (host source ceiling for LHDC)\r\n"
                   "  txpower auto|<dBm>\r\n"
                   "  disconnect\r\n"
                   "  vol <0-127> / volpct <0-100>\r\n  btmode [normal|lhdc-high]\r\n"

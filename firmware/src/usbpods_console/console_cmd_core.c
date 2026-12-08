@@ -131,37 +131,6 @@ bool console_cmd_core(const char *line)
         return true;
     }
 
-    if (strncmp(line, "usbcap", 6U) == 0)
-    {
-        if (line[6] == '\0')
-        {
-            uint32_t rate = 0U;
-            uint8_t bits = 0U;
-            if (a2dp_source_get_usb_cap(&rate, &bits))
-            {
-                console_printf("USBCAP %lu %u\r\n",
-                               (unsigned long)rate, (unsigned)bits);
-            }
-            else
-            {
-                console_out("USBCAP none\r\n");
-            }
-            return true;
-        }
-        unsigned long rate = 0U;
-        unsigned int bits = 0U;
-        if (sscanf(line + 7, "%lu %u", &rate, &bits) != 2 ||
-            rate < 8000UL || rate > 384000UL ||
-            (bits != 16U && bits != 24U))
-        {
-            console_out("ERR usbcap <rate> <16|24>\r\n");
-            return true;
-        }
-        a2dp_source_set_usb_cap((uint32_t)rate, (uint8_t)bits);
-        console_printf("OK usbcap %lu %u\r\n", rate, bits);
-        return true;
-    }
-
     if (strncmp(line, "btmode", 6U) == 0)
     {
         const bt_core_mode_t cur = bt_core_mode_load();
@@ -238,9 +207,6 @@ bool console_cmd_core(const char *line)
         uint8_t  usb_bits = 0U;
         uint8_t  usb_ch = 0U;
         usb_audio_get_format(&usb_rate, &usb_bits, &usb_ch);
-        uint32_t cap_rate = 0U;
-        uint8_t  cap_bits = 0U;
-        (void)a2dp_source_get_usb_cap(&cap_rate, &cap_bits);
 
         const uint8_t codec = get_cur_codec();
         const int codec_rate = a2dp_source_current_sample_rate();
@@ -289,14 +255,12 @@ bool console_cmd_core(const char *line)
         uint32_t req_rate = 0U;
         uint8_t  req_bits = 0U;
         usb_audio_get_requested_format(&req_rate, &req_bits);
-        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u cap_rate=%lu cap_bits=%u codec=%u codec_rate=%d codec_bits=%u kbps=%d ldac_mode=%d sbc_bp=%d txpwr=%s req_rate=%lu req_bits=%u\r\n",
+        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u codec_rate=%d codec_bits=%u kbps=%d ldac_mode=%d sbc_bp=%d txpwr=%s req_rate=%lu req_bits=%u\r\n",
                        (unsigned)cpu_stats_core0(),
                        (unsigned)cpu_stats_core1(),
                        (unsigned long)usb_rate,
                        (unsigned)usb_bits,
                        (unsigned)usb_ch,
-                       (unsigned long)cap_rate,
-                       (unsigned)cap_bits,
                        (unsigned)codec,
                        codec_rate,
                        (unsigned)a2dp_source_current_bits(),

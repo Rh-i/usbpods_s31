@@ -106,9 +106,6 @@ void a2dp_source_set_ldac_quality(uint16_t kbps);
 /** @brief 当前编码采样率（Hz） */
 int a2dp_source_current_sample_rate(void);
 
-/** @brief TUI 报告的 USB 源最高格式；5 秒未刷新则失效 */
-void a2dp_source_set_usb_cap(uint32_t rate, uint8_t bits);
-bool a2dp_source_get_usb_cap(uint32_t *rate, uint8_t *bits);
 uint8_t a2dp_source_current_bits(void);
 
 /** @brief 诊断计数器 */

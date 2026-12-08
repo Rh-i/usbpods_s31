@@ -14,6 +14,7 @@
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
 #include "service/settings/tx_power.h"
+#include "service/mode/bt_core_mode.h"
 #include "service/system/cpu_stats.h"
 #include "service/system/system.hpp"
 
@@ -35,6 +36,8 @@ extern "C" void app_main(void)
 
   settings_init();
   pair_slots_init();
+  /* 在 BTstack/USB 任务启动前固定核心模式，避免 codec 热路径读 NVS。 */
+  (void)bt_core_mode_load();
   tx_power_init();
   cpu_stats_init();
 

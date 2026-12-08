@@ -22,7 +22,6 @@ uint8_t bt_core_mode_controller_core(bt_core_mode_t mode);
 uint8_t bt_core_mode_eld_core(bt_core_mode_t mode);
 bool bt_core_mode_lhdc_enabled(bt_core_mode_t mode);
 bool bt_core_mode_is_high(bt_core_mode_t mode);
-void bt_core_mode_reset_normal(void);
 
 #ifdef __cplusplus
 }
