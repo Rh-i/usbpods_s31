@@ -88,6 +88,7 @@ AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 也未做距离标定。
 
 AirPods Pro 2 48k/16 的 AAC-ELD、AAC-LC、SBC CPU 与包率实测见 [docs/benchmarks-airpods-48k.md](docs/benchmarks-airpods-48k.md)。
 
+Sony WF-1000XM4 96k/24 的 LDAC 330/660/990 CPU 与包率实测见 [docs/benchmarks-wf1000xm4-ldac-96k.md](docs/benchmarks-wf1000xm4-ldac-96k.md)。
 
 normal 模式下 Controller、BTstack 和 LDAC/AAC-LC/AAC-ELD/SBC 编码都在 CPU1。AAC-ELD 编码约 66%，加蓝牙部分约 76%–82%，CPU1 可放下。
 
