@@ -96,6 +96,7 @@ class App:
         self.bt_mode = "normal"
         self.stream = 0
         self.kbps = 0
+        self.sbc_bp = 0
         self.usb_rate = 0
         self.usb_bits = 0
         self.usb_ch = 0
@@ -364,6 +365,7 @@ class App:
             self.codec_rate = int(kv.get("codec_rate", "0"))
             self.codec_bits = int(kv.get("codec_bits", "0"))
             self.kbps = int(kv.get("kbps", "0"))
+            self.sbc_bp = int(kv.get("sbc_bp", "0"))
             self.req_rate = int(kv.get("req_rate", "0"))
             self.req_bits = int(kv.get("req_bits", "0"))
             if (self.req_rate and self.codec_rate == self.req_rate and
@@ -849,7 +851,9 @@ class App:
         if self.req_rate and (self.usb_rate != self.req_rate or
                               self.usb_bits != self.req_bits):
             wait = f"  等PC {self.req_rate // 1000}k/{self.req_bits}bit"
-        line2 = (f"USB {usb} → 编码 {cr}  流 {self.kbps}kbps  "
+        stream_rate = (f"SBC bitpool {self.sbc_bp}" if self.codec == "SBC"
+                       else f"{self.kbps}kbps")
+        line2 = (f"USB {usb} → 编码 {cr}  流 {stream_rate}  "
                  f"CPU0 {self.cpu0}%  CPU1 {self.cpu1}%  TX {tx}{wait}")
         stdscr.addstr(2, 0, fit(line2, w - 1), curses.A_DIM)
 
