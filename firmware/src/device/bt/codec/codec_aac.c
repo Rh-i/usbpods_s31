@@ -587,11 +587,14 @@ static uint8_t aac_configure(void){
                                                            in config[0] bit 0 */
     configuration.object_type = obj;
     {
-        /* AAC 固定 48k/16；S31 不做重采样。 */
+        /* AAC 优先 48k/16；耳机只支持 44.1k 时回退 44.1k。
+           S31 不做重采样。 */
         if (aac_sink_freq_bitmap & 0x08U) {
             configuration.sampling_frequency = 48000;
+        } else if (aac_sink_freq_bitmap & 0x10U) {
+            configuration.sampling_frequency = 44100;
         } else {
-            ULOG_LITE("AAC: sink does not support 48k (bitmap 0x%02x) — skipping AAC\n",
+            ULOG_LITE("AAC: sink offers neither 44.1k nor 48k (bitmap 0x%02x) — skipping AAC\n",
                    aac_sink_freq_bitmap);
             return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
         }
