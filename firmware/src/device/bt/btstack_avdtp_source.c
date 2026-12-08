@@ -256,16 +256,23 @@ static uint8_t s_sdp_avrcp_ct_buf[150];
    主机由固件请求重新枚举到 codec 需要的 rate/bit；不匹配的 PCM 直接丢弃，
    等主机切过来。这样 USB 与蓝牙两端格式严格一致。 */
 /* 16-bit codec 统一按 codec rate 输入。USB 主机 rate 不一致时在 ISR 里
-   做线性重采样；数据量很小，避免主机反复切 alt 造成长时间无声。 */
-static uint32_t s_rs_phase;
+   做线性插值重采样；比最近邻噪声小，且不改变播放速度。 */
+static int16_t  s_rs_prev[2];
+static bool     s_rs_have_prev;
+static uint32_t s_rs_phase;       /* Q16，当前输出在 prev..cur 内的位置 */
+static uint32_t s_rs_step;        /* Q16，每个输出前进的输入帧数 */
 static uint32_t s_rs_in_rate;
 static uint32_t s_rs_out_rate;
 
 static void usb_rs_reset(uint32_t in_rate, uint32_t out_rate)
 {
+    s_rs_prev[0] = 0;
+    s_rs_prev[1] = 0;
+    s_rs_have_prev = false;
     s_rs_phase = 0U;
     s_rs_in_rate = in_rate;
     s_rs_out_rate = out_rate;
+    s_rs_step = (in_rate << 16) / out_rate;
 }
 
 static void usb_push_s16_resampled(const int16_t *pcm, size_t frames,
@@ -286,19 +293,32 @@ static void usb_push_s16_resampled(const int16_t *pcm, size_t frames,
     size_t pos = 0U;
     for (size_t i = 0U; i < frames; ++i)
     {
-        s_rs_phase += out_rate;
-        while (s_rs_phase >= usb_rate)
+        const int16_t cur_l = pcm[2U * i];
+        const int16_t cur_r = pcm[2U * i + 1U];
+        if (!s_rs_have_prev)
         {
-            s_rs_phase -= usb_rate;
-            out[2U * pos]     = pcm[2U * i];
-            out[2U * pos + 1U] = pcm[2U * i + 1U];
+            s_rs_prev[0] = cur_l;
+            s_rs_prev[1] = cur_r;
+            s_rs_have_prev = true;
+            continue;
+        }
+        while (s_rs_phase < 0x10000U)
+        {
+            const int32_t ul = (int32_t)cur_l - (int32_t)s_rs_prev[0];
+            const int32_t ur = (int32_t)cur_r - (int32_t)s_rs_prev[1];
+            out[2U * pos]     = (int16_t)((int32_t)s_rs_prev[0] + ((ul * (int32_t)s_rs_phase) >> 16));
+            out[2U * pos + 1U] = (int16_t)((int32_t)s_rs_prev[1] + ((ur * (int32_t)s_rs_phase) >> 16));
             ++pos;
+            s_rs_phase += s_rs_step;
             if (pos >= 256U)
             {
                 audio_slot_push_samples(out, (uint16_t)pos);
                 pos = 0U;
             }
         }
+        s_rs_phase -= 0x10000U;
+        s_rs_prev[0] = cur_l;
+        s_rs_prev[1] = cur_r;
     }
     if (pos > 0U)
     {
