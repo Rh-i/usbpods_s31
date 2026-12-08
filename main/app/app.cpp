@@ -53,8 +53,9 @@ Status app_init(void)
   }
 
   const bt_core_mode_t bt_mode = bt_core_mode_load();
-  ESP_LOGI(TAG, "BT core mode=%s (BTstack core=%u)",
+  ESP_LOGI(TAG, "BT core mode=%s (controller core=%u, BTstack core=%u)",
            bt_core_mode_name(bt_mode),
+           (unsigned)bt_core_mode_controller_core(bt_mode),
            (unsigned)bt_core_mode_btstack_core(bt_mode));
   const BaseType_t bt_created = xTaskCreatePinnedToCore(
       btstack_task, "btstack", 32768, nullptr, 10, nullptr,

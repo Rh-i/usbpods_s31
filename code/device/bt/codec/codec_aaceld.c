@@ -16,6 +16,7 @@
 #include "codec.h"
 #include "codec_fdk.h"
 #include "service/log/usbpods_log.h"
+#include "service/mode/bt_core_mode.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"
 #include "device/usb/uac2.h"
@@ -492,8 +493,9 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
     audio_slot_queue_configure_with_count((uint16_t)acc_num_simples, AUDIO_SLOT_COUNT_ELD);
     eld_pkt_reset();
     s_eld_active = true;
+    const uint8_t eld_core = bt_core_mode_eld_core(bt_core_mode_load());
     if (xTaskCreatePinnedToCore(aaceld_encoder_task, "eld_enc", 20480, NULL, 6,
-                                &s_eld_task, 1) != pdPASS) {
+                                &s_eld_task, eld_core) != pdPASS) {
         ULOG_ERR("AAC-ELD: encoder task create failed\n");
         s_eld_active = false;
         s_eld_task = NULL;

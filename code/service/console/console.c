@@ -365,8 +365,9 @@ static void handle_line(char *line)
         const bt_core_mode_t cur = bt_core_mode_load();
         if (line[6] == '\0')
         {
-            console_printf("BTMODE %s btstack_core=%u\r\n",
+            console_printf("BTMODE %s controller_core=%u btstack_core=%u\r\n",
                            bt_core_mode_name(cur),
+                           (unsigned)bt_core_mode_controller_core(cur),
                            (unsigned)bt_core_mode_btstack_core(cur));
             return;
         }

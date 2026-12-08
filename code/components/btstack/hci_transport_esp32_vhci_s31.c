@@ -39,6 +39,7 @@
 
 #include "sdkconfig.h"
 #include "../../service/log/usbpods_log.h"
+#include "../../service/mode/bt_core_mode.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -239,6 +240,7 @@ static int transport_open(void){
 #endif
 
         esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+        bt_cfg.btdm.task_run_cpu = bt_core_mode_controller_core(bt_core_mode_load());
         ret = esp_bt_controller_init(&bt_cfg);
         if (ret) {
             log_error("transport: esp_bt_controller_init failed");

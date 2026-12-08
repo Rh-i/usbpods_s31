@@ -14,9 +14,8 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - Linux curses TUI，中文界面，支持扫描、配对、切槽、编码和音量调整
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
 - 固件不做重采样和位深转换，通过 USB 格式请求让主机切到编码需要的格式
-- Controller 固定在 CPU0
-- normal 模式：BTstack 与编码器在 CPU1，CPU0 跑 Controller、USB 和业务；LHDC 关闭
-- lhdc 模式：Controller 与 BTstack 在 CPU0，编码器在 CPU1
+- normal 模式：Controller 与 BTstack 在 CPU1，LDAC/AAC-LC/SBC 编码也在 CPU1；AAC-ELD 编码放 CPU0；LHDC 关闭
+- lhdc 模式：Controller 与 BTstack 在 CPU0，所有编码器在 CPU1
 - 模式切换写入 NVS，软重启后生效
 - 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
 
@@ -89,7 +88,7 @@ managed_components/  组件管理器输出，不入库
 
 AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 也未做距离标定。
 
-normal 模式下 BTstack 和 LDAC/AAC-ELD/AAC-LC/SBC 编码都在 CPU1，Controller 固定 CPU0。ELD 实测编码约 66%，加 BTstack 约 82%，单核可以完成。
+normal 模式下 Controller、BTstack 和 LDAC/AAC-LC/SBC 编码都在 CPU1。AAC-ELD 编码约 66%，放 CPU0 与 USB、业务同核；CPU1 只跑蓝牙和轻量编码。
 
 lhdc 模式下 Controller 和 BTstack 回 CPU0，LHDC 编码独占 CPU1。192k/1000 编码约占 CPU1 的 95%，剩余余量很小。900 与 1000 使用相同的 5 ms 帧率，CPU 占用接近，不随码率明显下降。normal 模式不声明 LHDC。
 
