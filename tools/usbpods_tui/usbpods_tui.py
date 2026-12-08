@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""USBPods S31 终端界面（Python 3 标准库，零第三方依赖）。
+"""USBPods S31 终端界面（Linux 标准库；Windows 需要 pyserial + windows-curses）。
 
 设计目标：一个主界面完成播放相关的全部操作，不再堆一排功能键。
 
@@ -20,23 +20,23 @@ from tui_serial import SerialPort, discover_port, list_ports
 from tui_text import char_width, fit, fmt_bytes, pct
 
 import argparse
-import curses
-import fcntl
-import glob
 import json
 import locale
 import os
 import queue
 import re
-import select
 import shutil
-import struct
 import subprocess
 import sys
-import termios
-import threading
 import time
-import unicodedata
+
+try:
+    import curses
+except ImportError:  # Windows: pip install windows-curses
+    curses = None
+
+IS_LINUX = sys.platform.startswith("linux")
+IS_WINDOWS = sys.platform.startswith("win")
 
 USB_VID = "cafe"
 USB_PID = "7015"
@@ -379,6 +379,8 @@ class App:
 
     @staticmethod
     def _usbpods_node_id() -> int | None:
+        if not IS_LINUX:
+            return None
         try:
             out = subprocess.run(["pw-dump"], timeout=3, check=False,
                                  capture_output=True, text=True)
@@ -405,6 +407,17 @@ class App:
     def _apply_host_rate(self, rate: int, bits: int) -> None:
         now = time.time()
         if rate <= 0:
+            return
+        if not IS_LINUX:
+            if self.last_usbreq == (rate, bits) and now - self.last_usbreq_at < 10.0:
+                return
+            self.last_usbreq = (rate, bits)
+            self.last_usbreq_at = now
+            fmt = "16" if bits == 16 else "24"
+            self.log(
+                f"Windows：请在 声音设置 → USBPods S31 → 高级 "
+                f"设为 {rate // 1000}k/{fmt}bit"
+            )
             return
         # 主机已经是目标格式时不要再 Pause/Start：每次编码连接都会
         # 重发 USBREQ，旧的 10 秒去重会让节点在播放中被无故暂停。
@@ -459,6 +472,8 @@ class App:
                 self.log(f"PipeWire 切换失败：{exc}")
 
     def _poll_host_volume(self) -> None:
+        if not IS_LINUX:
+            return
         now = time.time()
         if now < self.vol_sync_until or now < self.host_vol_poll_at:
             return
@@ -484,6 +499,8 @@ class App:
             self.vol_sync_until = now + 0.8
 
     def _sync_host_volume(self, volume: int, force: bool = False) -> None:
+        if not IS_LINUX:
+            return
         now = time.time()
         if not force and now < self.vol_sync_until:
             return
@@ -1211,22 +1228,43 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--list", action="store_true", help="列出串口后退出")
     args = parser.parse_args(argv)
 
-    locale.setlocale(locale.LC_ALL, "")
+    if IS_WINDOWS:
+        # Windows Terminal 默认代码页不一定是 UTF-8；中文 curses 界面需要 65001。
+        try:
+            subprocess.run(["chcp", "65001"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+    try:
+        locale.setlocale(locale.LC_ALL, "")
+    except locale.Error:
+        pass
 
     if args.list:
         ports = list_ports()
         if not ports:
-            print("没有找到 /dev/ttyACM*")
+            print("没有找到串口（USBPods S31）")
             return 1
         for tty, ids, desc in ports:
             print(f"{ids}  {tty}  {desc}")
         return 0
 
+    if curses is None:
+        print("curses 不可用：Windows 请先执行 pip install windows-curses",
+              file=sys.stderr)
+        return 1
+
     port = args.port or discover_port()
     if not port:
         print("未找到 USBPods S31（cafe:7015）；请用 --port 指定或 --list 查看", file=sys.stderr)
         return 1
-    if not os.path.exists(port):
+    # Windows 的 COMx 不是文件系统路径，不能做 os.path.exists。
+    if not IS_WINDOWS and not os.path.exists(port):
         print(f"串口不存在：{port}", file=sys.stderr)
         return 1
 

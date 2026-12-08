@@ -13,7 +13,7 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - 格式选择只显示耳机实际支持的编码，不显示无关配置
 - 4 个配对槽位，同一时间只连接一副耳机
 - 每个槽位独立保存编码开关、LDAC 档位/格式、LHDC 码率/格式、TX 功率
-- Linux curses TUI，中文界面，支持扫描、配对、切槽、编码和音量调整
+- Linux / Windows curses TUI，中文界面，支持扫描、配对、切槽、编码和音量调整
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
 - 16-bit 编码内部做 48k↔44.1k 线性重采样；24-bit 主机 PCM 先截成 16-bit
 - 统一双核布局：Controller、BTstack 与 LDAC/AAC-LC/SBC/AAC-ELD 编码都在 CPU1；LHDC 192k（任意码率）编码单独放 CPU0
@@ -41,10 +41,23 @@ idf.py -p /dev/ttyACM0 flash
 
 ## TUI
 
+Linux：
+
 ```sh
 python3 tools/usbpods_tui/usbpods_tui.py
 python3 tools/usbpods_tui/usbpods_tui.py --list
 ```
+
+Windows（需要 pyserial 和 windows-curses）：
+
+```powershell
+py -m pip install -r tools\usbpods_tui\requirements.txt
+py tools\usbpods_tui\usbpods_tui.py
+py tools\usbpods_tui\usbpods_tui.py --list
+py tools\usbpods_tui\usbpods_tui.py --port COM5
+```
+
+Windows 上没有 PipeWire：TUI 不会自动切主机格式，会按 `EVT USBREQ` 提示到系统声音设置里改采样率/位深；主机音量同步也不可用，TUI 的 `+/-` 仍通过 AVRCP 调耳机。详见 [tools/usbpods_tui/README.md](tools/usbpods_tui/README.md)。
 
 按键：
 

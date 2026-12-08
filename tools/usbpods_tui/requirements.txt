@@ -1,0 +1,4 @@
+# Linux: pyserial 可选（没有时自动退回 termios）；Windows 必需。
+pyserial>=3.5
+# Windows 的控制台 curses（pip 包名 windows-curses）。
+windows-curses>=2.3; sys_platform == "win32"
