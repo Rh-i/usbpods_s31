@@ -24,6 +24,7 @@ import json
 import locale
 import os
 import queue
+import re
 import select
 import shutil
 import struct
@@ -282,6 +283,7 @@ class App:
         self.last_retry = 0.0
         self.refresh_codecs_at = 0.0
         self.vol_sync_until = 0.0
+        self.host_vol_poll_at = 0.0
 
         self.tx_mode: str | int = "auto"   # current ACL power, from metrics
         self.slot_cfg = {"codec_dis": 0, "ldac": 660, "lhdc": "auto", "tx": 18}
@@ -598,6 +600,31 @@ class App:
                 self.log(f"PipeWire 已切到 {rate // 1000}k（主机重采样）")
             except (OSError, subprocess.SubprocessError) as exc:
                 self.log(f"PipeWire 切换失败：{exc}")
+
+    def _poll_host_volume(self) -> None:
+        now = time.time()
+        if now < self.vol_sync_until or now < self.host_vol_poll_at:
+            return
+        self.host_vol_poll_at = now + 1.0
+        if not self.connected or not shutil.which("wpctl"):
+            return
+        node = self._usbpods_node_id()
+        if node is None:
+            return
+        try:
+            out = subprocess.run(["wpctl", "get-volume", str(node)],
+                                 capture_output=True, text=True, timeout=2).stdout
+            match = re.search(r"Volume:\s*([0-9.]+)", out)
+            if not match:
+                return
+            pct = int(round(float(match.group(1)) * 100.0))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return
+        pct = max(0, min(100, pct))
+        if pct != self.volume:
+            self.volume = pct
+            self.send(f"volpct {pct}")
+            self.vol_sync_until = now + 0.8
 
     def _sync_host_volume(self, volume: int, force: bool = False) -> None:
         now = time.time()
@@ -1220,6 +1247,7 @@ class App:
                 self.sp = SerialPort(self.port, self.q)
                 self.connect()
 
+            self._poll_host_volume()
             if now - last_metrics > 2.0:
                 self.send("metrics")
                 last_metrics = now
