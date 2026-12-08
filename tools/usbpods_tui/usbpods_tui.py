@@ -53,11 +53,10 @@ STATE_LABELS = {
 
 CODEC_ORDER = ("LDAC", "LHDC", "AAC-ELD", "AAC", "SBC")
 LDAC_MODES = ("auto", 330, 660, 990)
-LHDC_MODES_NORMAL = ("auto", 256, 400, 500)
-LHDC_MODES_HIGH = ("auto", 900, 1000)
+LHDC_MODES = ("auto", 256, 400, 500, 900, 1000)
 LDAC_HZ_MODES = ("auto", 48000, 96000)
 LDAC_BITS_MODES = ("auto", 16, 24)
-LHDC_HZ_MODES = ("auto", 48000, 96000, 192000)
+LHDC_HZ_MODES = ("auto", 44100, 48000, 96000, 192000)
 LHDC_BITS_MODES = ("auto", 16, 24)
 TX_MODES = ("auto", 4, 8, 12, 14, 18)
 
@@ -93,7 +92,7 @@ class App:
         self.mac = ""
         self.codec = "none"
         self.volume = 0
-        self.bt_mode = "normal"
+        self.bt_mode = "unified"
         self.stream = 0
         self.kbps = 0
         self.sbc_bp = 0
@@ -205,6 +204,8 @@ class App:
             self._parse_state(line[10:])
         elif line.startswith("EVT PAIR "):
             self._parse_pair(line[9:])
+        elif line.startswith("EVT A2DP "):
+            self.log(line[4:])          # 编码/流状态诊断，直接显示在日志里
         elif line.startswith("SLOT "):
             self._parse_slot(line[5:])
         elif line.startswith("SLOTCFG "):
@@ -404,6 +405,12 @@ class App:
     def _apply_host_rate(self, rate: int, bits: int) -> None:
         now = time.time()
         if rate <= 0:
+            return
+        # 主机已经是目标格式时不要再 Pause/Start：每次编码连接都会
+        # 重发 USBREQ，旧的 10 秒去重会让节点在播放中被无故暂停。
+        if self.usb_rate == rate and self.usb_bits == bits:
+            self.last_usbreq = (rate, bits)
+            self.last_usbreq_at = now
             return
         if self.last_usbreq == (rate, bits) and now - self.last_usbreq_at < 10.0:
             return
@@ -702,7 +709,7 @@ class App:
             modes = LDAC_MODES
             key = "ldac"
         elif name == "LHDC":
-            modes = LHDC_MODES_HIGH if self.bt_mode == "lhdc-high" else LHDC_MODES_NORMAL
+            modes = LHDC_MODES
             key = "lhdc"
         else:
             return
@@ -802,7 +809,6 @@ class App:
             "TX：面板最后一行，←→ 切换 自动/4/8/12/14/18 dBm",
             "    TX 功率只影响新连接，改完需要重新连接；按槽位保存",
             "音量：+ / - 每次调 5%（范围 0–100%，AVRCP 绝对音量）",
-            "蓝牙核心：b 切 normal(BTstack CPU1) / lhdc-high(BTstack CPU0)，重启生效",
             "",
             "顶部内存：RAM/PSRAM 已用百分比；NVS 为配对/设置存储",
             "         “最大块”是内部 RAM 最大连续空闲块",
@@ -837,8 +843,9 @@ class App:
 
         slot = self.slots.get(self.cur_slot) if self.cur_slot else None
         peer = slot["name"] if slot and slot["name"] else (self.mac or "--")
+        mode_text = "统一" if self.bt_mode == "unified" else self.bt_mode
         line1 = (f"槽位 {self.cur_slot or '-'}  {peer}  "
-                 f"编码 {self.codec_label()}  核心 {self.bt_mode}  音量 {self.volume}%  "
+                 f"编码 {self.codec_label()}  核心 {mode_text}  音量 {self.volume}%  "
                  f"{'播放' if self.stream else '待机'}")
         stdscr.addstr(1, 0, fit(line1, w - 1), curses.A_BOLD)
 
@@ -920,7 +927,7 @@ class App:
                           curses.A_REVERSE | curses.A_BOLD)
 
         help_text = ("↑↓选择  Tab编码/功率  Enter配对  g连接  s扫描  "
-                     "+/-音量  b蓝牙核心  d断开  f忘记  r改名  h帮助  q退出")
+                     "+/-音量  d断开  f忘记  r改名  h帮助  q退出")
         stdscr.addstr(h - 1, 0, fit(help_text, w - 1), curses.A_REVERSE)
         stdscr.refresh()
 
@@ -1101,9 +1108,7 @@ class App:
             self._sync_host_volume(self.volume, force=True)
             self.log(f"音量 {self.volume}%")
         elif ch == "b":
-            want = "lhdc-high" if self.bt_mode == "normal" else "normal"
-            self.send(f"btmode {want}")
-            self.log(f"BT 核心模式切到 {want}，设备重启")
+            self.log("核心已统一：BTstack CPU0 / 编码 CPU1，无需切换")
         elif ch == "g":
             self.connect_slot()
         elif ch == "s":
