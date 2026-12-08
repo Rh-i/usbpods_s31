@@ -64,19 +64,27 @@ static void eld_pkt_reset(void)
     taskEXIT_CRITICAL(&s_eld_mux);
 }
 
-static bool eld_pkt_pop(eld_pkt_t *out)
+static eld_pkt_t *eld_pkt_peek(void)
 {
-    bool ok = false;
+    eld_pkt_t *pkt = NULL;
     taskENTER_CRITICAL(&s_eld_mux);
     if (s_eld_count > 0U)
     {
-        *out = s_eld_pkts[s_eld_tail];
-        s_eld_tail = (uint8_t)((s_eld_tail + 1U) % ELD_PKT_QUEUE);
-        --s_eld_count;
-        ok = true;
+        pkt = &s_eld_pkts[s_eld_tail];
     }
     taskEXIT_CRITICAL(&s_eld_mux);
-    return ok;
+    return pkt;
+}
+
+static void eld_pkt_consume(void)
+{
+    taskENTER_CRITICAL(&s_eld_mux);
+    if (s_eld_count > 0U)
+    {
+        s_eld_tail = (uint8_t)((s_eld_tail + 1U) % ELD_PKT_QUEUE);
+        --s_eld_count;
+    }
+    taskEXIT_CRITICAL(&s_eld_mux);
 }
 
 static void eld_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
@@ -309,16 +317,16 @@ static int aaceld_fill(a2dp_media_sending_context_t *context)
     if (!s_eld_active || context->codec_ready_to_send != 0U) {
         return 0;
     }
-    eld_pkt_t pkt;
-    if (!eld_pkt_pop(&pkt)) {
+    eld_pkt_t *pkt = eld_pkt_peek();
+    if (pkt == NULL || pkt->len == 0U || pkt->len > ELD_PKT_MAX) {
         return 0;
     }
-    if (pkt.len == 0U || pkt.len > sizeof(context->codec_storage)) {
-        return 0;
-    }
-    memcpy(context->codec_storage, pkt.data, pkt.len);
-    context->codec_storage_count = pkt.len;
-    context->codec_num_frames    = pkt.frames;
+    context->codec_xfer_data   = pkt->data;
+    context->codec_xfer_len    = pkt->len;
+    context->codec_xfer_frames = pkt->frames;
+    context->codec_xfer_active = 1U;
+    context->codec_storage_count = pkt->len;
+    context->codec_num_frames    = pkt->frames;
     return 0;
 }
 
@@ -335,14 +343,21 @@ static void aaceld_send(void)
     const uint32_t now_ms = btstack_run_loop_get_time_ms();
     const uint32_t gap_ms = (s_eld_dbg_last_ms != 0U)
                                 ? (now_ms - s_eld_dbg_last_ms) : 0U;
-    const uint16_t seq0 = (uint16_t)(((media_tracker.codec_storage[0] & 0x0FU) << 8) |
-                                     media_tracker.codec_storage[1]);
+    const uint8_t *data = media_tracker.codec_xfer_active
+                              ? media_tracker.codec_xfer_data
+                              : media_tracker.codec_storage;
+    const uint16_t len = media_tracker.codec_xfer_active
+                             ? media_tracker.codec_xfer_len
+                             : media_tracker.codec_storage_count;
+    const uint16_t frames = media_tracker.codec_xfer_active
+                                ? media_tracker.codec_xfer_frames
+                                : media_tracker.codec_num_frames;
+    const uint16_t seq0 = (uint16_t)(((data[0] & 0x0FU) << 8) | data[1]);
     /* 与 RP2350 一致：时间戳表示本包音频的起点，发送后再按墙钟推进；
        不用 AU 数累加。 */
     const uint8_t rc = a2dp_source_stream_send_media_payload_rtp(
         media_tracker.avdtp_cid, media_tracker.local_seid, 0,
-        media_tracker.rtp_timestamp, media_tracker.codec_storage,
-        media_tracker.codec_storage_count);
+        media_tracker.rtp_timestamp, (uint8_t *)data, len);
     a2dp_source_note_send(rc);
 
     if (s_eld_dbg_count < 5U || (s_eld_dbg_count % 128U) == 0U || gap_ms > 100U) {
@@ -350,8 +365,8 @@ static void aaceld_send(void)
                (unsigned long)s_eld_dbg_count,
                (unsigned long)now_ms,
                (unsigned)seq0,
-               (unsigned)media_tracker.codec_num_frames,
-               (unsigned)media_tracker.codec_storage_count,
+               (unsigned)frames,
+               (unsigned)len,
                (unsigned long)media_tracker.rtp_timestamp,
                (unsigned long)gap_ms);
     }
@@ -363,6 +378,13 @@ static void aaceld_send(void)
     }
     media_tracker.rtp_timestamp = now_ms - s_eld_rtp_base_ms;
 
+    if (media_tracker.codec_xfer_active) {
+        eld_pkt_consume();
+    }
+    media_tracker.codec_xfer_active = 0U;
+    media_tracker.codec_xfer_data = NULL;
+    media_tracker.codec_xfer_len = 0U;
+    media_tracker.codec_xfer_frames = 0U;
     media_tracker.codec_storage_count = 0;
     media_tracker.codec_ready_to_send = 0;
     media_tracker.codec_num_frames = 0;

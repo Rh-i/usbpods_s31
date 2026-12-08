@@ -41,6 +41,12 @@ typedef struct a2dp_media_sending_context {
     uint16_t codec_storage_count;
     uint8_t  codec_ready_to_send;
     uint16_t codec_num_frames;
+    /* 零拷贝发送：编码任务包队列的槽位直接给 BTstack 发送，避免
+       queue slot -> codec_storage 的第二次 memcpy。非零表示有效。 */
+    uint8_t *codec_xfer_data;
+    uint16_t codec_xfer_len;
+    uint16_t codec_xfer_frames;
+    uint8_t  codec_xfer_active;
     uint8_t volume;
 }  a2dp_media_sending_context_t;
 

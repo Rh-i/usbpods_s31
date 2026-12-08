@@ -89,19 +89,27 @@ static void sbc_pkt_reset(void)
     taskEXIT_CRITICAL(&s_sbc_mux);
 }
 
-static bool sbc_pkt_pop(sbc_pkt_t *out)
+static sbc_pkt_t *sbc_pkt_peek(void)
 {
-    bool ok = false;
+    sbc_pkt_t *pkt = NULL;
     taskENTER_CRITICAL(&s_sbc_mux);
     if (s_sbc_count > 0U)
     {
-        *out = s_sbc_q[s_sbc_tail];
-        s_sbc_tail = (uint8_t)((s_sbc_tail + 1U) % SBC_PKT_QUEUE);
-        --s_sbc_count;
-        ok = true;
+        pkt = &s_sbc_q[s_sbc_tail];
     }
     taskEXIT_CRITICAL(&s_sbc_mux);
-    return ok;
+    return pkt;
+}
+
+static void sbc_pkt_consume(void)
+{
+    taskENTER_CRITICAL(&s_sbc_mux);
+    if (s_sbc_count > 0U)
+    {
+        s_sbc_tail = (uint8_t)((s_sbc_tail + 1U) % SBC_PKT_QUEUE);
+        --s_sbc_count;
+    }
+    taskEXIT_CRITICAL(&s_sbc_mux);
 }
 
 static bool sbc_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
@@ -163,7 +171,7 @@ static void sbc_encoder_task(void *arg)
                 audio_slot_release(slot_idx);
                 break;
             }
-            memcpy(&pkt[bytes], btstack_sbc_encoder_sbc_buffer(), frame_size);
+            memcpy(&pkt[1U + bytes], btstack_sbc_encoder_sbc_buffer(), frame_size);
             bytes = (uint16_t)(bytes + frame_size);
             ++frames;
             audio_slot_release(slot_idx);
@@ -174,7 +182,8 @@ static void sbc_encoder_task(void *arg)
             vTaskDelay(1);
             continue;
         }
-        if (!sbc_pkt_push(pkt, bytes, frames))
+        pkt[0] = frames;
+        if (!sbc_pkt_push(pkt, (uint16_t)(bytes + SBC_PAYLOAD_HDR), frames))
         {
             /* 队列满：丢这一包，保持实时 */
         }
@@ -205,14 +214,27 @@ static void a2dp_demo_send_media_packet_sbc(void){
 
     if (s_sbc_active)
     {
-        const uint8_t frames = media_tracker.codec_num_frames;
+        const uint8_t frames = (uint8_t)media_tracker.codec_xfer_frames;
+        uint8_t *data = media_tracker.codec_xfer_active
+                            ? media_tracker.codec_xfer_data
+                            : media_tracker.codec_storage;
+        const uint16_t len = media_tracker.codec_xfer_active
+                                 ? media_tracker.codec_xfer_len
+                                 : media_tracker.codec_storage_count;
         src_tx_pkts++;
         a2dp_source_stream_send_media_payload_rtp(
             media_tracker.avdtp_cid, media_tracker.local_seid, 0,
-            media_tracker.rtp_timestamp, media_tracker.codec_storage,
-            media_tracker.codec_storage_count);
+            media_tracker.rtp_timestamp, data, len);
         media_tracker.rtp_timestamp +=
             (uint32_t)frames * num_audio_samples_per_sbc_buffer;
+        if (media_tracker.codec_xfer_active)
+        {
+            sbc_pkt_consume();
+        }
+        media_tracker.codec_xfer_active = 0U;
+        media_tracker.codec_xfer_data = NULL;
+        media_tracker.codec_xfer_len = 0U;
+        media_tracker.codec_xfer_frames = 0U;
         media_tracker.codec_storage_count = 0;
         media_tracker.codec_ready_to_send = 0;
         media_tracker.codec_num_frames = 0;
@@ -242,14 +264,15 @@ static int fill_sbc_audio_buffer(a2dp_media_sending_context_t * context){
     if (s_sbc_active)
     {
         if (context->codec_ready_to_send != 0U) return 0;
-        sbc_pkt_t pkt;
-        if (!sbc_pkt_pop(&pkt)) return 0;
-        if (pkt.len + 1U > sizeof(context->codec_storage)) return 0;
-        context->codec_storage[0] = pkt.frames;
-        memcpy(&context->codec_storage[1], pkt.data, pkt.len);
-        context->codec_storage_count = (uint16_t)(pkt.len + 1U);
-        context->codec_num_frames = pkt.frames;
-        return (int)pkt.frames * (int)num_audio_samples_per_sbc_buffer;
+        sbc_pkt_t *pkt = sbc_pkt_peek();
+        if (pkt == NULL || pkt->len == 0U || pkt->len > SBC_PKT_MAX) return 0;
+        context->codec_xfer_data   = pkt->data;
+        context->codec_xfer_len    = pkt->len;
+        context->codec_xfer_frames = pkt->frames;
+        context->codec_xfer_active = 1U;
+        context->codec_storage_count = pkt->len;
+        context->codec_num_frames    = pkt->frames;
+        return (int)pkt->frames * (int)num_audio_samples_per_sbc_buffer;
     }
 
     /* RESERVE THE HEADER BYTE. Frames are staged at codec_storage[1 + count]

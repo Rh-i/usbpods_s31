@@ -116,19 +116,27 @@ static void aac_pkt_reset(void)
     taskEXIT_CRITICAL(&s_aac_mux);
 }
 
-static bool aac_pkt_pop(aac_pkt_t *out)
+static aac_pkt_t *aac_pkt_peek(void)
 {
-    bool ok = false;
+    aac_pkt_t *pkt = NULL;
     taskENTER_CRITICAL(&s_aac_mux);
     if (s_aac_count > 0U)
     {
-        *out = s_aac_q[s_aac_tail];
-        s_aac_tail = (uint8_t)((s_aac_tail + 1U) % AAC_PKT_QUEUE);
-        --s_aac_count;
-        ok = true;
+        pkt = &s_aac_q[s_aac_tail];
     }
     taskEXIT_CRITICAL(&s_aac_mux);
-    return ok;
+    return pkt;
+}
+
+static void aac_pkt_consume(void)
+{
+    taskENTER_CRITICAL(&s_aac_mux);
+    if (s_aac_count > 0U)
+    {
+        s_aac_tail = (uint8_t)((s_aac_tail + 1U) % AAC_PKT_QUEUE);
+        --s_aac_count;
+    }
+    taskEXIT_CRITICAL(&s_aac_mux);
 }
 
 static bool aac_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
@@ -247,12 +255,14 @@ static int aac_fill(a2dp_media_sending_context_t *context)
     if (s_aac_active)
     {
         if (context->codec_ready_to_send != 0U) return 0;
-        aac_pkt_t pkt;
-        if (!aac_pkt_pop(&pkt)) return 0;
-        if (pkt.len > sizeof(context->codec_storage)) return 0;
-        memcpy(context->codec_storage, pkt.data, pkt.len);
-        context->codec_storage_count = pkt.len;
-        context->codec_num_frames = pkt.frames;
+        aac_pkt_t *pkt = aac_pkt_peek();
+        if (pkt == NULL || pkt->len > AAC_PKT_MAX) return 0;
+        context->codec_xfer_data   = pkt->data;
+        context->codec_xfer_len    = pkt->len;
+        context->codec_xfer_frames = pkt->frames;
+        context->codec_xfer_active = 1U;
+        context->codec_storage_count = pkt->len;
+        context->codec_num_frames    = pkt->frames;
         return 0;
     }
     /* 任务创建失败时的旧同步路径 */
@@ -270,17 +280,31 @@ static void a2dp_demo_send_media_packet_aac(void) {
     /* 采样时钟：按本包实际包含的 AAC AU 数推进 RTP timestamp。
        一包可能有 1~N 个 AU；固定 +1024 会让时钟逐渐落后，
        AirPods 的 jitter buffer 几秒后就会静音。 */
-    const uint32_t frames = (media_tracker.codec_num_frames > 0U)
-                                ? (uint32_t)media_tracker.codec_num_frames
-                                : 1U;
+    const uint16_t frames = (media_tracker.codec_xfer_active
+                                 ? media_tracker.codec_xfer_frames
+                                 : media_tracker.codec_num_frames);
+    uint8_t *data = media_tracker.codec_xfer_active
+                        ? media_tracker.codec_xfer_data
+                        : &media_tracker.codec_storage[0];
+    const uint16_t len = media_tracker.codec_xfer_active
+                             ? media_tracker.codec_xfer_len
+                             : media_tracker.codec_storage_count;
 
     src_tx_pkts++;
     a2dp_source_stream_send_media_payload_rtp(media_tracker.avdtp_cid,
         media_tracker.local_seid, 0, media_tracker.rtp_timestamp,
-        &media_tracker.codec_storage[0], media_tracker.codec_storage_count);
+        data, len);
 
-    media_tracker.rtp_timestamp += frames * (uint32_t)rtp_samples_per_frame;
+    media_tracker.rtp_timestamp += (uint32_t)frames * (uint32_t)rtp_samples_per_frame;
 
+    if (media_tracker.codec_xfer_active)
+    {
+        aac_pkt_consume();
+    }
+    media_tracker.codec_xfer_active = 0U;
+    media_tracker.codec_xfer_data = NULL;
+    media_tracker.codec_xfer_len = 0U;
+    media_tracker.codec_xfer_frames = 0U;
     media_tracker.codec_storage_count = 0;
     media_tracker.codec_ready_to_send = 0;
     media_tracker.codec_num_frames = 0;

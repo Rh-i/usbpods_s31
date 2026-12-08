@@ -399,6 +399,10 @@ void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_co
     media_tracker.codec_storage_count = 0U;
     media_tracker.codec_ready_to_send = 0U;
     media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
 }
 
 void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t slot_count)
@@ -441,30 +445,35 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
         s_push_drops += stereo_pair_count;
         return;
     }
-    /* 池满且没有半槽可写：整块丢弃，别为每个样本做一次失败的队列操作。 */
     if (s_fill_idx < 0 && queue_get_level(&s_free_q) == 0U)
     {
         s_push_drops += stereo_pair_count;
         return;
     }
 
-    for (uint16_t i = 0U; i < stereo_pair_count; ++i)
+    const uint16_t frame_bytes = 4U;
+    uint16_t i = 0U;
+    while (i < stereo_pair_count)
     {
         if (s_fill_idx < 0)
         {
             uint8_t idx;
             if (!queue_try_remove(&s_free_q, &idx))
             {
-                ++s_push_drops;
-                continue;
+                s_push_drops += (uint16_t)(stereo_pair_count - i);
+                return;
             }
             s_fill_idx = (int)idx;
             s_fill_off = 0U;
         }
 
-        uint8_t *dst = audio_slot_data_bytes((uint8_t)s_fill_idx);
-        memcpy(dst + s_fill_off, &src[2U * i], 4U);
-        s_fill_off += 4U;
+        const uint16_t room = (uint16_t)((s_slot_stride - s_fill_off) / frame_bytes);
+        const uint16_t n = (uint16_t)((stereo_pair_count - i < room)
+                                          ? (stereo_pair_count - i) : room);
+        memcpy(audio_slot_data_bytes((uint8_t)s_fill_idx) + s_fill_off,
+               &src[2U * i], (size_t)n * frame_bytes);
+        s_fill_off = (uint16_t)(s_fill_off + n * frame_bytes);
+        i = (uint16_t)(i + n);
 
         if (s_fill_off >= s_slot_stride)
         {
@@ -482,30 +491,35 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
         s_push_drops += stereo_pair_count;
         return;
     }
-    /* 池满且没有半槽可写：整块丢弃，别为每个样本做一次失败的队列操作。 */
     if (s_fill_idx < 0 && queue_get_level(&s_free_q) == 0U)
     {
         s_push_drops += stereo_pair_count;
         return;
     }
 
-    for (uint16_t i = 0U; i < stereo_pair_count; ++i)
+    const uint16_t frame_bytes = 6U;
+    uint16_t i = 0U;
+    while (i < stereo_pair_count)
     {
         if (s_fill_idx < 0)
         {
             uint8_t idx;
             if (!queue_try_remove(&s_free_q, &idx))
             {
-                ++s_push_drops;
-                continue;
+                s_push_drops += (uint16_t)(stereo_pair_count - i);
+                return;
             }
             s_fill_idx = (int)idx;
             s_fill_off = 0U;
         }
 
-        uint8_t *dst = audio_slot_data_bytes((uint8_t)s_fill_idx);
-        memcpy(dst + s_fill_off, &src[6U * i], 6U);
-        s_fill_off += 6U;
+        const uint16_t room = (uint16_t)((s_slot_stride - s_fill_off) / frame_bytes);
+        const uint16_t n = (uint16_t)((stereo_pair_count - i < room)
+                                          ? (stereo_pair_count - i) : room);
+        memcpy(audio_slot_data_bytes((uint8_t)s_fill_idx) + s_fill_off,
+               &src[6U * i], (size_t)n * frame_bytes);
+        s_fill_off = (uint16_t)(s_fill_off + n * frame_bytes);
+        i = (uint16_t)(i + n);
 
         if (s_fill_off >= s_slot_stride)
         {
@@ -578,6 +592,10 @@ void audio_slot_request_flush(bool live)
     media_tracker.samples_ready       = 0U;
     media_tracker.codec_storage_count = 0U;
     media_tracker.codec_ready_to_send = 0U;
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
     s_pool_frozen = false;
 }
 

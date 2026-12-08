@@ -34,7 +34,7 @@ idf_component_register(
         "${FDK_ROOT}/libPCMutils/include"
 )
 
-# FDK 是 C++98 代码；用 gnu++11 编译，关闭异常/RTTI，-O2 优先实时性。
+# FDK 是 C++98 代码；用 gnu++11 编译，关闭异常/RTTI。-O2 优先实时性/I-cache。
 target_compile_options(${COMPONENT_LIB} PRIVATE
     -std=gnu++11
     -O2
