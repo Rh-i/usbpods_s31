@@ -21,6 +21,7 @@
 #include "hci.h"
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "btstack_tlv.h"
@@ -109,6 +110,7 @@ typedef enum
     BT_CMD_FORCE_3DH5,
     BT_CMD_USB_FORMAT,
     BT_CMD_USB_STREAM_STOP,
+    BT_CMD_CONSOLE_PKT,
 } bt_cmd_op_t;
 
 typedef struct
@@ -147,6 +149,7 @@ static bool bt_on_main_thread(void)
 static bool bt_cmd_post(const bt_cmd_t *cmd)
 {
     if (!s_btstack_ready) return false;
+    bool posted = false;
     bool schedule = false;
     taskENTER_CRITICAL(&s_cmd_mux);
     if (s_cmd_count < BT_CMD_QUEUE)
@@ -154,6 +157,7 @@ static bool bt_cmd_post(const bt_cmd_t *cmd)
         s_cmdq[s_cmd_head] = *cmd;
         s_cmd_head = (uint8_t)((s_cmd_head + 1U) % BT_CMD_QUEUE);
         ++s_cmd_count;
+        posted = true;
         if (!s_cmd_scheduled)
         {
             s_cmd_scheduled = true;
@@ -162,7 +166,7 @@ static bool bt_cmd_post(const bt_cmd_t *cmd)
     }
     taskEXIT_CRITICAL(&s_cmd_mux);
     if (schedule) btstack_run_loop_execute_on_main_thread(&s_cmd_cb);
-    return true;
+    return posted;
 }
 
 static void bt_cmd_drain(void *context)
@@ -203,6 +207,13 @@ static void bt_cmd_drain(void *context)
             case BT_CMD_FORCE_3DH5:         a2dp_source_force_3dh5(); break;
             case BT_CMD_USB_FORMAT:         usbpods_usb_format_changed(cmd.rate, cmd.bits); break;
             case BT_CMD_USB_STREAM_STOP:    a2dp_usb_stream_stop(); break;
+            case BT_CMD_CONSOLE_PKT:
+                if (s_con_handle != 0U)
+                {
+                    (void)hci_send_cmd(&hci_change_connection_packet_type,
+                                       s_con_handle, (uint16_t)cmd.rate);
+                }
+                break;
             default: break;
         }
     }
@@ -481,6 +492,7 @@ static uint16_t          s_slot_stride = 512;   /* bytes per slot */
 static uint8_t           s_slot_count;
 static queue_t           s_free_q;
 static queue_t           s_ready_q;
+static SemaphoreHandle_t s_slot_mutex;
 static int               s_fill_idx = -1;
 static uint16_t          s_fill_off;            /* byte offset in slot */
 static volatile bool     s_pool_frozen;
@@ -516,6 +528,16 @@ bool audio_slot_pop(uint8_t *slot_idx)
     return queue_try_remove(&s_ready_q, slot_idx);
 }
 
+static void slot_lock(void)
+{
+    if (s_slot_mutex != NULL) (void)xSemaphoreTake(s_slot_mutex, portMAX_DELAY);
+}
+
+static void slot_unlock(void)
+{
+    if (s_slot_mutex != NULL) (void)xSemaphoreGive(s_slot_mutex);
+}
+
 void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_count,
                                       uint8_t bytes_per_sample)
 {
@@ -534,7 +556,12 @@ void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_co
             return;
         }
     }
+    if (stride > 0xFFFFU)
+    {
+        return;
+    }
 
+    slot_lock();
     s_slot_samples = samples_per_slot;
     s_slot_bytes   = bytes_per_sample;
     s_slot_stride  = (uint16_t)stride;
@@ -543,7 +570,9 @@ void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_co
     s_fill_off     = 0U;
     s_pool_frozen  = false;
 
-    /* 重新初始化队列；只在 configure 时调用，允许一次短暂分配 */
+    /* 重新初始化队列；旧缓冲区必须释放，避免每次连接泄漏。 */
+    queue_deinit(&s_free_q);
+    queue_deinit(&s_ready_q);
     queue_init(&s_free_q, sizeof(uint8_t), slot_count);
     queue_init(&s_ready_q, sizeof(uint8_t), slot_count);
     for (uint8_t i = 0U; i < slot_count; ++i)
@@ -559,6 +588,7 @@ void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_co
     media_tracker.codec_xfer_data     = NULL;
     media_tracker.codec_xfer_len      = 0U;
     media_tracker.codec_xfer_frames   = 0U;
+    slot_unlock();
 }
 
 void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t slot_count)
@@ -573,6 +603,10 @@ void audio_slot_queue_configure(uint16_t samples_per_slot)
 
 void audio_slot_queue_init(void)
 {
+    if (s_slot_mutex == NULL)
+    {
+        s_slot_mutex = xSemaphoreCreateMutex();
+    }
     audio_slot_queue_configure_with_count(128U, 16U);
 }
 
@@ -596,14 +630,17 @@ static void slot_commit(uint8_t idx)
 
 void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
 {
+    slot_lock();
     if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 2U)
     {
         s_push_drops += stereo_pair_count;
+        slot_unlock();
         return;
     }
     if (s_fill_idx < 0 && queue_get_level(&s_free_q) == 0U)
     {
         s_push_drops += stereo_pair_count;
+        slot_unlock();
         return;
     }
 
@@ -617,6 +654,7 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
             if (!queue_try_remove(&s_free_q, &idx))
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
+                slot_unlock();
                 return;
             }
             s_fill_idx = (int)idx;
@@ -638,18 +676,22 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
             s_fill_off = 0U;
         }
     }
+    slot_unlock();
 }
 
 void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
 {
+    slot_lock();
     if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 3U)
     {
         s_push_drops += stereo_pair_count;
+        slot_unlock();
         return;
     }
     if (s_fill_idx < 0 && queue_get_level(&s_free_q) == 0U)
     {
         s_push_drops += stereo_pair_count;
+        slot_unlock();
         return;
     }
 
@@ -663,6 +705,7 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
             if (!queue_try_remove(&s_free_q, &idx))
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
+                slot_unlock();
                 return;
             }
             s_fill_idx = (int)idx;
@@ -684,6 +727,7 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
             s_fill_off = 0U;
         }
     }
+    slot_unlock();
 }
 
 /* USB UAC2 RX -> slot 池：S31 绝不做采样率/位深转换。
@@ -730,6 +774,7 @@ void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
 void audio_slot_request_flush(bool live)
 {
     (void)live;
+    slot_lock();
     s_pool_frozen = true;
 
     uint8_t idx;
@@ -755,6 +800,7 @@ void audio_slot_request_flush(bool live)
     media_tracker.codec_xfer_len      = 0U;
     media_tracker.codec_xfer_frames   = 0U;
     s_pool_frozen = false;
+    slot_unlock();
 }
 
 void audio_slot_live_close_grace(void)
@@ -1170,71 +1216,43 @@ void a2dp_source_forget_addr(const uint8_t mac[6])
     ULOG_LITE("A2DP: forgot %s\n", bd_addr_to_str((uint8_t *)mac));
 }
 
-void a2dp_source_set_aac_enabled(bool enabled)
+static void set_codec_enabled(uint8_t id, bool enabled)
 {
+    settings_lock();
     if (enabled)
     {
-        settings()->codec_dis &= (uint8_t)~(1U << CODEC_ID_AAC);
+        settings()->codec_dis &= (uint8_t)~(1U << id);
     }
     else
     {
-        settings()->codec_dis |= (uint8_t)(1U << CODEC_ID_AAC);
+        settings()->codec_dis |= (uint8_t)(1U << id);
     }
     settings_mark_dirty();
+    settings_unlock();
 }
 
-void a2dp_source_set_ldac_enabled(bool enabled)
-{
-    if (enabled)
-    {
-        settings()->codec_dis &= (uint8_t)~(1U << CODEC_ID_LDAC);
-    }
-    else
-    {
-        settings()->codec_dis |= (uint8_t)(1U << CODEC_ID_LDAC);
-    }
-    settings_mark_dirty();
-}
-
-void a2dp_source_set_aaceld_enabled(bool enabled)
-{
-    if (enabled)
-    {
-        settings()->codec_dis &= (uint8_t)~(1U << CODEC_ID_AACELD);
-    }
-    else
-    {
-        settings()->codec_dis |= (uint8_t)(1U << CODEC_ID_AACELD);
-    }
-    settings_mark_dirty();
-}
-
-void a2dp_source_set_lhdc_enabled(bool enabled)
-{
-    if (enabled)
-    {
-        settings()->codec_dis &= (uint8_t)~(1U << CODEC_ID_LHDC);
-    }
-    else
-    {
-        settings()->codec_dis |= (uint8_t)(1U << CODEC_ID_LHDC);
-    }
-    settings_mark_dirty();
-}
+void a2dp_source_set_aac_enabled(bool enabled)    { set_codec_enabled(CODEC_ID_AAC, enabled); }
+void a2dp_source_set_ldac_enabled(bool enabled)   { set_codec_enabled(CODEC_ID_LDAC, enabled); }
+void a2dp_source_set_aaceld_enabled(bool enabled) { set_codec_enabled(CODEC_ID_AACELD, enabled); }
+void a2dp_source_set_lhdc_enabled(bool enabled)   { set_codec_enabled(CODEC_ID_LHDC, enabled); }
 
 bool a2dp_source_set_lhdc_bitrate(uint16_t kbps)
 {
+    uint8_t rate;
     switch (kbps)
     {
-        case 0:   settings()->lhdc_rate = 0U; break; /* auto: 96/192k -> 900 */
-        case 256: settings()->lhdc_rate = 1U; break;
-        case 400: settings()->lhdc_rate = 2U; break;
-        case 500: settings()->lhdc_rate = 3U; break;
-        case 900: settings()->lhdc_rate = 4U; break;
-        case 1000: settings()->lhdc_rate = 5U; break;
-        default:  return false;
+        case 0:    rate = 0U; break; /* auto: 96/192k -> 900 */
+        case 256:  rate = 1U; break;
+        case 400:  rate = 2U; break;
+        case 500:  rate = 3U; break;
+        case 900:  rate = 4U; break;
+        case 1000: rate = 5U; break;
+        default:   return false;
     }
+    settings_lock();
+    settings()->lhdc_rate = rate;
     settings_mark_dirty();
+    settings_unlock();
     codec_lhdc_request_rate(2U);   /* apply live on the next encoder tick */
     return true;
 }
@@ -1249,8 +1267,10 @@ void a2dp_source_set_ldac_quality(uint16_t kbps)
         case 990: q = 3U; break;   /* LDACBT_EQMID_HQ */
         default:  q = 2U; break;   /* LDACBT_EQMID_SQ = 660 */
     }
+    settings_lock();
     settings()->ldac_quality = q;
     settings_mark_dirty();
+    settings_unlock();
 #ifdef HAVE_LDAC
     codec_ldac_request_quality(q);
 #endif
@@ -1592,8 +1612,10 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 (void)pair_slots_set(s_pair_slot, s_peer_addr, s_pair_name);
                 settings_saved_add(s_peer_addr, s_pair_name);
                 pair_slots_mark_used(s_pair_slot);
+                settings_lock();
                 settings()->cur_slot = s_pair_slot;
                 settings_mark_dirty();
+                settings_unlock();
                 emit_event("EVT PAIR %u ok", (unsigned)s_pair_slot);
                 s_pair_slot          = 0U;
                 s_pair_wait_disconnect = false;
@@ -1605,8 +1627,10 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 if (slot > 0)
                 {
                     pair_slots_mark_used((uint8_t)slot);
+                    settings_lock();
                     settings()->cur_slot = (uint8_t)slot;
                     settings_mark_dirty();
+                    settings_unlock();
                 }
             }
             s_pending_slot             = 0U;
@@ -1792,6 +1816,11 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #ifdef HAVE_LDAC
                 if (codec_ldac_matches(vendor, codec))
                 {
+                    if (len < 8U)
+                    {
+                        ULOG_ERR("LDAC configuration too short (%u bytes)\n", (unsigned)len);
+                        break;
+                    }
                     codec_ldac_on_configuration(packet);
                     break;
                 }
@@ -1836,6 +1865,12 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #ifdef HAVE_LDAC
             /* 媒体 MTU 已知：LDAC 重新计算打包预算。 */
             codec_ldac_on_media_open();
+#endif
+#ifdef HAVE_AAC_FDK
+            if (cur_codec == CODEC_ID_AAC)
+            {
+                codec_aac_on_media_open();
+            }
 #endif
 
             ULOG_LITE("A2DP: media channel up, starting stream\n");
@@ -2759,7 +2794,10 @@ bool get_allow_switch_slot(void)
 
 void a2dp_source_switch_slot(uint8_t want)
 {
+    settings_lock();
     settings()->cur_slot = want;
+    settings_mark_dirty();
+    settings_unlock();
     avdtp_disconnect_and_scan();
 }
 
@@ -3118,7 +3156,7 @@ void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
     if (cur_codec == CODEC_ID_LDAC)
     {
         if (rate != 44100U && rate != 48000U && rate != 88200U &&
-            rate != 96000U && rate != 176400U)
+            rate != 96000U)
         {
             return;
         }
@@ -3142,6 +3180,20 @@ void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
 /* 高码率 A2DP 媒体包用 2-DH5：1000 kbps 单包约 647 B，默认包型在
    真实音乐下会退到 BR/低效包型，实测只能到 ~174 包/s；强制 2-DH5
    后恢复到 ~199 包/s、丢样接近 0。AAC/ELD/SBC 不强制。 */
+void a2dp_source_console_pkt(uint16_t types)
+{
+    if (!bt_on_main_thread())
+    {
+        bt_cmd_t c = { .op = (uint8_t)BT_CMD_CONSOLE_PKT, .rate = types };
+        (void)bt_cmd_post(&c);
+        return;
+    }
+    if (s_con_handle != 0U)
+    {
+        (void)hci_send_cmd(&hci_change_connection_packet_type, s_con_handle, types);
+    }
+}
+
 void a2dp_source_force_2dh5(void)
 {
     if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_2DH5); return; }

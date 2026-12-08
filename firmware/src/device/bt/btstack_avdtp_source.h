@@ -119,6 +119,7 @@ void a2dp_source_set_scan_callback(a2dp_source_scan_cb_t callback);
 void a2dp_source_read_rssi(void);   /* async: logs GAP_EVENT_RSSI_MEASUREMENT */
 void a2dp_source_force_2dh5(void);  /* LDAC/high-rate media packet type */
 void a2dp_source_force_3dh5(void);  /* LHDC 1000 on 192k */
+void a2dp_source_console_pkt(uint16_t types);  /* console pkt，走 BT 主线程 */
 
 /** @brief 机器可读事件回调（EVT STATE / EVT PAIR / EVT SCAN_END） */
 typedef void (*a2dp_source_event_cb_t)(const char *line);

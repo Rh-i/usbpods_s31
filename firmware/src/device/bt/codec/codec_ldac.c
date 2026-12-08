@@ -140,11 +140,20 @@ int codec_ldac_quality_kbps(void){
 static const int ldac_eqmid_kbps[] = { 990, 660, 330, 492, 396 };  /* by EQMID */
 
 int codec_ldac_live_kbps(void){
-    if (handleLDAC == NULL) return 0;
-    int e = ldacBT_get_eqmid(handleLDAC);
-    if (e < 0 || e >= (int)(sizeof(ldac_eqmid_kbps)/sizeof(ldac_eqmid_kbps[0])))
-        return 0;
-    return ldac_eqmid_kbps[e];
+    if (s_ldac_lock != NULL) {
+        xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
+    }
+    int kbps = 0;
+    if (s_enc_active && handleLDAC != NULL) {
+        const int e = ldacBT_get_eqmid(handleLDAC);
+        if (e >= 0 && e < (int)(sizeof(ldac_eqmid_kbps)/sizeof(ldac_eqmid_kbps[0]))) {
+            kbps = ldac_eqmid_kbps[e];
+        }
+    }
+    if (s_ldac_lock != NULL) {
+        xSemaphoreGive(s_ldac_lock);
+    }
+    return kbps;
 }
 
 /* ---- live quality change (no replug) ------------------------------------
@@ -322,8 +331,12 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     if (s_enc_task == NULL) {
         /* 编码任务固定 core1；normal 模式下 BTstack/控制器也在 core1，
            lhdc 模式才回到 core0。LDAC 990@96 需要独立的编码核。 */
-        (void)xTaskCreatePinnedToCore(ldac_encoder_task, "ldac_enc", 8192, NULL, 6,
-                                      &s_enc_task, 1);
+        if (xTaskCreatePinnedToCore(ldac_encoder_task, "ldac_enc", 8192, NULL, 6,
+                                    &s_enc_task, 1) != pdPASS) {
+            s_enc_task = NULL;
+            ULOG_ERR("LDAC: encoder task create failed\n");
+            return;
+        }
     }
     taskENTER_CRITICAL(&s_pkt_mux);
     s_pkt_head = 0;
@@ -466,6 +479,13 @@ static void ldac_encoder_task(void *arg)
         /* 质量切换 / ABR 只在拥有编码器的任务里做。 */
         if (s_ldac_lock != NULL) {
             xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
+        }
+        if (!s_enc_active || handleLDAC == NULL) {
+            if (s_ldac_lock != NULL) {
+                xSemaphoreGive(s_ldac_lock);
+            }
+            vTaskDelay(1);
+            continue;
         }
         uint8_t q = ldac_pending_quality;
         if (q != 0U) {
@@ -720,7 +740,10 @@ void codec_ldac_on_media_open(void){
     s_build_frames = 0;
     s_enc_ts = 0;
     s_enc_idle = 0;
-    s_enc_active = true;
+    s_enc_active = (s_enc_task != NULL && handleLDAC != NULL);
+    if (!s_enc_active) {
+        ULOG_ERR("LDAC: encoder unavailable after media open\n");
+    }
 }
 
 /* ---- ops ---------------------------------------------------------------- */

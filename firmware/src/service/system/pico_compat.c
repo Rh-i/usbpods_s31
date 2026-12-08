@@ -65,6 +65,20 @@ void queue_init(queue_t *queue, uint32_t element_size, uint32_t element_count)
     queue->capacity     = element_count + 1U;
 }
 
+void queue_deinit(queue_t *queue)
+{
+    if (queue == NULL)
+    {
+        return;
+    }
+    if (queue->data != NULL)
+    {
+        heap_caps_free(queue->data);
+    }
+    memset(queue, 0, sizeof(*queue));
+    queue->mux = (portMUX_TYPE)portMUX_INITIALIZER_UNLOCKED;
+}
+
 bool queue_try_add(queue_t *queue, const void *data)
 {
     if (queue->data == NULL || queue->capacity == 0U)

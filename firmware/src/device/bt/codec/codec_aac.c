@@ -643,10 +643,21 @@ static uint8_t aac_configure(void){
    can return garbage (HW: 35127 kbps on the ROSE at VBR/165k) — trust it only
    when plausible, else report the negotiated target from the sink caps. */
 int codec_aac_live_kbps(void){
-    if (handleAAC == NULL) return 0;
-    uint32_t kb = (uint32_t)aacEncoder_GetParam(handleAAC, AACENC_BITRATE) / 1000u;
-    if (kb >= 32 && kb <= 1000) return (int)kb;
-    return aac_bit_rate / 1000;
+    if (s_aac_lock != NULL) {
+        xSemaphoreTake(s_aac_lock, portMAX_DELAY);
+    }
+    int result = aac_bit_rate / 1000;
+    if (handleAAC != NULL) {
+        const uint32_t kb =
+            (uint32_t)aacEncoder_GetParam(handleAAC, AACENC_BITRATE) / 1000u;
+        if (kb >= 32U && kb <= 1000U) {
+            result = (int)kb;
+        }
+    }
+    if (s_aac_lock != NULL) {
+        xSemaphoreGive(s_aac_lock);
+    }
+    return result;
 }
 
 /* MTU IS ONLY KNOWN AFTER THE MEDIA CHANNEL OPENS.

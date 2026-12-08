@@ -360,6 +360,7 @@ static bool clock_set_request(uint8_t rhport, audio_control_request_t const *req
 static bool feature_unit_get_request(uint8_t rhport, audio_control_request_t const *request)
 {
     TU_ASSERT(request->bEntityID == UAC2_ENTITY_SPK_FEATURE_UNIT);
+    TU_VERIFY(request->bChannelNumber < CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1U);
 
     if (request->bControlSelector == AUDIO_FU_CTRL_MUTE && request->bRequest == AUDIO_CS_REQ_CUR)
     {
@@ -399,6 +400,7 @@ static bool feature_unit_set_request(uint8_t rhport, audio_control_request_t con
 
     TU_ASSERT(request->bEntityID == UAC2_ENTITY_SPK_FEATURE_UNIT);
     TU_VERIFY(request->bRequest == AUDIO_CS_REQ_CUR);
+    TU_VERIFY(request->bChannelNumber < CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1U);
 
     if (request->bControlSelector == AUDIO_FU_CTRL_MUTE)
     {

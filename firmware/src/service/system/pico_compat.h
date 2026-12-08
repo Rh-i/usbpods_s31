@@ -83,6 +83,7 @@ typedef struct
 } queue_t;
 
 void     queue_init(queue_t *queue, uint32_t element_size, uint32_t element_count);
+void     queue_deinit(queue_t *queue);
 bool     queue_try_add(queue_t *queue, const void *data);
 bool     queue_add_blocking(queue_t *queue, const void *data);
 bool     queue_try_remove(queue_t *queue, void *data);

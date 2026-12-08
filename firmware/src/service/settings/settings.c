@@ -31,6 +31,7 @@ static uint8_t          s_phone_count;
 static nvs_handle_t     s_nvs;
 static bool             s_ready;
 static volatile bool    s_dirty;
+static volatile uint32_t s_generation;
 static TickType_t       s_dirty_tick;
 static SemaphoreHandle_t s_lock;
 static portMUX_TYPE     s_state_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -146,6 +147,7 @@ void settings_mark_dirty(void)
 {
     taskENTER_CRITICAL(&s_state_mux);
     s_dirty      = true;
+    ++s_generation;
     s_dirty_tick = xTaskGetTickCount();
     taskEXIT_CRITICAL(&s_state_mux);
 }
@@ -158,6 +160,7 @@ bool settings_flush(void)
     }
 
     settings_lock();
+    const uint32_t generation = s_generation;
     esp_err_t err = nvs_set_blob(s_nvs, SETTINGS_NVS_KEY, &s_cur, sizeof(s_cur));
     if (err == ESP_OK)
     {
@@ -171,7 +174,10 @@ bool settings_flush(void)
     }
 
     taskENTER_CRITICAL(&s_state_mux);
-    s_dirty = false;
+    if (s_generation == generation)
+    {
+        s_dirty = false;
+    }
     taskEXIT_CRITICAL(&s_state_mux);
     settings_unlock();
     return true;
@@ -205,6 +211,7 @@ static int saved_find(const uint8_t mac[6])
 
 void settings_saved_add(const uint8_t mac[6], const char *name)
 {
+    settings_lock();
     int  index     = saved_find(mac);
     char keep_name[sizeof(s_cur.saved[0].name)];
     const bool keep = (index >= 0) && (name == NULL || name[0] == '\0');
@@ -243,12 +250,15 @@ void settings_saved_add(const uint8_t mac[6], const char *name)
         copy_name(s_cur.saved[0].name, sizeof(s_cur.saved[0].name), name);
     }
     settings_mark_dirty();
+    settings_unlock();
 }
 
 void settings_saved_remove(uint8_t idx)
 {
+    settings_lock();
     if (idx >= s_saved_count)
     {
+        settings_unlock();
         return;
     }
     if ((uint8_t)(idx + 1U) < s_saved_count)
@@ -259,6 +269,7 @@ void settings_saved_remove(uint8_t idx)
     --s_saved_count;
     memset(&s_cur.saved[s_saved_count], 0, sizeof(s_cur.saved[0]));
     settings_mark_dirty();
+    settings_unlock();
 }
 
 void settings_saved_forget(const uint8_t mac[6])

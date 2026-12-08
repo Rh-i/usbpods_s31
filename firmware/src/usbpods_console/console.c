@@ -324,9 +324,8 @@ static void handle_line(char *line)
             console_write("ERR pkt\r\n");
             return;
         }
-        const int rc = hci_send_cmd(&hci_change_connection_packet_type,
-                                    a2dp_source_con_handle(), types);
-        console_printf("OK pkt 0x%04x rc=%d\r\n", (unsigned)types, rc);
+        a2dp_source_console_pkt(types);
+        console_printf("OK pkt 0x%04x\r\n", (unsigned)types);
         return;
     }
 
@@ -1025,8 +1024,9 @@ static void handle_line(char *line)
             console_write("ERR volpct 0-100\r\n");
             return;
         }
-        set_bt_volume_pct((uint8_t)pct);
-        bt_volume_save(get_bt_volume());
+        const uint8_t raw = (uint8_t)(((uint16_t)pct * 127U + 50U) / 100U);
+        set_bt_volume((int16_t)raw);
+        bt_volume_save(raw);
         console_printf("OK volpct %d%%\r\n", pct);
         return;
     }

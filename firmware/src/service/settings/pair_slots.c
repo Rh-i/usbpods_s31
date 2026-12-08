@@ -437,15 +437,19 @@ int pair_slots_find_by_mac(const uint8_t mac[6])
     {
         return 0;
     }
+    pair_lock();
+    int found = 0;
     for (uint8_t i = 0U; i < PAIR_SLOT_COUNT; ++i)
     {
         if (s_table.slot[i].used != 0U &&
             memcmp(s_table.slot[i].mac, mac, 6U) == 0)
         {
-            return (int)(i + 1U);
+            found = (int)(i + 1U);
+            break;
         }
     }
-    return 0;
+    pair_unlock();
+    return found;
 }
 
 uint8_t pair_slots_caps_get(uint8_t slot)
