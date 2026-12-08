@@ -565,28 +565,9 @@ void avdtp_source_establish_stream(void)
     }
 }
 
-static void stop_all_codecs(void)
-{
-    for (int i = 0; codec_registry[i] != NULL; ++i)
-    {
-        const codec_ops_t *ops = codec_registry[i];
-        if (ops->release != NULL)
-        {
-            ops->release();
-        }
-    }
-    cur_codec = CODEC_ID_NONE;
-    usb_audio_clear_request();
-    audio_slot_request_flush(false);
-}
-
 void a2dp_source_connect_addr(const uint8_t mac[6])
 {
     if (!bt_on_main_thread()) { (void)bt_post_mac(BT_CMD_CONNECT_ADDR, mac); return; }
-    /* 换槽/重连前清掉所有编码任务；只清 cur_codec 会留下切换过程中的
-       旧 ELD/AAC/SBC 任务，继续从新 slot 队列取数据。 */
-    stop_all_codecs();
-
     memcpy(s_peer_addr, mac, sizeof(bd_addr_t));
     memcpy(s_scan_peer, mac, sizeof(bd_addr_t));
     s_scan_peer_valid = true;
@@ -1871,9 +1852,13 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             btstack_run_loop_remove_timer(&s_pkt_type_timer);
             audio_pump_stop();
             {
-                /* 链路断开时清掉所有编码任务，避免只释放 cur_codec 后
-                   残留的旧任务继续访问 slot 队列。 */
-                stop_all_codecs();
+                const codec_ops_t *ops = codec_by_id(cur_codec);
+                if (ops != NULL && ops->release != NULL)
+                {
+                    ops->release();
+                }
+                cur_codec = CODEC_ID_NONE;
+                usb_audio_clear_request();
             }
             s_connected = false;
             s_con_handle = 0U;

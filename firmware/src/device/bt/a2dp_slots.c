@@ -195,6 +195,29 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
 
 void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
 {
+    /* 16-bit codec（SBC/AAC/AAC-ELD）遇到主机仍以 24-bit alt 发送时，
+       截掉低 8 位后按 S16 入队。主机格式切换失败时至少不会完全无声；
+       不做重采样，也不改变 24-bit codec 的 slot 布局。 */
+    if (s_slot_bytes == 2U)
+    {
+        int16_t tmp[64U * 2U];
+        uint16_t i = 0U;
+        while (i < stereo_pair_count)
+        {
+            const uint16_t n = (uint16_t)((stereo_pair_count - i < 64U)
+                                              ? (stereo_pair_count - i) : 64U);
+            for (uint16_t k = 0U; k < n; ++k)
+            {
+                const uint8_t *p = &src[6U * (i + k)];
+                tmp[2U * k]     = (int16_t)((uint16_t)p[1] | ((uint16_t)p[2] << 8));
+                tmp[2U * k + 1] = (int16_t)((uint16_t)p[4] | ((uint16_t)p[5] << 8));
+            }
+            audio_slot_push_samples(tmp, n);
+            i = (uint16_t)(i + n);
+        }
+        return;
+    }
+
     portENTER_CRITICAL_ISR(&s_slot_mux);
     if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 3U)
     {
