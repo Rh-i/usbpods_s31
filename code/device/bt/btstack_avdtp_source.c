@@ -39,7 +39,7 @@
 #include "codec/codec.h"
 #include "codec/codec_fdk.h"
 
-#include "bsp/legacy/pico_w_led.h"
+#include "bsp/led_mode.h"
 #include "device/usb/uac2.h"
 #include "service/settings/bt_volume.h"
 #include "service/settings/pair_slots.h"
