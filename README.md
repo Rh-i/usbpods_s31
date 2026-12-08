@@ -12,6 +12,10 @@ the firmware transmits A2DP to one headset at a time.
 - No S31 resampling / bit-depth conversion; the host is asked to switch format
 - Encoder tasks run on CPU1; BTstack/controller/USB/business tasks run on CPU0
 
+This is a port of a personal RP2350 A2DP-source project to the ESP32-S31. The
+RP2350 implementation is reference material only; this repository contains the
+S31 firmware and does not build or ship RP2350 code.
+
 ## Build
 
 Install ESP-IDF 6.1.x and the managed components, then:
