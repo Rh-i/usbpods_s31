@@ -284,12 +284,13 @@ void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
     uint32_t usb_rate = 0U;
     uint8_t  usb_bits = 0U;
     usb_audio_get_format(&usb_rate, &usb_bits, NULL);
-    if (usb_rate != (uint32_t)s_current_sample_rate || usb_bits != 24U ||
-        !audio_slot_is_24bit())
+    if (usb_rate != (uint32_t)s_current_sample_rate || usb_bits != 24U)
     {
-        return;   /* 等待 PC 切到 codec 的格式 */
+        return;
     }
     s_last_usb_pcm_ms = btstack_run_loop_get_time_ms();
+    /* 24-bit 主机 → 16-bit codec 时，slot 层截掉低 8 位后按 S16 入队；
+       24-bit codec 仍走 S24 slot。这样主机停留在 24-bit alt 也有声音。 */
     audio_slot_push_samples_s24(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
 }
 
