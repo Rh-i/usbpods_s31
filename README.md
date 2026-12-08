@@ -71,6 +71,20 @@ managed_components/  组件管理器输出，不入库
 - USB 复合模式与 I2S+UART 模式互斥
 - BTstack 非商业许可限制仍然适用
 
+## 实测距离
+
+无遮挡、近距离到远距离的 LDAC 结果：
+
+| 档位 | 距离 |
+|---|---|
+| LDAC 330 | 10 m |
+| LDAC 660 | 5 m |
+| LDAC 990 | 3 m |
+
+AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 也未做距离标定。
+
+LHDC 192k/900 和 192k/1000 的编码计算都固定在 CPU1 的 `lhdc_enc` 任务，CPU0 只负责 BTstack、USB 和发送。192k/1000 编码约占 CPU1 的 95%，单核可以完成，剩余余量很小。900 与 1000 使用相同的 5 ms 帧率，CPU 占用接近，不随码率明显下降。
+
 ## 致谢与许可
 
 本工程是个人项目 [wasdwasd0105/USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W) 的移植和衍生工程。上游项目和其 GPL-3.0 许可在此致谢。
