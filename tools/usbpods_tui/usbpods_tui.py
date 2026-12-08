@@ -55,6 +55,8 @@ CODEC_ORDER = ("LDAC", "LHDC", "AAC-ELD", "AAC", "SBC")
 LDAC_MODES = ("auto", 330, 660, 990)
 LHDC_MODES_NORMAL = ("auto", 256, 400, 500)
 LHDC_MODES_HIGH = ("auto", 900, 1000)
+LDAC_HZ_MODES = ("auto", 44100, 48000, 88200, 96000)
+LDAC_BITS_MODES = ("auto", 16, 24)
 LHDC_HZ_MODES = ("auto", 44100, 48000, 96000, 192000)
 LHDC_BITS_MODES = ("auto", 16, 24)
 TX_MODES = ("auto", 4, 8, 12, 14, 18)
@@ -81,7 +83,7 @@ class App:
         self.focus = "slots"          # slots | settings | scan
         self.slot_sel = 1
         self.scan_sel = 0
-        self.settings_sel = 0         # 0..4 codec, 5 TX, 6 LHDC hz, 7 LHDC bits
+        self.settings_sel = 0         # 0..4 codec, 5 TX, 6/7 LDAC, 8/9 LHDC format
         self.pair_target = 0
         self.pending_confirm: str | None = None
         self.pending_pair: tuple[int, str, str] | None = None
@@ -111,6 +113,7 @@ class App:
 
         self.tx_mode: str | int = "auto"   # current ACL power, from metrics
         self.slot_cfg = {"codec_dis": 0, "ldac": 660, "lhdc": "auto",
+                         "ldac_hz": "auto", "ldac_bits": "auto",
                          "lhdc_hz": "auto", "lhdc_bits": "auto", "tx": 18}
         self.slot_cfg_slot = 0
         self.mem = {"int_used": 0, "int_total": 0, "int_largest": 0,
@@ -334,7 +337,7 @@ class App:
                     self.slot_cfg[key] = int(raw)
                 except ValueError:
                     pass
-        for key in ("lhdc_hz", "lhdc_bits"):
+        for key in ("ldac_hz", "ldac_bits", "lhdc_hz", "lhdc_bits"):
             raw = kv.get(key, "auto")
             self.slot_cfg[key] = "auto" if raw == "auto" else (
                 int(raw) if raw.isdigit() else "auto")
@@ -804,19 +807,23 @@ class App:
         if self.settings_sel == 5:
             self.cycle_tx(step)
         elif self.settings_sel == 6:
-            self.cycle_lhdc_format("lhdc_hz", LHDC_HZ_MODES, step)
+            self.cycle_codec_format("ldac_hz", LDAC_HZ_MODES, step)
         elif self.settings_sel == 7:
-            self.cycle_lhdc_format("lhdc_bits", LHDC_BITS_MODES, step)
+            self.cycle_codec_format("ldac_bits", LDAC_BITS_MODES, step)
+        elif self.settings_sel == 8:
+            self.cycle_codec_format("lhdc_hz", LHDC_HZ_MODES, step)
+        elif self.settings_sel == 9:
+            self.cycle_codec_format("lhdc_bits", LHDC_BITS_MODES, step)
 
-    def lhdc_modes_for_cap(self, key: str, modes):
+    def modes_for_cap(self, key: str, modes):
         cap = self.host_cap
         if not cap:
             return list(modes)
-        limit = cap[0] if key == "lhdc_hz" else cap[1]
+        limit = cap[0] if key.endswith("_hz") else cap[1]
         return [m for m in modes if m == "auto" or int(m) <= limit]
 
-    def cycle_lhdc_format(self, key: str, modes, step: int) -> None:
-        modes = self.lhdc_modes_for_cap(key, modes)
+    def cycle_codec_format(self, key: str, modes, step: int) -> None:
+        modes = self.modes_for_cap(key, modes)
         if self.slot_cfg_slot != self.slot_sel:
             self.log(f"正在读取槽位 {self.slot_sel} 配置…")
             self.send(f"slotcfg {self.slot_sel}")
@@ -831,8 +838,9 @@ class App:
         arg = "auto" if mode == "auto" else str(mode)
         self.send(f"slotcfg {self.slot_sel} {key} {arg}")
         self.refresh_codecs_at = time.time() + 0.4
-        label = "采样率" if key == "lhdc_hz" else "位深"
-        self.log(f"槽位 {self.slot_sel} LHDC {label} {arg}（下次连接生效）")
+        label = "采样率" if key.endswith("_hz") else "位深"
+        codec = "LDAC" if key.startswith("ldac") else "LHDC"
+        self.log(f"槽位 {self.slot_sel} {codec} {label} {arg}（下次连接生效）")
 
     def cycle_tx(self, step: int = 1) -> None:
         if self.slot_cfg_slot != self.slot_sel:
@@ -863,7 +871,7 @@ class App:
             "",
             "编码：Tab 进入右侧“编码/功率”面板",
             "      ↑↓ 选行；Enter/空格 开关；←→ 改 LDAC/LHDC 码率/格式",
-            "      LHDC 格式 auto 会跟随 USB 源流上限；手动可选不高于上限的值",
+            "      LDAC/LHDC 格式 auto 会跟随 USB 源流上限；手动可选不高于上限的值",
             "      每个槽位的编码设置独立保存，切耳机自动加载",
             "TX：面板最后一行，←→ 切换 自动/4/8/12/14/18 dBm",
             "    TX 功率只影响新连接，改完需要重新连接；按槽位保存",
@@ -1039,17 +1047,16 @@ class App:
         cap = self.host_cap
         cap_hz = f"USB≤{cap[0] // 1000}k" if cap else "USB自动"
         cap_bits = f"USB≤{cap[1]}bit" if cap else "USB自动"
-        if r < bottom:
-            selected = self.focus == "settings" and self.settings_sel == 6
-            hz = self.slot_cfg.get("lhdc_hz", "auto")
-            text = f"LHDC 采样率  {hz}  ({cap_hz})"
-            attr = curses.A_REVERSE if selected else curses.A_NORMAL
-            stdscr.addstr(r, sx, fit(text, width), attr)
-            r += 1
-        if r < bottom:
-            selected = self.focus == "settings" and self.settings_sel == 7
-            bits = self.slot_cfg.get("lhdc_bits", "auto")
-            text = f"LHDC 位深  {bits}  ({cap_bits})"
+        for sel, key, label in ((6, "ldac_hz", "LDAC 采样率"),
+                                (7, "ldac_bits", "LDAC 位深"),
+                                (8, "lhdc_hz", "LHDC 采样率"),
+                                (9, "lhdc_bits", "LHDC 位深")):
+            if r >= bottom:
+                break
+            selected = self.focus == "settings" and self.settings_sel == sel
+            value = self.slot_cfg.get(key, "auto")
+            limit = cap_hz if key.endswith("_hz") else cap_bits
+            text = f"{label}  {value}  ({limit})"
             attr = curses.A_REVERSE if selected else curses.A_NORMAL
             stdscr.addstr(r, sx, fit(text, width), attr)
             r += 1
@@ -1058,7 +1065,7 @@ class App:
                           curses.A_DIM)
             r += 1
         if r < bottom:
-            stdscr.addstr(r, sx, fit("编码开关和 LHDC 格式下次连接生效；码率运行中生效",
+            stdscr.addstr(r, sx, fit("编码开关和格式下次连接生效；码率运行中生效",
                                      width), curses.A_DIM)
 
     def _draw_scan(self, stdscr, top: int, sx: int, width: int,
@@ -1194,7 +1201,7 @@ class App:
             self.slot_cfg_slot = 0
             self.send(f"slotcfg {self.slot_sel}")
         elif self.focus == "settings":
-            self.settings_sel = min(7, max(0, self.settings_sel + step))
+            self.settings_sel = min(9, max(0, self.settings_sel + step))
         elif self.focus == "scan" and self.scan:
             self.scan_sel = min(len(self.scan) - 1, max(0, self.scan_sel + step))
 

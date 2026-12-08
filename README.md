@@ -8,9 +8,9 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - BTstack A2DP Source，BR/EDR
 - SBC、AAC-LC、Apple AAC-ELD、LDAC 330/660/990
 - LHDC V5：normal 模式最高 500 kbps，lhdc-high 模式 900/1000 kbps
-- LHDC 采样率和位深支持 auto 或手动选择，手动值不会超过 USB 主机实际源流上限
+- LDAC 和 LHDC 的采样率、位深都支持 auto 或手动选择，手动值不会超过 USB 主机实际源流上限
 - 4 个配对槽位，同一时间只连接一副耳机
-- 每个槽位独立保存编码开关、LDAC 档位、LHDC 码率/格式、TX 功率
+- 每个槽位独立保存编码开关、LDAC 档位/格式、LHDC 码率/格式、TX 功率
 - Linux curses TUI，中文界面，支持扫描、配对、切槽、编码和音量调整
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
 - 固件不做重采样和位深转换，通过 USB 格式请求让主机切到编码需要的格式
@@ -77,7 +77,7 @@ LICENSES/  许可文本和第三方声明
 
 - LHDC 192k/1000 仅在 lhdc-high 模式启用；编码器约占一个 CPU 核的 95%，属于编码器和硬件上限
 - lhdc-high 只声明 LHDC；耳机不支持 LHDC 或当前格式时自动回 normal
-- LHDC 的实际采样率/位深不会超过 TUI 检测到的 USB 源流上限；TUI 不在时以当前 USB 格式为准
+- LDAC/LHDC 的实际采样率/位深不会超过 TUI 检测到的 USB 源流上限；TUI 不在时以当前 USB 格式为准
 - I2S + UART 模式只有模式选择和 NVS 持久化，I2S/UART 驱动和 P4 格式协商尚未实现
 - 显示屏尚未实现
 - USB 复合模式与 I2S+UART 模式互斥
@@ -99,7 +99,7 @@ AirPods Pro 2 48k/16 的 AAC-ELD、AAC-LC、SBC CPU 与包率实测见 [docs/ben
 
 Sony WF-1000XM4 96k/24 的 LDAC 330/660/990 CPU 与包率实测见 [docs/benchmarks/wf1000xm4-ldac-96k.md](docs/benchmarks/wf1000xm4-ldac-96k.md)。
 
-normal 模式下 Controller、BTstack 和 SBC/AAC-LC/AAC-ELD/LDAC/LHDC 编码都在 CPU1。AAC-ELD 编码约 66%，加蓝牙部分约 76%–82%，CPU1 可放下。LHDC 在 normal 模式限制在 500 kbps。
+normal 模式下 Controller、BTstack 和 SBC/AAC-LC/AAC-ELD/LDAC/LHDC 编码都在 CPU1。AAC-ELD 编码约 66%，加蓝牙部分约 76%–82%，CPU1 可放下。LHDC 在 normal 模式限制在 500 kbps。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值。
 
 lhdc-high 模式下 Controller 和 BTstack 回 CPU0，LHDC 编码独占 CPU1。192k/1000 编码约占 CPU1 的 95%，剩余余量很小。900 与 1000 使用相同的 5 ms 帧率，CPU 占用接近，不随码率明显下降。
 
@@ -120,8 +120,9 @@ UAC2 sound card and streams A2DP to one headset at a time. Supported codecs:
 SBC, AAC-LC, Apple AAC-ELD, LDAC 330/660/990 and LHDC V5. LHDC is capped at
 500 kbps in normal mode; lhdc-high exposes only LHDC 900/1000 and falls back to
 normal mode if the headset rejects it. The TUI reports the active PipeWire
-source format to the firmware so LHDC never requests a higher USB format than
-the host can actually feed.
+source format to the firmware so LDAC/LHDC never request a higher USB format
+than the host can actually feed. Both codecs also accept per-slot manual sample
+rate and bit depth, clamped to that source ceiling.
 A Linux curses TUI handles scanning, pairing, four slots, per-slot codec and TX
 settings, and volume. Build with ESP-IDF 6.1.x:
 

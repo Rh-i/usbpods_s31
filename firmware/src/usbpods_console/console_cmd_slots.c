@@ -281,7 +281,8 @@ bool console_cmd_slots(const char *line)
         while (*sub == ' ') ++sub;
         if (*sub == '\0')
         {
-            char codecs[40], ldac[12], lhdc[12], hz[12], bits[8], tx[12];
+            char codecs[40], ldac[12], lhdc[12], lhz[12], lbits[8];
+            char hz[12], bits[8], tx[12];
             slot_codec_text(cfg.codec_dis, codecs, sizeof(codecs));
             const int lk = slot_ldac_kbps(cfg.ldac_quality);
             const int hk = slot_lhdc_kbps(cfg.lhdc_rate);
@@ -289,6 +290,20 @@ bool console_cmd_slots(const char *line)
             else snprintf(ldac, sizeof(ldac), "%d", lk);
             if (hk == 0) snprintf(lhdc, sizeof(lhdc), "auto");
             else snprintf(lhdc, sizeof(lhdc), "%d", hk);
+            switch (cfg.ldac_hz)
+            {
+                case 1: snprintf(lhz, sizeof(lhz), "44100"); break;
+                case 2: snprintf(lhz, sizeof(lhz), "48000"); break;
+                case 3: snprintf(lhz, sizeof(lhz), "88200"); break;
+                case 4: snprintf(lhz, sizeof(lhz), "96000"); break;
+                default: snprintf(lhz, sizeof(lhz), "auto"); break;
+            }
+            switch (cfg.ldac_bits)
+            {
+                case 1: snprintf(lbits, sizeof(lbits), "16"); break;
+                case 2: snprintf(lbits, sizeof(lbits), "24"); break;
+                default: snprintf(lbits, sizeof(lbits), "auto"); break;
+            }
             switch (cfg.lhdc_hz)
             {
                 case 1: snprintf(hz, sizeof(hz), "44100"); break;
@@ -305,10 +320,11 @@ bool console_cmd_slots(const char *line)
             }
             if (cfg.tx_mode == 0U) snprintf(tx, sizeof(tx), "auto");
             else snprintf(tx, sizeof(tx), "%d", (int)cfg.tx_dbm);
-            console_printf("SLOTCFG %lu codec_dis=%u codecs=%s ldac=%s lhdc=%s "
+            console_printf("SLOTCFG %lu codec_dis=%u codecs=%s ldac=%s "
+                           "ldac_hz=%s ldac_bits=%s lhdc=%s "
                            "lhdc_hz=%s lhdc_bits=%s tx=%s\r\n",
-                           slot, (unsigned)cfg.codec_dis, codecs, ldac, lhdc,
-                           hz, bits, tx);
+                           slot, (unsigned)cfg.codec_dis, codecs, ldac,
+                           lhz, lbits, lhdc, hz, bits, tx);
             return true;
         }
 
@@ -357,6 +373,34 @@ bool console_cmd_slots(const char *line)
             if (pair_slots_cur() == (uint8_t)slot)
             {
                 a2dp_source_set_ldac_quality((uint16_t)kbps);
+            }
+            changed = true;
+        }
+        else if (strncmp(sub, "ldac_hz ", 8) == 0)
+        {
+            const char *v = sub + 8;
+            if (strcmp(v, "auto") == 0) cfg.ldac_hz = 0U;
+            else if (strcmp(v, "44100") == 0) cfg.ldac_hz = 1U;
+            else if (strcmp(v, "48000") == 0) cfg.ldac_hz = 2U;
+            else if (strcmp(v, "88200") == 0) cfg.ldac_hz = 3U;
+            else if (strcmp(v, "96000") == 0) cfg.ldac_hz = 4U;
+            else
+            {
+                console_out("ERR slotcfg ldac_hz\r\n");
+                return true;
+            }
+            changed = true;
+        }
+        else if (strncmp(sub, "ldac_bits ", 10) == 0)
+        {
+            const char *v = sub + 10;
+            if (strcmp(v, "auto") == 0) cfg.ldac_bits = 0U;
+            else if (strcmp(v, "16") == 0) cfg.ldac_bits = 1U;
+            else if (strcmp(v, "24") == 0) cfg.ldac_bits = 2U;
+            else
+            {
+                console_out("ERR slotcfg ldac_bits\r\n");
+                return true;
             }
             changed = true;
         }

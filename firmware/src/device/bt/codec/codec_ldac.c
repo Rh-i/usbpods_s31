@@ -21,6 +21,7 @@
 #include "device/usb/uac2.h"
 #include "service/log/usbpods_log.h"
 #include "service/settings/settings.h"
+#include "service/settings/pair_slots.h"
 
 #define A2DP_CODEC_VENDOR_ID_SONY 0x12d
 #define A2DP_SONY_CODEC_LDAC      0xaa
@@ -94,6 +95,136 @@ typedef struct {
     uint8_t pcm_bytes;   /* 2 = S16, 3 = S24 */
 } avdtp_media_codec_configuration_ldac_t;
 static avdtp_media_codec_configuration_ldac_t ldac_configuration;
+
+static uint8_t ldac_pref_hz_code(void)
+{
+    pair_slot_audio_t cfg;
+    const uint8_t slot = pair_slots_cur();
+    if (slot != 0U && pair_slots_audio_get(slot, &cfg)) return cfg.ldac_hz;
+    return 0U;
+}
+
+static uint8_t ldac_pref_bits_code(void)
+{
+    pair_slot_audio_t cfg;
+    const uint8_t slot = pair_slots_cur();
+    if (slot != 0U && pair_slots_audio_get(slot, &cfg)) return cfg.ldac_bits;
+    return 0U;
+}
+
+static uint32_t ldac_hz_code_to_hz(uint8_t code)
+{
+    switch (code)
+    {
+        case 1: return 44100U;
+        case 2: return 48000U;
+        case 3: return 88200U;
+        case 4: return 96000U;
+        default: return 0U;
+    }
+}
+
+static uint8_t ldac_hz_to_rate_bit(uint32_t hz)
+{
+    switch (hz)
+    {
+        case 44100U: return 0x20U;
+        case 48000U: return 0x10U;
+        case 88200U: return 0x08U;
+        case 96000U: return 0x04U;
+        default: return 0U;
+    }
+}
+
+static void ldac_host_cap(uint32_t *rate, uint8_t *bits)
+{
+    uint32_t r = 0U;
+    uint8_t  b = 0U;
+    if (!a2dp_source_get_usb_cap(&r, &b))
+    {
+        usb_audio_get_format(&r, &b, NULL);
+        if (r == 0U) r = 48000U;
+        if (b == 0U) b = 24U;
+    }
+    *rate = r;
+    *bits = b;
+}
+
+static uint32_t ldac_highest_rate_le(uint32_t cap)
+{
+    if (cap == 0U || cap >= 96000U) return 96000U;
+    if (cap >= 88200U) return 88200U;
+    if (cap >= 48000U) return 48000U;
+    if (cap >= 44100U) return 44100U;
+    return 0U;
+}
+
+static uint8_t ldac_highest_bits_le(uint8_t cap)
+{
+    return (cap >= 24U) ? 24U : 16U;
+}
+
+static uint8_t ldac_expected_bits(void)
+{
+    uint32_t cap_rate;
+    uint8_t  cap_bits;
+    ldac_host_cap(&cap_rate, &cap_bits);
+    const uint8_t pref = ldac_pref_bits_code();
+    uint8_t bits = (pref != 0U) ? ((pref == 1U) ? 16U : 24U) : 24U;
+    if (bits > cap_bits) bits = ldac_highest_bits_le(cap_bits);
+    return bits;
+}
+
+static uint32_t ldac_choose_rate(uint8_t sink_rates)
+{
+    uint32_t cap_rate;
+    uint8_t  cap_bits;
+    ldac_host_cap(&cap_rate, &cap_bits);
+    const uint8_t pref = ldac_pref_hz_code();
+
+    if (pref != 0U)
+    {
+        uint32_t hz = ldac_hz_code_to_hz(pref);
+        if (hz > cap_rate) hz = ldac_highest_rate_le(cap_rate);
+        const uint8_t bit = ldac_hz_to_rate_bit(hz);
+        return (bit != 0U && (sink_rates & bit) != 0U) ? hz : 0U;
+    }
+
+    if (cap_rate >= 96000U && (sink_rates & 0x04U)) return 96000U;
+    if (cap_rate >= 88200U && (sink_rates & 0x08U)) return 88200U;
+    if (cap_rate >= 48000U && (sink_rates & 0x10U)) return 48000U;
+    if (cap_rate >= 44100U && (sink_rates & 0x20U)) return 44100U;
+    return 0U;
+}
+
+static uint8_t ldac_choose_bits(void)
+{
+    return ldac_expected_bits();
+}
+
+static void ldac_update_capabilities(void)
+{
+    uint32_t cap_rate;
+    uint8_t  cap_bits;
+    ldac_host_cap(&cap_rate, &cap_bits);
+    const uint8_t pref = ldac_pref_hz_code();
+
+    uint8_t rate_byte = 0U;
+    if (pref != 0U)
+    {
+        uint32_t hz = ldac_hz_code_to_hz(pref);
+        if (hz > cap_rate) hz = ldac_highest_rate_le(cap_rate);
+        rate_byte = ldac_hz_to_rate_bit(hz);
+    }
+    else
+    {
+        if (cap_rate >= 44100U) rate_byte |= 0x20U;
+        if (cap_rate >= 48000U) rate_byte |= 0x10U;
+        if (cap_rate >= 88200U) rate_byte |= 0x08U;
+        if (cap_rate >= 96000U) rate_byte |= 0x04U;
+    }
+    media_ldac_codec_capabilities[6] = rate_byte;
+}
 
 /* ---- capability scan ---------------------------------------------------- */
 
@@ -221,6 +352,7 @@ static int convert_ldac_sampling_frequency(uint8_t frequency_bitmap) {
 /* ---- negotiation -------------------------------------------------------- */
 
 static uint8_t ldac_configure(void){
+    ldac_update_capabilities();
     int ladc_num = -1;
     if (num_remote_seps == 0){
         ULOG_LITE("Remote Stream Endpoints not discovered yet, please discover stream endpoints first\n");
@@ -269,13 +401,14 @@ static uint8_t ldac_configure(void){
     media_codec_config_data[3] = 0x0;  // A2DP_LDAC_VENDOR_ID 0x0000012D
     media_codec_config_data[4] = 0xAA;
     media_codec_config_data[5] = 0x0;  // A2DP_LDAC_CODEC_ID 0x00AA
-    /* LDAC 按耳机能力选最高可用采样率；随后固件请求 PC 切到该格式，
-       S31 不做任何重采样。 */
-    if (ldac_sink_rates & 0x04U)      media_codec_config_data[6] = 0x04; /* 96k */
-    else if (ldac_sink_rates & 0x08U) media_codec_config_data[6] = 0x08; /* 88.2k */
-    else if (ldac_sink_rates & 0x10U) media_codec_config_data[6] = 0x10; /* 48k */
-    else if (ldac_sink_rates & 0x20U) media_codec_config_data[6] = 0x20; /* 44.1k */
-    else                              media_codec_config_data[6] = 0x10; /* fallback 48k */
+    /* 采样率不超过 TUI 报告的 USB 源上限；未手动选择时取 sink 支持的最高值。 */
+    const uint32_t ldac_rate = ldac_choose_rate(ldac_sink_rates);
+    if (ldac_rate == 0U) {
+        ULOG_LITE("LDAC: no usable rate for sink 0x%02x\n", ldac_sink_rates);
+        return 1;
+    }
+    media_codec_config_data[6] = ldac_hz_to_rate_bit(ldac_rate);
+    ldac_configuration.pcm_bytes = (ldac_choose_bits() == 24U) ? 3U : 2U;
     media_codec_config_data[7] = 0x01; // A2DP_LDAC_CHANNEL_MODE_STEREO
     media_codec_config_len = 8;
 
@@ -300,11 +433,12 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     ldac_configuration.sampling_frequency = convert_ldac_sampling_frequency(codec_info[6]);
     ldac_configuration.channel_mode = codec_info[7];
     ldac_configuration.num_channels = 2;
-    /* LDAC 走 S24；PC 负责把任意源格式重采样成 S24。 */
-    ldac_configuration.pcm_bytes = 3U;
+    /* 位深在 configure 阶段按用户设置/USB 上限确定，A2DP 配置里没有位深字段。 */
 
-    ULOG_LITE("A2DP Source: Received LDAC configuration! Sampling frequency: %d, channel mode: %d channels: %d\n",
-            ldac_configuration.sampling_frequency, ldac_configuration.channel_mode, ldac_configuration.num_channels);
+    ULOG_LITE("A2DP Source: Received LDAC configuration! Sampling frequency: %d, %u-bit, channel mode: %d channels: %d\n",
+            ldac_configuration.sampling_frequency,
+            (unsigned)(ldac_configuration.pcm_bytes * 8U),
+            ldac_configuration.channel_mode, ldac_configuration.num_channels);
 
     s_enc_active = false;
     vTaskDelay(pdMS_TO_TICKS(5));
@@ -378,7 +512,8 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     // MQ -> audio_timer_interval <= 10
     audio_timer_interval = 1;
     set_current_sample_rate(ldac_configuration.sampling_frequency);
-    usb_audio_request_format((uint32_t)ldac_configuration.sampling_frequency, 24U);
+    usb_audio_request_format((uint32_t)ldac_configuration.sampling_frequency,
+                             (ldac_configuration.pcm_bytes == 3U) ? 24U : 16U);
     ULOG_LITE("current LDAC sampling rate is %d \n", get_current_sample_rate());
 
     /* 每 slot 128 sample/ch；位深跟随 USB 16/24-bit。 */
