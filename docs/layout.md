@@ -64,7 +64,7 @@ ESP-IDF 的 Build/Flash 按钮要求 VS Code 的当前工作区文件夹就是 I
 
 ## 模块和核心
 
-- normal 模式：Controller、BTstack 和全部编码任务在 CPU1；LHDC 最高 500 kbps；USB、控制台、设置和 LED 在 CPU0。
-- lhdc-high 模式：Controller 和 BTstack 在 CPU0；只运行 LHDC 900/1000 编码任务，编码在 CPU1。
+- 统一双核布局：Controller、BTstack 与 SBC/AAC/AAC-ELD/LDAC 编码任务都在 CPU1；LHDC @192k（16/24bit，所有码率）的编码任务自动单独放在 CPU0；96k/48k 的 LHDC（含 900/1000）与 Controller、BTstack 同在 CPU1；USB、控制台、设置和 LED 在 CPU0。
+- LHDC 192k/24、900/1000 kbps 在统一布局下始终可用，不再区分 normal / lhdc-high 模式。
 - 编码任务：`sbc_enc`、`aac_enc`、`eld_enc`、`ldac_enc`、`lhdc_enc`，优先级 6。
 - BTstack 任务优先级 10；USB 任务优先级 7。
