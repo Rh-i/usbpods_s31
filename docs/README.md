@@ -6,5 +6,4 @@
   - [benchmarks/airpods-48k.md](benchmarks/airpods-48k.md)
   - [benchmarks/wf1000xm4-ldac-96k.md](benchmarks/wf1000xm4-ldac-96k.md)
 - 蓝牙调试记录：[debug/S31-BT-debug.md](debug/S31-BT-debug.md)
-- 编码规范评审：[reviews/编码规范评审.md](reviews/编码规范评审.md)
 - 历史资料：[archive/](archive/)

@@ -1,6 +1,6 @@
 /**
  * @file pair_slots.c
- * @brief 4 个固定耳机槽位的持久化表（独立 NVS key，零迁移）
+ * @brief 4 个固定耳机槽位的持久化表（独立 NVS key；音频表 v2 支持 LHDC 格式）
  */
 
 #include "pair_slots.h"
@@ -21,7 +21,24 @@
 #define PAIR_SLOTS_MAGIC     0x534C5453U /* 'SLTS' */
 #define PAIR_SLOTS_VERSION   1U
 #define PAIR_AUDIO_MAGIC     0x534C4155U /* 'SLUA' */
-#define PAIR_AUDIO_VERSION   1U
+#define PAIR_AUDIO_VERSION   2U
+
+typedef struct __attribute__((packed))
+{
+    uint8_t codec_dis;
+    uint8_t ldac_quality;
+    uint8_t lhdc_rate;
+    uint8_t tx_mode;
+    int8_t  tx_dbm;
+} pair_slot_audio_v1_t;
+
+typedef struct __attribute__((packed))
+{
+    uint32_t              magic;
+    uint8_t               version;
+    uint8_t               reserved[3];
+    pair_slot_audio_v1_t  slot[PAIR_SLOT_COUNT];
+} pair_audio_table_v1_t;
 
 typedef struct __attribute__((packed))
 {
@@ -163,7 +180,7 @@ void pair_slots_audio_defaults(pair_slot_audio_t *out)
     }
     memset(out, 0, sizeof(*out));
     out->ldac_quality = 2U;   /* 660 kbps */
-    out->lhdc_rate    = 0U;   /* auto: 400 @48k, 900 @96/192k */
+    out->lhdc_rate    = 0U;   /* auto: normal 500, lhdc-high 900 */
     out->tx_mode      = 1U;   /* fixed */
     out->tx_dbm       = 18;
 }
@@ -195,14 +212,38 @@ static bool save_audio(void)
 static void load_audio(void)
 {
     size_t len = sizeof(s_audio);
-    if (nvs_get_blob(s_nvs, PAIR_AUDIO_KEY, &s_audio, &len) != ESP_OK ||
-        len != sizeof(s_audio) ||
-        s_audio.magic != PAIR_AUDIO_MAGIC ||
-        s_audio.version != PAIR_AUDIO_VERSION)
+    if (nvs_get_blob(s_nvs, PAIR_AUDIO_KEY, &s_audio, &len) == ESP_OK &&
+        len == sizeof(s_audio) &&
+        s_audio.magic == PAIR_AUDIO_MAGIC &&
+        s_audio.version == PAIR_AUDIO_VERSION)
     {
-        audio_set_defaults();
-        (void)save_audio();
+        return;
     }
+
+    pair_audio_table_v1_t old;
+    size_t old_len = sizeof(old);
+    if (nvs_get_blob(s_nvs, PAIR_AUDIO_KEY, &old, &old_len) == ESP_OK &&
+        old_len == sizeof(old) &&
+        old.magic == PAIR_AUDIO_MAGIC &&
+        old.version == 1U)
+    {
+        memset(&s_audio, 0, sizeof(s_audio));
+        s_audio.magic   = PAIR_AUDIO_MAGIC;
+        s_audio.version = PAIR_AUDIO_VERSION;
+        for (uint8_t i = 0; i < PAIR_SLOT_COUNT; ++i)
+        {
+            s_audio.slot[i].codec_dis    = old.slot[i].codec_dis;
+            s_audio.slot[i].ldac_quality = old.slot[i].ldac_quality;
+            s_audio.slot[i].lhdc_rate    = old.slot[i].lhdc_rate;
+            s_audio.slot[i].tx_mode      = old.slot[i].tx_mode;
+            s_audio.slot[i].tx_dbm       = old.slot[i].tx_dbm;
+        }
+        (void)save_audio();
+        return;
+    }
+
+    audio_set_defaults();
+    (void)save_audio();
 }
 
 static bool save_to_nvs(void)

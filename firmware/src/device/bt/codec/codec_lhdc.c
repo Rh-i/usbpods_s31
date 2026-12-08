@@ -41,6 +41,7 @@
 #include "service/log/usbpods_log.h"
 #include "service/mode/bt_core_mode.h"
 #include "service/settings/settings.h"
+#include "service/settings/pair_slots.h"
 
 #define LHDC_VENDOR_ID  0x0000053A
 #define LHDC_CODEC_ID   0x4C35
@@ -69,9 +70,111 @@ static uint32_t lhdc_frame_samples = LHDC_DEFAULT_FRAME_SAMPLES;
 static uint32_t lhdc_rate_hz       = 48000U;
 static uint8_t  lhdc_slot_bytes    = 2U;   /* 2 = S16, 3 = S24 */
 
+static bool lhdc_high_mode(void)
+{
+    return bt_core_mode_is_high(bt_core_mode_load());
+}
+
+static uint8_t lhdc_pref_hz_code(void)
+{
+    pair_slot_audio_t cfg;
+    const uint8_t slot = pair_slots_cur();
+    if (slot != 0U && pair_slots_audio_get(slot, &cfg)) return cfg.lhdc_hz;
+    return 0U;
+}
+
+static uint8_t lhdc_pref_bits_code(void)
+{
+    pair_slot_audio_t cfg;
+    const uint8_t slot = pair_slots_cur();
+    if (slot != 0U && pair_slots_audio_get(slot, &cfg)) return cfg.lhdc_bits;
+    return 0U;
+}
+
+static uint32_t lhdc_hz_code_to_hz(uint8_t code)
+{
+    switch (code)
+    {
+        case 1: return 44100U;
+        case 2: return 48000U;
+        case 3: return 96000U;
+        case 4: return 192000U;
+        default: return 0U;
+    }
+}
+
+static uint8_t lhdc_bits_code_to_bits(uint8_t code)
+{
+    switch (code)
+    {
+        case 1: return 16U;
+        case 2: return 24U;
+        default: return 0U;
+    }
+}
+
+static void lhdc_host_cap(uint32_t *rate, uint8_t *bits)
+{
+    uint32_t r = 0U;
+    uint8_t  b = 0U;
+    if (!a2dp_source_get_usb_cap(&r, &b))
+    {
+        usb_audio_get_format(&r, &b, NULL);
+        if (r == 0U) r = 48000U;
+        if (b == 0U) b = 24U;
+    }
+    *rate = r;
+    *bits = b;
+}
+
+static uint32_t lhdc_highest_rate_le(uint32_t cap)
+{
+    if (cap == 0U || cap >= 192000U) return 192000U;
+    if (cap >= 96000U) return 96000U;
+    if (cap >= 48000U) return 48000U;
+    if (cap >= 44100U) return 44100U;
+    return 0U;
+}
+
+static uint8_t lhdc_highest_bits_le(uint8_t cap)
+{
+    return (cap >= 24U) ? 24U : 16U;
+}
+
+static uint32_t lhdc_expected_hz(void)
+{
+    uint32_t cap_rate;
+    uint8_t  cap_bits;
+    lhdc_host_cap(&cap_rate, &cap_bits);
+    const uint8_t pref = lhdc_pref_hz_code();
+    uint32_t hz = (pref != 0U) ? lhdc_hz_code_to_hz(pref) :
+                  (lhdc_high_mode() ? 192000U : 0U);
+    if (hz != 0U && hz > cap_rate) hz = lhdc_highest_rate_le(cap_rate);
+    if (hz == 0U && lhdc_high_mode()) hz = lhdc_highest_rate_le(cap_rate);
+    return hz;
+}
+
+static uint8_t lhdc_expected_bits(void)
+{
+    uint32_t cap_rate;
+    uint8_t  cap_bits;
+    lhdc_host_cap(&cap_rate, &cap_bits);
+    const uint8_t pref = lhdc_pref_bits_code();
+    uint8_t bits = (pref != 0U) ? lhdc_bits_code_to_bits(pref) :
+                   (lhdc_high_mode() ? 24U : 0U);
+    if (bits != 0U && bits > cap_bits) bits = lhdc_highest_bits_le(cap_bits);
+    if (bits == 0U && lhdc_high_mode()) bits = lhdc_highest_bits_le(cap_bits);
+    return bits;
+}
+
+static void lhdc_high_reset_if_needed(void)
+{
+    if (lhdc_high_mode()) bt_core_mode_reset_normal();
+}
+
 /* ---- core1 独立编码任务 + 已编码包队列 --------------------------------
  * 192k/900kbps 的 FFT 在 BTstack 任务里会把 CPU 跑满并饿死 HCI，USB
- * slot 随之溢出。编码固定在 core1，lhdc 模式下 BTstack 在 core0，
+ * slot 随之溢出。编码固定在 core1，lhdc-high 模式下 BTstack 在 core0，
  * BTstack 只从包队列取包发送。 */
 #define LHDC_PKT_QUEUE  8
 #define LHDC_PKT_MAX    1200
@@ -105,32 +208,41 @@ static void lhdc_encoder_task(void *arg);
 static volatile uint8_t lhdc_pending_rate;   /* 0 = nothing requested */
 
 void codec_lhdc_request_rate(uint8_t r){
-    if (r >= 1 && r <= 4) lhdc_pending_rate = r;   /* 4 = 900 kbps */
+    if (r >= 1 && r <= 5) lhdc_pending_rate = r;   /* 4 = 900, 5 = 1000 */
 }
 
 /* Persisted choice → bitrate table index.
- * [64,160,192,256,320,400,500,900,...] — 3=256, 5=400, 6=500, 7=900.
- * The zero-fill default (400) is too thin for 96/192 k, so those rates
- * auto-promote to 900 unless the user explicitly picked a lower tier. */
-static uint8_t lhdc_bitrate_index_for(uint32_t rate){
-    switch (settings()->lhdc_rate){
+ * [64,160,192,256,320,400,500,900,1000] — 3=256, 5=400, 6=500, 7=900, 8=1000.
+ * normal is capped at 500 kbps; lhdc-high only accepts 900/1000. */
+static uint8_t lhdc_bitrate_index_for(uint32_t rate)
+{
+    (void)rate;
+    const uint8_t setting = settings()->lhdc_rate;
+    if (lhdc_high_mode())
+    {
+        return (setting == 5U) ? 8U : 7U;
+    }
+    switch (setting)
+    {
         case 1:  return 3;    /* 256 kbps */
-        case 2:  return 5;    /* 400 kbps (explicit) */
+        case 2:  return 5;    /* 400 kbps */
         case 3:  return 6;    /* 500 kbps */
-        case 4:  return 7;    /* 900 kbps */
-        case 5:  return 8;    /* 1000 kbps */
-        default: return (rate >= 96000U) ? 7 : 5;   /* 96/192k 默认 900 kbps */
+        default: return 6;    /* normal 上限 500；旧 900/1000 设置也收敛到 500 */
     }
 }
 
-int codec_lhdc_setting_kbps(void){
-    switch (settings()->lhdc_rate){
+int codec_lhdc_setting_kbps(void)
+{
+    if (lhdc_high_mode())
+    {
+        return (settings()->lhdc_rate == 5U) ? 1000 : 900;
+    }
+    switch (settings()->lhdc_rate)
+    {
         case 1:  return 256;
         case 2:  return 400;
         case 3:  return 500;
-        case 4:  return 900;
-        case 5:  return 1000;
-        default: return (lhdc_rate_hz >= 96000U) ? 900 : 400;
+        default: return 500;
     }
 }
 
@@ -141,7 +253,7 @@ int codec_lhdc_setting_mode_kbps(void){
         case 3:  return 500;
         case 4:  return 900;
         case 5:  return 1000;
-        default: return 0;   /* auto: 400 at 48k, 900 at 96/192k */
+        default: return 0;
     }
 }
 
@@ -230,23 +342,107 @@ static uint8_t lhdc_hz_to_rate_bit(uint32_t hz){
     }
 }
 
-/* Pick the highest native LHDC rate the sink advertises.  The PC is asked
-   to resample its output to this rate; S31 never touches the sample rate. */
-static uint32_t lhdc_choose_rate(uint8_t sink_rates){
-    if (sink_rates & 0x01U) return 192000U;
-    if (sink_rates & 0x04U) return 96000U;
-    if (sink_rates & 0x10U) return 48000U;
-    if (sink_rates & 0x20U) return 44100U;
+/* 能力公告按槽位设置和主机实际上限生成：没有显式选择时公告所有
+   <= 上限的 rate/bit；显式选择时只公告该组合。 */
+static void lhdc_update_capabilities(void)
+{
+    uint32_t cap_rate;
+    uint8_t  cap_bits;
+    lhdc_host_cap(&cap_rate, &cap_bits);
+
+    const uint8_t pref_hz   = lhdc_pref_hz_code();
+    const uint8_t pref_bits = lhdc_pref_bits_code();
+    uint8_t rate_byte = 0U;
+    if (pref_hz != 0U)
+    {
+        uint32_t hz = lhdc_hz_code_to_hz(pref_hz);
+        if (hz > cap_rate) hz = lhdc_highest_rate_le(cap_rate);
+        rate_byte = lhdc_hz_to_rate_bit(hz);
+    }
+    else
+    {
+        if (cap_rate >= 44100U) rate_byte |= 0x20U;
+        if (cap_rate >= 48000U) rate_byte |= 0x10U;
+        if (cap_rate >= 96000U) rate_byte |= 0x04U;
+        if (cap_rate >= 192000U) rate_byte |= 0x01U;
+    }
+
+    uint8_t fmt_byte = 0U;
+    if (pref_bits != 0U)
+    {
+        uint8_t bits = lhdc_bits_code_to_bits(pref_bits);
+        if (bits > cap_bits) bits = lhdc_highest_bits_le(cap_bits);
+        fmt_byte = (bits == 24U) ? 0x02U : 0x04U;
+    }
+    else
+    {
+        if (cap_bits >= 16U) fmt_byte |= 0x04U;
+        if (cap_bits >= 24U) fmt_byte |= 0x02U;
+    }
+    media_lhdc_codec_capabilities[6] = rate_byte;
+    media_lhdc_codec_capabilities[7] = fmt_byte;
+}
+
+/* 选择采样率：用户显式选择优先，但不超过 TUI 报告的 USB 源上限；
+   未选择时取 sink 支持且不超过上限的最高采样率。 */
+static uint32_t lhdc_choose_rate(uint8_t sink_rates)
+{
+    uint32_t cap_rate;
+    uint8_t  cap_bits;
+    lhdc_host_cap(&cap_rate, &cap_bits);
+    const uint8_t pref = lhdc_pref_hz_code();
+    uint32_t hz = 0U;
+
+    if (pref != 0U)
+    {
+        hz = lhdc_hz_code_to_hz(pref);
+        if (hz > cap_rate) hz = lhdc_highest_rate_le(cap_rate);
+        const uint8_t bit = lhdc_hz_to_rate_bit(hz);
+        return (bit != 0U && (sink_rates & bit) != 0U) ? hz : 0U;
+    }
+
+    if (lhdc_high_mode())
+    {
+        hz = lhdc_highest_rate_le(cap_rate);
+        const uint8_t bit = lhdc_hz_to_rate_bit(hz);
+        return (bit != 0U && (sink_rates & bit) != 0U) ? hz : 0U;
+    }
+
+    if (cap_rate >= 192000U && (sink_rates & 0x01U)) return 192000U;
+    if (cap_rate >= 96000U && (sink_rates & 0x04U)) return 96000U;
+    if (cap_rate >= 48000U && (sink_rates & 0x10U)) return 48000U;
+    if (cap_rate >= 44100U && (sink_rates & 0x20U)) return 44100U;
     return 0U;
 }
 
-static uint8_t lhdc_choose_bits(uint8_t sink_fmt){
-    if (sink_fmt & 0x02U) return 24U;
-    if (sink_fmt & 0x04U) return 16U;
-    return 0U;
+static uint8_t lhdc_choose_bits(uint8_t sink_fmt)
+{
+    uint32_t cap_rate;
+    uint8_t  cap_bits;
+    lhdc_host_cap(&cap_rate, &cap_bits);
+    const uint8_t pref = lhdc_pref_bits_code();
+    uint8_t bits = 0U;
+
+    if (pref != 0U)
+    {
+        bits = lhdc_bits_code_to_bits(pref);
+        if (bits > cap_bits) bits = lhdc_highest_bits_le(cap_bits);
+    }
+    else if (lhdc_high_mode())
+    {
+        bits = lhdc_highest_bits_le(cap_bits);
+    }
+    else
+    {
+        bits = (cap_bits >= 24U) ? 24U : 16U;
+    }
+
+    const uint8_t bit = (bits == 24U) ? 0x02U : 0x04U;
+    return ((sink_fmt & bit) != 0U) ? bits : 0U;
 }
 
 static uint8_t lhdc_configure(void){
+    lhdc_update_capabilities();
     if (stream_endpoint_lhdc == NULL) {
         stream_endpoint_lhdc = a2dp_source_create_stream_endpoint(
             AVDTP_AUDIO, AVDTP_CODEC_NON_A2DP,
@@ -433,6 +629,20 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
         ULOG_LITE("LHDC: configuration has no usable rate (0x%02x) — ignoring\n", codec_info[6]);
         return;
     }
+    if (lhdc_high_mode())
+    {
+        const uint32_t want_hz   = lhdc_expected_hz();
+        const uint8_t  want_bits = lhdc_expected_bits();
+        if ((want_hz != 0U && rate != want_hz) ||
+            (want_bits != 0U && bits != want_bits))
+        {
+            ULOG_ERR("lhdc-high format mismatch: %lu/%u, want %lu/%u\n",
+                     (unsigned long)rate, (unsigned)bits,
+                     (unsigned long)want_hz, (unsigned)want_bits);
+            lhdc_high_reset_if_needed();
+            return;
+        }
+    }
     ULOG_LITE("A2DP Source: Received LHDC V5 configuration! rate 0x%02x fmt 0x%02x ver 0x%02x\n",
            codec_info[6], codec_info[7], codec_info[8]);
 
@@ -456,6 +666,7 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
     if (lhdcv5BT_get_handle(LHDC_VERSION_1, &handleLHDC) != LHDC_FRET_SUCCESS || handleLHDC == NULL) {
         ULOG_LITE("LHDC: failed to get encoder handle\n");
         if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
+        lhdc_high_reset_if_needed();
         return;
     }
     if (lhdcv5BT_init_encoder(handleLHDC, rate, bits == 24U ? LHDCBT_SMPL_FMT_S24 : LHDCBT_SMPL_FMT_S16,
@@ -465,6 +676,7 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
         lhdcv5BT_free_handle(handleLHDC);
         handleLHDC = NULL;
         if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
+        lhdc_high_reset_if_needed();
         return;
     }
 
@@ -475,6 +687,7 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
         lhdcv5BT_free_handle(handleLHDC);
         handleLHDC = NULL;
         if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
+        lhdc_high_reset_if_needed();
         return;
     }
     lhdc_frame_samples = block;

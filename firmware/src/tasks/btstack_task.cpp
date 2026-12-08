@@ -3,7 +3,7 @@
  * @brief BTstack run loop 任务
  *
  * 所有 BTstack API 必须在这个任务里调用。任务核心由 bt_core_mode 选择：
- * normal 模式在 CPU1，lhdc 模式在 CPU0。
+ * normal 模式在 CPU1，lhdc-high 模式在 CPU0。
  */
 
 #include "tasks/task.hpp"

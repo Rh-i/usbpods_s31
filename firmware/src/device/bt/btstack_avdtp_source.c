@@ -23,6 +23,8 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+
+#include "esp_system.h"
 #include "freertos/task.h"
 
 #include "btstack_tlv.h"
@@ -36,10 +38,12 @@
 
 #include "bsp/led_mode.h"
 #include "device/usb/uac2.h"
+#include "esp_timer.h"
 #include "service/settings/bt_volume.h"
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
 #include "service/settings/tx_power.h"
+#include "service/mode/bt_core_mode.h"
 #include "service/system/pico_compat.h"
 
 /* ==================== 全局状态（a2dp_engine.h 约定） ==================== */
@@ -84,6 +88,9 @@ AACENC_InfoStruct aacinf;
 /* ==================== 本地状态 ==================== */
 
 static int               s_current_sample_rate = 48000;
+static volatile uint32_t s_usb_cap_rate;
+static volatile uint8_t  s_usb_cap_bits;
+static volatile int64_t  s_usb_cap_us;
 static volatile bool     s_usb_streaming;
 static volatile uint32_t s_last_usb_pcm_ms;
 volatile bool            s_streaming;
@@ -391,6 +398,29 @@ int get_current_sample_rate(void)
     return s_current_sample_rate;
 }
 
+void a2dp_source_set_usb_cap(uint32_t rate, uint8_t bits)
+{
+    if (rate != 0U && bits != 0U)
+    {
+        s_usb_cap_rate = rate;
+        s_usb_cap_bits = bits;
+        s_usb_cap_us   = esp_timer_get_time();
+    }
+}
+
+bool a2dp_source_get_usb_cap(uint32_t *rate, uint8_t *bits)
+{
+    const int64_t now = esp_timer_get_time();
+    if (s_usb_cap_rate == 0U || s_usb_cap_bits == 0U ||
+        now - s_usb_cap_us > 5000000LL)
+    {
+        return false;
+    }
+    if (rate != NULL) *rate = s_usb_cap_rate;
+    if (bits != NULL) *bits = s_usb_cap_bits;
+    return true;
+}
+
 void set_current_sample_rate(int hz)
 {
     s_current_sample_rate = hz;
@@ -551,6 +581,14 @@ void set_next_capablity_and_start_stream(void)
     }
 
     ULOG_LITE("A2DP: no usable codec for this peer\n");
+    if (bt_core_mode_is_high(bt_core_mode_load()))
+    {
+        /* lhdc-high 只有 LHDC。耳机不接受当前格式或码率时，
+           自动写回 normal 并重启，由 normal 的 AAC/SBC 兜底。 */
+        ULOG_ERR("lhdc-high: no LHDC stream, reset to normal mode\n");
+        emit_event("EVT STATE state=normal-reset");
+        bt_core_mode_reset_normal();
+    }
 }
 
 void avdtp_source_establish_stream(void)

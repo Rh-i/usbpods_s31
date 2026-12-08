@@ -114,10 +114,11 @@ typedef struct __attribute__((packed)) {
                                                compat). SBC is the mandatory
                                                baseline and cannot be disabled.
                                                Applies at the next connection. */
-    uint8_t lhdc_rate;                      /* LHDC V5 bitrate: 0/2 = 400 kbps
-                                               (default; zero-fill compat),
-                                               1 = 256, 3 = 500. Retuned live
-                                               on a running stream. */
+    uint8_t lhdc_rate;                      /* LHDC V5 bitrate: 0 = auto,
+                                               1 = 256, 2 = 400, 3 = 500,
+                                               4 = 900, 5 = 1000. normal
+                                               caps at 500; lhdc-high uses
+                                               900/1000. Retuned live. */
     uint8_t hfp_en;                         /* 1 = run the HFP-AG battery SLC.
                                                0 = OFF, and off is the DEFAULT
                                                on purpose - the polarity is

@@ -53,7 +53,10 @@ STATE_LABELS = {
 
 CODEC_ORDER = ("LDAC", "LHDC", "AAC-ELD", "AAC", "SBC")
 LDAC_MODES = ("auto", 330, 660, 990)
-LHDC_MODES = ("auto", 256, 400, 500, 900, 1000)
+LHDC_MODES_NORMAL = ("auto", 256, 400, 500)
+LHDC_MODES_HIGH = ("auto", 900, 1000)
+LHDC_HZ_MODES = ("auto", 44100, 48000, 96000, 192000)
+LHDC_BITS_MODES = ("auto", 16, 24)
 TX_MODES = ("auto", 4, 8, 12, 14, 18)
 
 
@@ -78,7 +81,7 @@ class App:
         self.focus = "slots"          # slots | settings | scan
         self.slot_sel = 1
         self.scan_sel = 0
-        self.settings_sel = 0         # 0..3 codec, 4 TX
+        self.settings_sel = 0         # 0..4 codec, 5 TX, 6 LHDC hz, 7 LHDC bits
         self.pair_target = 0
         self.pending_confirm: str | None = None
         self.pending_pair: tuple[int, str, str] | None = None
@@ -107,13 +110,17 @@ class App:
         self.host_vol_poll_at = 0.0
 
         self.tx_mode: str | int = "auto"   # current ACL power, from metrics
-        self.slot_cfg = {"codec_dis": 0, "ldac": 660, "lhdc": "auto", "tx": 18}
+        self.slot_cfg = {"codec_dis": 0, "ldac": 660, "lhdc": "auto",
+                         "lhdc_hz": "auto", "lhdc_bits": "auto", "tx": 18}
         self.slot_cfg_slot = 0
         self.mem = {"int_used": 0, "int_total": 0, "int_largest": 0,
                     "ps_used": 0, "ps_total": 0}
         self.nvs = {"used": 0, "free": 0, "total": 0}
         self.last_usbreq: tuple[int, int] | None = None
         self.last_usbreq_at = 0.0
+        self.host_cap: tuple[int, int] | None = None
+        self.host_cap_at = 0.0
+        self.host_cap_sent_at = 0.0
 
     # ---- 串口 ----
     def connect(self) -> bool:
@@ -327,6 +334,10 @@ class App:
                     self.slot_cfg[key] = int(raw)
                 except ValueError:
                     pass
+        for key in ("lhdc_hz", "lhdc_bits"):
+            raw = kv.get(key, "auto")
+            self.slot_cfg[key] = "auto" if raw == "auto" else (
+                int(raw) if raw.isdigit() else "auto")
 
     def _parse_txpower(self, text: str) -> None:
         value = text.split()[0] if text.split() else ""
@@ -351,6 +362,10 @@ class App:
             self.kbps = int(kv.get("kbps", "0"))
             self.req_rate = int(kv.get("req_rate", "0"))
             self.req_bits = int(kv.get("req_bits", "0"))
+            if "cap_rate" in kv and "cap_bits" in kv:
+                cr, cb = int(kv["cap_rate"]), int(kv["cap_bits"])
+                if cr > 0 and cb > 0:
+                    self.host_cap = (cr, cb)
             if (self.req_rate and self.codec_rate == self.req_rate and
                     (self.codec_bits == self.req_bits or self.codec_bits == 0) and
                     (self.usb_rate != self.req_rate or
@@ -376,6 +391,91 @@ class App:
                 if str(props.get("media.class", "")).startswith("Audio/Sink"):
                     return int(obj["id"])
         return None
+
+    @staticmethod
+    def _format_bits(fmt: str) -> int:
+        fmt = fmt.upper()
+        if "S16" in fmt:
+            return 16
+        return 24   # S24/S32/F32/F64：UAC2 实际按 24-bit 发送
+
+    def _detect_host_cap(self) -> tuple[int, int] | None:
+        """当前输出流能直接送出的最高 rate/bit；无源流时用当前 USB 格式。"""
+        if not shutil.which("pw-dump"):
+            return None
+        try:
+            out = subprocess.run(["pw-dump"], timeout=3, check=False,
+                                 capture_output=True, text=True)
+            data = json.loads(out.stdout or "[]")
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            return None
+        sink_id = None
+        sink_name = ""
+        for obj in data:
+            if obj.get("type") != "PipeWire:Interface:Node":
+                continue
+            props = obj.get("info", {}).get("props", {})
+            name = str(props.get("node.name", ""))
+            desc = str(props.get("node.description", ""))
+            if (("USBPods" in name or "USBPods" in desc) and
+                    str(props.get("media.class", "")).startswith("Audio/Sink")):
+                sink_id = int(obj["id"])
+                sink_name = name
+                break
+        cap_rate = 0
+        cap_bits = 0
+        if sink_id is not None:
+            for obj in data:
+                if obj.get("type") != "PipeWire:Interface:Node":
+                    continue
+                info = obj.get("info", {})
+                props = info.get("props", {})
+                if str(props.get("media.class", "")) != "Stream/Output/Audio":
+                    continue
+                if info.get("state") != "running":
+                    continue
+                try:
+                    driver_id = int(props.get("node.driver-id", -1))
+                except (TypeError, ValueError):
+                    driver_id = -1
+                if (driver_id != sink_id and
+                        str(props.get("target.object", "")) != sink_name):
+                    continue
+                enum = info.get("params", {}).get("EnumFormat", [])
+                for fmt in enum:
+                    try:
+                        rate = int(fmt.get("rate", 0))
+                    except (TypeError, ValueError):
+                        rate = 0
+                    if rate <= 0:
+                        continue
+                    bits = self._format_bits(str(fmt.get("format", "")))
+                    cap_rate = max(cap_rate, rate)
+                    cap_bits = max(cap_bits, bits)
+                    break   # EnumFormat 第一项是当前流格式
+        if cap_rate <= 0:
+            return None
+        if cap_bits <= 0:
+            cap_bits = 24
+        return cap_rate, cap_bits
+
+    def _poll_host_cap(self) -> None:
+        now = time.time()
+        if now < self.host_cap_at:
+            return
+        self.host_cap_at = now + 2.0
+        cap = self._detect_host_cap()
+        if cap is None:
+            return
+        # 固件 5 秒未收到刷新会退回当前 USB 格式，因此即使值不变也要续期。
+        if cap == self.host_cap and now - self.host_cap_sent_at < 3.0:
+            return
+        changed = cap != self.host_cap
+        self.host_cap = cap
+        self.host_cap_sent_at = now
+        self.send(f"usbcap {cap[0]} {cap[1]}")
+        if changed:
+            self.log(f"USB 源上限 {cap[0] // 1000}k/{cap[1]}bit，LHDC 不会超过它")
 
     def _apply_host_rate(self, rate: int, bits: int) -> None:
         now = time.time()
@@ -628,6 +728,8 @@ class App:
         return set(self.slots[self.slot_sel].get("caps", set()))
 
     def codec_supported(self, name: str) -> bool:
+        if self.bt_mode == "lhdc-high":
+            return name == "LHDC"
         if name == "SBC":
             return True
         caps = self.slot_caps()
@@ -644,7 +746,10 @@ class App:
             self.send(f"slotcfg {self.slot_sel}")
             return
         if self.settings_sel >= 5:
-            self.cycle_tx()
+            self.cycle_selected()
+            return
+        if self.bt_mode == "lhdc-high":
+            self.log("lhdc-high 只使用 LHDC，编码开关不生效")
             return
         name = CODEC_ORDER[self.settings_sel]
         if name == "SBC":
@@ -671,14 +776,14 @@ class App:
             self.send(f"slotcfg {self.slot_sel}")
             return
         if self.settings_sel >= 5:
-            self.cycle_tx(step)
+            self.cycle_selected(step)
             return
         name = CODEC_ORDER[self.settings_sel]
         if name == "LDAC":
             modes = LDAC_MODES
             key = "ldac"
         elif name == "LHDC":
-            modes = LHDC_MODES
+            modes = LHDC_MODES_HIGH if self.bt_mode == "lhdc-high" else LHDC_MODES_NORMAL
             key = "lhdc"
         else:
             return
@@ -694,6 +799,40 @@ class App:
         self.refresh_codecs_at = time.time() + 0.4
         self.log(f"槽位 {self.slot_sel} {name} 码率 "
                  f"{'自动' if mode == 'auto' else str(mode) + ' kbps'}（运行中生效）")
+
+    def cycle_selected(self, step: int = 1) -> None:
+        if self.settings_sel == 5:
+            self.cycle_tx(step)
+        elif self.settings_sel == 6:
+            self.cycle_lhdc_format("lhdc_hz", LHDC_HZ_MODES, step)
+        elif self.settings_sel == 7:
+            self.cycle_lhdc_format("lhdc_bits", LHDC_BITS_MODES, step)
+
+    def lhdc_modes_for_cap(self, key: str, modes):
+        cap = self.host_cap
+        if not cap:
+            return list(modes)
+        limit = cap[0] if key == "lhdc_hz" else cap[1]
+        return [m for m in modes if m == "auto" or int(m) <= limit]
+
+    def cycle_lhdc_format(self, key: str, modes, step: int) -> None:
+        modes = self.lhdc_modes_for_cap(key, modes)
+        if self.slot_cfg_slot != self.slot_sel:
+            self.log(f"正在读取槽位 {self.slot_sel} 配置…")
+            self.send(f"slotcfg {self.slot_sel}")
+            return
+        current = self.slot_cfg.get(key, "auto")
+        try:
+            idx = modes.index(current)
+        except ValueError:
+            idx = 0
+        mode = modes[(idx + step) % len(modes)]
+        self.slot_cfg[key] = mode
+        arg = "auto" if mode == "auto" else str(mode)
+        self.send(f"slotcfg {self.slot_sel} {key} {arg}")
+        self.refresh_codecs_at = time.time() + 0.4
+        label = "采样率" if key == "lhdc_hz" else "位深"
+        self.log(f"槽位 {self.slot_sel} LHDC {label} {arg}（下次连接生效）")
 
     def cycle_tx(self, step: int = 1) -> None:
         if self.slot_cfg_slot != self.slot_sel:
@@ -723,13 +862,13 @@ class App:
             "断开：d；忘记：f（y 确认，会删链路密钥）；改名：r",
             "",
             "编码：Tab 进入右侧“编码/功率”面板",
-            "      ↑↓ 选行；Enter/空格 开关；←→ 改 LDAC/LHDC 码率",
-            "      SBC 固定；编码开关下次连接生效，码率运行中生效",
+            "      ↑↓ 选行；Enter/空格 开关；←→ 改 LDAC/LHDC 码率/格式",
+            "      LHDC 格式 auto 会跟随 USB 源流上限；手动可选不高于上限的值",
             "      每个槽位的编码设置独立保存，切耳机自动加载",
             "TX：面板最后一行，←→ 切换 自动/4/8/12/14/18 dBm",
             "    TX 功率只影响新连接，改完需要重新连接；按槽位保存",
             "音量：+ / - 每次调 5%（范围 0–100%，AVRCP 绝对音量）",
-            "蓝牙核心：b 切 normal(BTstack CPU1) / lhdc(BTstack CPU0)，重启生效",
+            "蓝牙核心：b 切 normal(BTstack CPU1) / lhdc-high(BTstack CPU0)，重启生效",
             "",
             "顶部内存：RAM/PSRAM 已用百分比；NVS 为配对/设置存储",
             "         “最大块”是内部 RAM 最大连续空闲块",
@@ -887,7 +1026,7 @@ class App:
                 text = f"{check} {name:<4}"
             attr = curses.A_REVERSE if selected else (curses.A_NORMAL if supported else curses.A_DIM)
             stdscr.addstr(r, sx, fit(text, width), attr)
-        # TX 行
+        # TX / LHDC 格式
         r = row + codec_rows
         if r < bottom:
             selected = self.focus == "settings" and self.settings_sel == 5
@@ -897,12 +1036,29 @@ class App:
             attr = curses.A_REVERSE if selected else curses.A_NORMAL
             stdscr.addstr(r, sx, fit(text, width), attr)
             r += 1
+        cap = self.host_cap
+        cap_hz = f"USB≤{cap[0] // 1000}k" if cap else "USB自动"
+        cap_bits = f"USB≤{cap[1]}bit" if cap else "USB自动"
         if r < bottom:
-            stdscr.addstr(r, sx, fit("Enter/空格 开关  ←/→ 码率/功率", width),
+            selected = self.focus == "settings" and self.settings_sel == 6
+            hz = self.slot_cfg.get("lhdc_hz", "auto")
+            text = f"LHDC 采样率  {hz}  ({cap_hz})"
+            attr = curses.A_REVERSE if selected else curses.A_NORMAL
+            stdscr.addstr(r, sx, fit(text, width), attr)
+            r += 1
+        if r < bottom:
+            selected = self.focus == "settings" and self.settings_sel == 7
+            bits = self.slot_cfg.get("lhdc_bits", "auto")
+            text = f"LHDC 位深  {bits}  ({cap_bits})"
+            attr = curses.A_REVERSE if selected else curses.A_NORMAL
+            stdscr.addstr(r, sx, fit(text, width), attr)
+            r += 1
+        if r < bottom:
+            stdscr.addstr(r, sx, fit("Enter/空格 开关  ←/→ 码率/格式/功率", width),
                           curses.A_DIM)
             r += 1
         if r < bottom:
-            stdscr.addstr(r, sx, fit("编码开关下次连接生效；码率运行中生效；TX 需新 ACL",
+            stdscr.addstr(r, sx, fit("编码开关和 LHDC 格式下次连接生效；码率运行中生效",
                                      width), curses.A_DIM)
 
     def _draw_scan(self, stdscr, top: int, sx: int, width: int,
@@ -975,7 +1131,7 @@ class App:
                 self.pair_scan()
             elif self.focus == "settings":
                 if self.settings_sel >= 5:
-                    self.cycle_tx(1)
+                    self.cycle_selected(1)
                 else:
                     self.toggle_codec()
             else:
@@ -1004,7 +1160,7 @@ class App:
             self._sync_host_volume(self.volume, force=True)
             self.log(f"音量 {self.volume}%")
         elif ch == "b":
-            want = "lhdc" if self.bt_mode == "normal" else "normal"
+            want = "lhdc-high" if self.bt_mode == "normal" else "normal"
             self.send(f"btmode {want}")
             self.log(f"BT 核心模式切到 {want}，设备重启")
         elif ch == "g":
@@ -1038,7 +1194,7 @@ class App:
             self.slot_cfg_slot = 0
             self.send(f"slotcfg {self.slot_sel}")
         elif self.focus == "settings":
-            self.settings_sel = min(5, max(0, self.settings_sel + step))
+            self.settings_sel = min(7, max(0, self.settings_sel + step))
         elif self.focus == "scan" and self.scan:
             self.scan_sel = min(len(self.scan) - 1, max(0, self.scan_sel + step))
 
@@ -1079,6 +1235,7 @@ class App:
                 self.connect()
 
             self._poll_host_volume()
+            self._poll_host_cap()
             if now - last_metrics > 2.0:
                 self.send("metrics")
                 last_metrics = now

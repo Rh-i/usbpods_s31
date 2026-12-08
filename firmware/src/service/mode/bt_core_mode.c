@@ -4,6 +4,10 @@
 #include <strings.h>
 
 #include "nvs.h"
+#include "service/settings/settings.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_system.h"
 
 #define BT_CORE_MODE_NS "usbpods"
 #define BT_CORE_MODE_KEY "btmode"
@@ -24,7 +28,7 @@ bt_core_mode_t bt_core_mode_load(void)
 
 const char *bt_core_mode_name(bt_core_mode_t mode)
 {
-    return (mode == BT_CORE_LHDC) ? "lhdc" : "normal";
+    return (mode == BT_CORE_LHDC) ? "lhdc-high" : "normal";
 }
 
 bool bt_core_mode_parse(const char *text, bt_core_mode_t *out)
@@ -35,7 +39,10 @@ bool bt_core_mode_parse(const char *text, bt_core_mode_t *out)
         *out = BT_CORE_NORMAL;
         return true;
     }
-    if (strcasecmp(text, "lhdc") == 0 || strcasecmp(text, "cpu0") == 0)
+    if (strcasecmp(text, "lhdc-high") == 0 ||
+        strcasecmp(text, "lhdc") == 0 ||
+        strcasecmp(text, "high") == 0 ||
+        strcasecmp(text, "cpu0") == 0)
     {
         *out = BT_CORE_LHDC;
         return true;
@@ -72,5 +79,19 @@ uint8_t bt_core_mode_eld_core(bt_core_mode_t mode)
 
 bool bt_core_mode_lhdc_enabled(bt_core_mode_t mode)
 {
+    (void)mode;
+    return true;
+}
+
+bool bt_core_mode_is_high(bt_core_mode_t mode)
+{
     return mode == BT_CORE_LHDC;
+}
+
+void bt_core_mode_reset_normal(void)
+{
+    (void)bt_core_mode_save(BT_CORE_NORMAL);
+    (void)settings_flush();
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
 }
