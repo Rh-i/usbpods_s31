@@ -38,7 +38,7 @@ static uint32_t s_eld_dbg_count;
    独立编码任务产出单 AU 包，BTstack 只搬运/发送。单 AU/包符合
    Apple “up to 3 frames per RTP”，也让 100 AU/s 的包率保持可控。 */
 #define ELD_PKT_QUEUE 8
-#define ELD_PKT_MAX   512
+#define ELD_PKT_MAX   1024
 typedef struct
 {
     uint16_t len;
@@ -220,78 +220,107 @@ static void aaceld_encoder_task(void *arg)
             continue;
         }
 
-        uint8_t slot_idx;
-        if (!audio_slot_pop(&slot_idx))
-        {
-            vTaskDelay(1);
-            continue;
-        }
-
-        if (s_eld_lock != NULL)
-        {
-            xSemaphoreTake(s_eld_lock, portMAX_DELAY);
-        }
-        if (!s_eld_active || handleAAC == NULL || aacinf.inputChannels == 0)
-        {
-            if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
-            audio_slot_release(slot_idx);
-            continue;
-        }
-
-        const unsigned samples = (aacinf.frameLength > 0)
-                                     ? (unsigned)aacinf.frameLength
-                                     : ELD_GRANULE_SAMPLES;
-        const unsigned required = samples * (unsigned)aacinf.inputChannels;
-        int out_size = (int)sizeof(out);
-        AACENC_BufDesc in_buf = {0}, out_buf = {0};
-        AACENC_InArgs in_args = {0};
-        AACENC_OutArgs out_args = {0};
-        int in_identifier = IN_AUDIO_DATA;
-        int in_size = (int)(required * sizeof(int16_t));
-        int in_elem_size = 2;
-        int out_identifier = OUT_BITSTREAM_DATA;
-        int out_elem_size = 1;
-        void *in_ptr = audio_slot_data(slot_idx);
-        void *out_ptr = out;
-
-        in_buf.numBufs = 1;
-        in_buf.bufs = &in_ptr;
-        in_buf.bufferIdentifiers = &in_identifier;
-        in_buf.bufSizes = &in_size;
-        in_buf.bufElSizes = &in_elem_size;
-        out_buf.numBufs = 1;
-        out_buf.bufs = &out_ptr;
-        out_buf.bufferIdentifiers = &out_identifier;
-        out_buf.bufSizes = &out_size;
-        out_buf.bufElSizes = &out_elem_size;
-        in_args.numInSamples = (INT)required;
-
-        const AACENC_ERROR err = aacEncEncode(handleAAC, &in_buf, &out_buf,
-                                              &in_args, &out_args);
-        audio_slot_release(slot_idx);
-
-        if (err != AACENC_OK || out_args.numOutBytes <= 0 ||
-            out_args.numOutBytes > (int)sizeof(out))
-        {
-            if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
-            if (err != AACENC_OK)
-            {
-                ULOG_ERR("AAC-ELD encode error %d\n", (int)err);
-            }
-            continue;
-        }
-
         uint8_t pkt[ELD_PKT_MAX];
-        const unsigned au = (unsigned)out_args.numOutBytes;
-        const uint16_t seq = s_eld_seq & 0x0FFFU;
-        s_eld_seq = (uint16_t)((s_eld_seq + 1U) & 0x0FFFU);
-        pkt[0] = (uint8_t)(0xB0U | ((seq >> 8) & 0x0FU));
-        pkt[1] = (uint8_t)(seq & 0xFFU);
-        pkt[2] = (uint8_t)(0x10U | ((au >> 8) & 0x0FU));
-        pkt[3] = (uint8_t)(au & 0xFFU);
-        memcpy(&pkt[4], out, au);
-        eld_pkt_push(pkt, (uint16_t)(4U + au), 1U);
-        if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
+        uint16_t len = 0U;
+        uint8_t frames = 0U;
+        const uint32_t batch_start = btstack_run_loop_get_time_ms();
+        const int max_payload = (media_tracker.max_media_payload_size > 0)
+                                    ? media_tracker.max_media_payload_size
+                                    : 1000;
+
+        while (frames < 3U)
+        {
+            uint8_t slot_idx;
+            if (!audio_slot_pop(&slot_idx))
+            {
+                if (frames == 0U)
+                {
+                    vTaskDelay(1);
+                    break;
+                }
+                if ((btstack_run_loop_get_time_ms() - batch_start) >= 25U)
+                {
+                    break;
+                }
+                vTaskDelay(1);
+                continue;
+            }
+
+            if (s_eld_lock != NULL) xSemaphoreTake(s_eld_lock, portMAX_DELAY);
+            if (!s_eld_active || handleAAC == NULL || aacinf.inputChannels == 0)
+            {
+                if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
+                audio_slot_release(slot_idx);
+                break;
+            }
+
+            const unsigned samples = (aacinf.frameLength > 0)
+                                         ? (unsigned)aacinf.frameLength
+                                         : ELD_GRANULE_SAMPLES;
+            const unsigned required = samples * (unsigned)aacinf.inputChannels;
+            int out_size = (int)sizeof(out);
+            AACENC_BufDesc in_buf = {0}, out_buf = {0};
+            AACENC_InArgs in_args = {0};
+            AACENC_OutArgs out_args = {0};
+            int in_identifier = IN_AUDIO_DATA;
+            int in_size = (int)(required * sizeof(int16_t));
+            int in_elem_size = 2;
+            int out_identifier = OUT_BITSTREAM_DATA;
+            int out_elem_size = 1;
+            void *in_ptr = audio_slot_data(slot_idx);
+            void *out_ptr = out;
+
+            in_buf.numBufs = 1;
+            in_buf.bufs = &in_ptr;
+            in_buf.bufferIdentifiers = &in_identifier;
+            in_buf.bufSizes = &in_size;
+            in_buf.bufElSizes = &in_elem_size;
+            out_buf.numBufs = 1;
+            out_buf.bufs = &out_ptr;
+            out_buf.bufferIdentifiers = &out_identifier;
+            out_buf.bufSizes = &out_size;
+            out_buf.bufElSizes = &out_elem_size;
+            in_args.numInSamples = (INT)required;
+
+            const AACENC_ERROR err = aacEncEncode(handleAAC, &in_buf, &out_buf,
+                                                  &in_args, &out_args);
+            audio_slot_release(slot_idx);
+            if (err != AACENC_OK || out_args.numOutBytes <= 0 ||
+                out_args.numOutBytes > (int)sizeof(out))
+            {
+                if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
+                if (err != AACENC_OK)
+                {
+                    ULOG_ERR("AAC-ELD encode error %d\n", (int)err);
+                }
+                if (frames > 0U) break;
+                continue;
+            }
+
+            const unsigned au = (unsigned)out_args.numOutBytes;
+            if (len + 4U + au > (uint16_t)max_payload ||
+                len + 4U + au > ELD_PKT_MAX)
+            {
+                if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
+                break;
+            }
+
+            const uint16_t seq = s_eld_seq & 0x0FFFU;
+            s_eld_seq = (uint16_t)((s_eld_seq + 1U) & 0x0FFFU);
+            pkt[len + 0] = (uint8_t)(0xB0U | ((seq >> 8) & 0x0FU));
+            pkt[len + 1] = (uint8_t)(seq & 0xFFU);
+            pkt[len + 2] = (uint8_t)(0x10U | ((au >> 8) & 0x0FU));
+            pkt[len + 3] = (uint8_t)(au & 0xFFU);
+            memcpy(&pkt[len + 4], out, au);
+            len = (uint16_t)(len + 4U + au);
+            ++frames;
+            if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
+        }
+
+        if (frames > 0U && s_eld_active)
+        {
+            eld_pkt_push(pkt, len, frames);
+        }
     }
 }
 
