@@ -44,4 +44,8 @@ bool bt_post_mac(bt_cmd_op_t op, const uint8_t mac[6]);
 bool bt_post_volume(int16_t volume);
 bool bt_post_usb_format(uint32_t rate, uint8_t bits);
 
+extern volatile bool s_streaming;
+
 void a2dp_usb_stream_stop(void);
+void audio_pump_start(void);
+void audio_pump_stop(void);
