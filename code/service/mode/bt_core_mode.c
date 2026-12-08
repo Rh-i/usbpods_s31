@@ -66,9 +66,8 @@ uint8_t bt_core_mode_controller_core(bt_core_mode_t mode)
 
 uint8_t bt_core_mode_eld_core(bt_core_mode_t mode)
 {
-    /* normal: BT/controller take CPU1, encode ELD on CPU0.
-       lhdc: BT/controller on CPU0, ELD stays on CPU1. */
-    return (mode == BT_CORE_LHDC) ? 1U : 0U;
+    (void)mode;
+    return 1U;
 }
 
 bool bt_core_mode_lhdc_enabled(bt_core_mode_t mode)
