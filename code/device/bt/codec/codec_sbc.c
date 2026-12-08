@@ -158,10 +158,17 @@ static void sbc_encoder_task(void *arg)
             continue;
         }
 
+        const uint32_t batch_start = btstack_run_loop_get_time_ms();
         while (frames < 8U)
         {
             uint8_t slot_idx;
-            if (!audio_slot_pop(&slot_idx)) break;
+            if (!audio_slot_pop(&slot_idx))
+            {
+                if (frames == 0U) break;
+                if ((btstack_run_loop_get_time_ms() - batch_start) >= 18U) break;
+                vTaskDelay(1);
+                continue;
+            }
 
             btstack_sbc_encoder_process_data(audio_slot_data(slot_idx));
             const uint16_t frame_size = btstack_sbc_encoder_sbc_buffer_length();
