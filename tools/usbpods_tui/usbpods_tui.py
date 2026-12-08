@@ -281,6 +281,7 @@ class App:
         self.link_state = "idle"
         self.last_retry = 0.0
         self.refresh_codecs_at = 0.0
+        self.vol_sync_until = 0.0
 
         self.tx_mode: str | int = "auto"   # current ACL power, from metrics
         self.slot_cfg = {"codec_dis": 0, "ldac": 660, "lhdc": "auto", "tx": 18}
@@ -354,6 +355,13 @@ class App:
             self.log(f"扫描完成：{len(self.scan)} 个设备")
         elif line.startswith("EVT USBREQ "):
             self._parse_usbreq(line[11:])
+        elif line.startswith("EVT VOL "):
+            try:
+                volume = max(0, min(127, int(line[8:].strip())))
+            except ValueError:
+                return
+            self.volume = volume
+            self._sync_host_volume(volume)
         elif line.startswith("EVT STATE "):
             self._parse_state(line[10:])
         elif line.startswith("EVT PAIR "):
@@ -590,6 +598,24 @@ class App:
                 self.log(f"PipeWire 已切到 {rate // 1000}k（主机重采样）")
             except (OSError, subprocess.SubprocessError) as exc:
                 self.log(f"PipeWire 切换失败：{exc}")
+
+    def _sync_host_volume(self, volume: int, force: bool = False) -> None:
+        now = time.time()
+        if not force and now < self.vol_sync_until:
+            return
+        if not shutil.which("wpctl"):
+            return
+        node = self._usbpods_node_id()
+        if node is None:
+            return
+        level = max(0.0, min(1.0, volume / 127.0))
+        try:
+            subprocess.run(["wpctl", "set-volume", str(node), f"{level:.4f}"],
+                           timeout=2, check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.vol_sync_until = now + 0.5
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def _parse_usbreq(self, text: str) -> None:
         kv = self._kv(text)
@@ -1118,6 +1144,7 @@ class App:
             step = 5 if ch in ("+", "=") else -5
             self.volume = max(0, min(127, self.volume + step))
             self.send(f"vol {self.volume}")
+            self._sync_host_volume(self.volume, force=True)
             self.log(f"音量 {self.volume}/127")
         elif ch == "g":
             self.connect_slot()

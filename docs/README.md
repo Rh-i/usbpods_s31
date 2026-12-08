@@ -2,25 +2,24 @@
 
 # USBPods S31
 
-ESP32-S31 USB Bluetooth audio adapter: the PC sees a USB UAC2 sound card and
-the firmware transmits A2DP to one headset at a time.
+ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通过 A2DP Source 把音频送到一副耳机。
 
-- ESP32-S31-WROOM-3 (dual-core RISC-V, USB HS, 16 MB PSRAM / 32 MB Flash)
-- BTstack A2DP Source over BR/EDR
-- SBC, AAC-LC, Apple AAC-ELD, LDAC 330/660/990, LHDC V5 256/400/500/900/1000
-- 4 pairing slots; per-slot codec / LDAC quality / LHDC bitrate / TX power
-- Linux curses TUI with Chinese UI, scanning, pairing and per-slot settings
-- USB composite: UAC2 + CDC console + HID consumer keys
-- No S31 resampling / bit-depth conversion; the host is asked to switch format
-- Encoder tasks run on CPU1; BTstack/controller/USB/business tasks run on CPU0
+## 主要功能
 
-This is a port of a personal RP2350 A2DP-source project to the ESP32-S31. The
-RP2350 implementation is reference material only; this repository contains the
-S31 firmware and does not build or ship RP2350 code.
+- ESP32-S31-WROOM-3，双核 RISC-V，USB High Speed，16 MB PSRAM，32 MB Flash
+- BTstack A2DP Source，BR/EDR
+- SBC、AAC-LC、Apple AAC-ELD、LDAC 330/660/990、LHDC V5 256/400/500/900/1000
+- 4 个配对槽位，同一时间只连接一副耳机
+- 每个槽位独立保存编码开关、LDAC 档位、LHDC 码率、TX 功率
+- Linux curses TUI，中文界面，支持扫描、配对、切槽、编码和音量调整
+- USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
+- 固件不做重采样和位深转换，通过 USB 格式请求让主机切到编码需要的格式
+- 编码任务固定在 CPU1，BTstack、控制器、USB 和业务任务固定在 CPU0
+- 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
 
-## Build
+## 构建
 
-Install ESP-IDF 6.1.x and the managed components, then:
+安装 ESP-IDF 6.1.x 和组件管理器依赖：
 
 ```sh
 export IDF_PATH=/path/to/esp-idf
@@ -29,67 +28,78 @@ idf.py build
 idf.py -p /dev/ttyACM0 flash
 ```
 
-`env_idf.example.sh` is a portable environment helper. A local `env_idf.sh`
-can be used for a machine-specific EIM install; it is intentionally ignored.
+`env_idf.example.sh` 是可移植的环境脚本示例。本机的 `env_idf.sh` 已被 `.gitignore` 忽略。
 
-The debug port (`303a:1001`) is USB Serial/JTAG. The product USB
-(`cafe:7015`) carries UAC2/CDC/HID.
+调试口是 USB Serial/JTAG（`303a:1001`）。产品 USB 是 `cafe:7015`，承载 UAC2、CDC 和 HID。
 
 ## TUI
 
 ```sh
-python3 tools/usbpods_tui/usbpods_tui.py          # auto-detect cafe:7015
+python3 tools/usbpods_tui/usbpods_tui.py
 python3 tools/usbpods_tui/usbpods_tui.py --list
 ```
 
-Keys: arrows navigate, Tab opens codec/TX, Enter pairs/selects, `g` connects,
-`s` scans, `d` disconnects, `f` forgets, `r` renames, `+`/`-` adjusts AVRCP
-volume, `h` help, `q` quits.
+按键：
 
-## Layout
+- 方向键：选择
+- Tab：进入编码/TX 面板
+- Enter：配对或确认
+- `g`：连接
+- `s`：扫描
+- `d`：断开
+- `f`：忘记
+- `r`：改名
+- `+` / `-`：调整音量
+- `h`：帮助
+- `q`：退出
+
+## 目录
 
 ```text
-code/      original firmware code + custom IDF components + third-party sources
-docs/      design, bring-up, codec and hardware notes
-main/      ESP-IDF entry component
-tools/     Linux TUI and canary projects
-managed_components/  component-manager output (not committed)
+code/      固件代码、自定义 IDF 组件、第三方源码
+docs/      设计、移植、编解码器和硬件文档
+main/      ESP-IDF 入口组件
+tools/     Linux TUI 和独立测试工程
+managed_components/  组件管理器输出，不入库
 ```
 
-See `docs/README.md` and `docs/目录结构说明.md` for details.
+更详细说明见 `docs/README.md` 和 `docs/目录结构说明.md`。
 
-## Status and limitations
+## 当前限制
 
-- LHDC 192k/1000 is supported but the encoder occupies about 95% of one core;
-  this is a hardware/codec limit.
-- I2S + UART mode is a future backend. The mode selector and NVS persistence
-  exist, but the I2S/UART driver and the P4 format-negotiation protocol are not
-  implemented yet (`MODE usb i2s_available=0`).
-- Display support is future work.
-- Modes: USB composite and I2S+UART are mutually exclusive by design.
-- The console has a small command queue for BTstack main-thread operations;
-  multi-field settings writes are protected by settings locks.
+- LHDC 192k/1000 可用，编码器约占一个 CPU 核的 95%，属于编码器和硬件上限
+- I2S + UART 模式只有模式选择和 NVS 持久化，I2S/UART 驱动和 P4 格式协商尚未实现
+- 显示屏尚未实现
+- USB 复合模式与 I2S+UART 模式互斥
+- BTstack 非商业许可限制仍然适用
 
-## Acknowledgments and license
+## 致谢与许可
 
-This firmware is a port and derivative of the personal project
+本工程是个人项目 [wasdwasd0105/USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W) 的移植和衍生工程。上游项目和其 GPL-3.0 许可在此致谢。
+
+固件源码采用 **GPL-3.0-only**，并附带上游的 GPLv3 第 7 条链接例外，允许与 BTstack、FDK AAC、LDAC/LHDC、TinyUSB 等组件组合分发。完整文本见 `LICENSE`、`LICENSE-EXCEPTIONS.md` 和 `LICENSES/`。
+
+第三方组件保留各自许可，详见 `THIRD_PARTY_NOTICES.md`。商业分发仍需取得 BlueKitchen BTstack 商业许可，以及 AAC、LDAC、LHDC 相关专利或编解码器许可。
+
+---
+
+## English summary
+
+USBPods S31 is an ESP32-S31 USB Bluetooth audio adapter. It exposes a USB
+UAC2 sound card and streams A2DP to one headset at a time. Supported codecs:
+SBC, AAC-LC, Apple AAC-ELD, LDAC 330/660/990 and LHDC V5 256/400/500/900/1000.
+A Linux curses TUI handles scanning, pairing, four slots, per-slot codec and TX
+settings, and volume. Build with ESP-IDF 6.1.x:
+
+```sh
+export IDF_PATH=/path/to/esp-idf
+. "$IDF_PATH/export.sh"
+idf.py build
+```
+
+This is a port of the personal project
 [wasdwasd0105/USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W).
-The upstream project and its GPL-3.0 licensing are acknowledged here.
-
-The firmware source is distributed under **GPL-3.0-only** plus the upstream
-GPLv3 section 7 link exception for BTstack, FDK AAC, LDAC/LHDC and TinyUSB.
-See `LICENSE` and `LICENSE-EXCEPTIONS.md`. The exception does not change the
-third-party terms.
-
-Third-party components have their own terms; see
-`THIRD_PARTY_NOTICES.md` and `LICENSES/`. In particular:
-
-- BTstack clause 4 restricts use to personal/non-commercial purposes; a
-  commercial product needs a BlueKitchen commercial license.
-- FDK AAC has source-redistribution conditions and separate AAC patent
-  licensing.
-- LDAC/LHDC codec patent licensing is separate from the Apache-2.0 source
-  licenses.
-
-This is a personal project. Any commercial distribution still requires the
-third-party licenses listed above, including a BlueKitchen BTstack license.
+The firmware source is GPL-3.0-only with the upstream GPLv3 section 7 link
+exception. Third-party notices are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`.
+Commercial distribution still requires the third-party licenses, including a
+BlueKitchen BTstack license.

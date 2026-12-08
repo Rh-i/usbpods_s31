@@ -2669,6 +2669,7 @@ static void avrcp_controller_handler(uint8_t packet_type, uint16_t channel, uint
         s_avrcp_volume_changed = true;
         bt_volume_save(media_tracker.volume);
         usb_audio_set_host_volume(media_tracker.volume);
+        emit_event("EVT VOL %u", (unsigned)media_tracker.volume);
     }
 }
 

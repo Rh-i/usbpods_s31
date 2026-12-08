@@ -14,6 +14,7 @@
 #include "uac2.h"
 #include "service/log/usbpods_log.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "tusb.h"
@@ -224,7 +225,17 @@ bool usb_audio_request_format(uint32_t rate, uint8_t bits)
 void usb_audio_set_host_volume(uint8_t volume_0_127)
 {
     if (volume_0_127 > 127U) volume_0_127 = 127U;
-    const int32_t db = -12800 + ((int32_t)volume_0_127 * 12800) / 127;
+    int32_t db;
+    if (volume_0_127 == 0U)
+    {
+        db = -12800;
+    }
+    else
+    {
+        db = (int32_t)(60.0f * log10f((float)volume_0_127 / 127.0f) * 256.0f);
+        if (db < -12800) db = -12800;
+        if (db > 0) db = 0;
+    }
     for (uint8_t ch = 0U; ch < CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1U; ++ch)
     {
         volume[ch] = (int16_t)db;
@@ -405,7 +416,14 @@ static bool feature_unit_set_request(uint8_t rhport, audio_control_request_t con
             int32_t db = q8;
             if (db < -12800) db = -12800;
             if (db > 0) db = 0;
-            usbpods_usb_volume_changed((uint8_t)(((db + 12800) * 127) / 12800));
+            uint8_t vol = 0U;
+            if (db > -12799)
+            {
+                const float amp = powf(10.0f, (float)db / (256.0f * 60.0f));
+                vol = (uint8_t)(amp * 127.0f + 0.5f);
+                if (vol > 127U) vol = 127U;
+            }
+            usbpods_usb_volume_changed(vol);
         }
         return true;
     }
