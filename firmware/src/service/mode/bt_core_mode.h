@@ -9,10 +9,15 @@ extern "C" {
 
 typedef enum
 {
-    BT_CORE_NORMAL = 0,  /* BTstack on CPU1; LHDC up to 500 kbps */
-    BT_CORE_LHDC = 1,    /* lhdc-high: BTstack on CPU0; LHDC 900/1000 only */
+    /* 历史值，仅用于旧 NVS 和旧 TUI 文本的兼容解析；当前固件不再区分模式。 */
+    BT_CORE_NORMAL = 0,
+    BT_CORE_LHDC = 1,
 } bt_core_mode_t;
 
+/* 统一双核布局：Controller、BTstack 与普通编码任务在 CPU1；LHDC 192k
+   编码任务自动单独放 CPU0。曾经的两个模式（normal / lhdc-high）已
+   合并，LHDC 192k/24、900/1000 始终可用；返回值保留 BT_CORE_LHDC
+   以兼容旧调用点。 */
 bt_core_mode_t bt_core_mode_load(void);
 const char *bt_core_mode_name(bt_core_mode_t mode);
 bool bt_core_mode_parse(const char *text, bt_core_mode_t *out);

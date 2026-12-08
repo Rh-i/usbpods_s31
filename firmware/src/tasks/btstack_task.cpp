@@ -2,8 +2,8 @@
  * @file btstack_task.cpp
  * @brief BTstack run loop 任务
  *
- * 所有 BTstack API 必须在这个任务里调用。任务核心由 bt_core_mode 选择：
- * normal 模式在 CPU1，lhdc-high 模式在 CPU0。
+ * 所有 BTstack API 必须在这个任务里调用。统一双核布局下 Controller 在
+ * CPU0，BTstack 与编码任务在 CPU1。
  */
 
 #include "tasks/task.hpp"

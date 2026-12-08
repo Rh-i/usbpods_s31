@@ -272,6 +272,7 @@ fn read_i32_bits(input: &mut &[u8], bytes: usize) -> i32 {
     i32::from_le_bytes(raw) << smear >> smear
 }
 
+#[link_section = ".iram1.lhdc"]
 fn lhdcv5_encoder_deinterleave24(mut in_0: &[u8], out: &mut [i32], out_samples: usize) {
     let left: usize = 0;
     let right: usize = out_samples;

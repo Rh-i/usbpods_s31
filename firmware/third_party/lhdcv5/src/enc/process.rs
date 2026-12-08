@@ -274,6 +274,7 @@ fn lhdc_enc_nbyte_out(
     enc_text.fdata_enc_buffer.level.fdata_q_true_len = i << 3_i32;
     Ok(())
 }
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_nbyte_esti(enc_text: &mut fdata_all_buffer_struct) -> i32 {
     let bits_num = &mut enc_text.fdata_enc_buffer.level.fdata_q_quant_bit_num;
     let real_data: &[u32] =
@@ -894,6 +895,7 @@ fn lhdc_enc_lossy_freq_process(fdata_all_buffer: &mut fdata_all_buffer_struct, c
         }
     }
 }
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_lossy_freq_level(fdata_all_buffer: &mut fdata_all_buffer_struct, level: f32) -> i32 {
     let in_0 = &mut fdata_all_buffer.fdata_enc_buffer.lossy_fdata_buf;
     let cutoff = fdata_all_buffer.segment_cutoff;
@@ -1169,6 +1171,7 @@ fn lhdc_enc_lossy_nbyte_out(
     Ok(fdata_all_buffer.enc_pixel_size_bits)
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_top(
     data_in: &[i32],
     data_l_out_size: &mut i32,
@@ -1323,6 +1326,7 @@ fn encoded_data_encrypt(encoded_data: &mut [u32]) {
     }
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_encode(
     input_buffer_top: &mut [i32],
     mut output_buffer_top: &mut [u8],

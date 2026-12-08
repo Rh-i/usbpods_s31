@@ -184,6 +184,7 @@ fn calc_pos_twid_scale_int_bits(n4: core::ffi::c_int) -> core::ffi::c_int {
     31 as core::ffi::c_int - keep_positive_bits
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_lossy_frequency_operation(
     frequency: &mut Top,
     _c: core::ffi::c_int,
@@ -269,6 +270,7 @@ pub fn lhdc_enc_lossy_frequency_operation(
         }
     }
 }
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_lossy_frequency_overlap(repeating: core::ffi::c_int, win_hann: &mut [i32]) {
     for (i, hann) in win_hann.iter_mut().take(repeating as usize).enumerate() {
         let sin_tmp =

@@ -29,6 +29,7 @@ struct SymbolData {
 }
 
 impl SymbolData {
+    #[link_section = ".iram1.lhdc"]
     fn load(&mut self, count: &[u32]) {
         self.input[..count.len()].copy_from_slice(count);
         self.symbol_num = count.len() as u8;
@@ -36,6 +37,7 @@ impl SymbolData {
         // Should be impossible to violate due to copy_from_slice
         debug_assert!(self.symbol_num <= 5);
     }
+    #[link_section = ".iram1.lhdc"]
     fn calc(&mut self) {
         let symbol_num = self.symbol_num as usize;
         let mut sum = 0;
@@ -176,6 +178,7 @@ impl<'a> Encoder<'a> {
         self.base.ring.reset(shifting_num);
     }
 
+    #[link_section = ".iram1.lhdc"]
     pub fn symbol_3(&mut self, symbol: u32) -> Result<()> {
         self.symbol_1(symbol)?;
         if self.base.ring.shift(symbol as u8) {
@@ -220,11 +223,19 @@ fn bit_esti(count: u32, inverse_all: u32) -> f32 {
     126.942_696_f32 - y
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn esti(udata8: &[u8], counting_table: &[u32]) -> i32 {
     let mut data_count: [u32; 5] = [0; 5];
     let mut all = get_esti_total(counting_table, &mut data_count);
     for elem in udata8 {
-        data_count[*elem as usize] += 1;
+        // The arithmetic coder only produces symbols 0..=4 (the counting
+        // table length). This loop runs once per coefficient per estimation
+        // pass, so skip the per-byte bounds check; a debug build still checks
+        // the invariant below.
+        debug_assert!((*elem as usize) < data_count.len());
+        unsafe {
+            *data_count.get_unchecked_mut(*elem as usize) += 1;
+        }
     }
     all += udata8.len() as u32;
     let inverse_all = inverse_total(all);

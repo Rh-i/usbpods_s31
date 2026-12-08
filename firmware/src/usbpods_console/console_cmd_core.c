@@ -147,17 +147,14 @@ bool console_cmd_core(const char *line)
             bt_core_mode_t want;
             if (!bt_core_mode_parse(line + 7, &want))
             {
-                console_out("ERR btmode normal|lhdc-high\r\n");
+                console_out("ERR btmode unified\r\n");
                 return true;
             }
-            if (!bt_core_mode_save(want))
-            {
-                console_out("ERR btmode save\r\n");
-                return true;
-            }
-            console_printf("OK btmode %s, rebooting\r\n", bt_core_mode_name(want));
-            vTaskDelay(pdMS_TO_TICKS(150));
-            esp_restart();
+            /* 统一布局：旧 normal/lhdc-high 都映射到同一套核心分配，
+               不需要保存 NVS，也不需要重启。 */
+            console_printf("OK btmode %s (no reboot)\r\n",
+                           bt_core_mode_name(want));
+            return true;
         }
     }
 

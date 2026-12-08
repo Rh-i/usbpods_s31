@@ -28,11 +28,11 @@ Status app_init(void)
   ESP_LOGI(TAG, "input mode=%s%s", input_mode_name(boot_mode),
            use_i2s ? "" : " (USB backend)");
 
-  /* 双核基线：
-     - CPU0：USB/I2S/串口、控制台、设置、状态灯
-     - CPU1：全部编码任务（sbc/aac/eld/ldac/lhdc）
-     - Controller 和 BTstack 的核心由 bt_core_mode 选择：
-       normal 用 CPU1，lhdc 用 CPU0。 */
+  /* 统一双核基线：
+     - CPU0：USB/I2S/串口、控制台、设置、状态灯；重负载 LHDC 编码
+     - CPU1：Controller、BTstack、SBC/AAC/AAC-ELD/LDAC 编码任务
+     codec_lhdc 只把 192k（任意码率）的编码任务自动放 CPU0；
+     96k/48k 的 LHDC 仍在 CPU1 与 Controller/BTstack 同核。 */
   const BaseType_t created = xTaskCreatePinnedToCore(
       status_led_task, "status_led", 4096, &bsp_led, 2, nullptr, 0);
   if (created != pdPASS)

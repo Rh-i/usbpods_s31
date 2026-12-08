@@ -1,53 +1,44 @@
+/*
+ * bt_core_mode.c — 统一双核布局。
+ *
+ * 旧版本的 normal / lhdc-high 两种模式已经合并：Controller、BTstack
+ * 与 SBC/AAC/AAC-ELD/LDAC 编码任务都在 CPU1。只有 LHDC 192k（16/24bit，
+ * 所有码率）的编码任务由 codec_lhdc 自动改放 CPU0，单独占用另一个核；
+ * 96k/48k 的 LHDC（含 900/1000）仍在 CPU1。
+ * 实测：LDAC 990 CPU1 约 76%（Controller 25 + BTstack 19 + 编码 32）；
+ * AAC-ELD CPU1 约 64%；LHDC 192k/1000 CPU0 编码 59% + USB 4%，
+ * CPU1 只剩 Controller+BTstack 约 50%。
+ *
+ * 这些函数保留下来只是为了兼容旧 TUI/console 命令和旧 NVS 值；新代码
+ * 不需要再判断模式。
+ */
+
 #include "bt_core_mode.h"
 
-#include <string.h>
 #include <strings.h>
-
-#include "nvs.h"
-
-#define BT_CORE_MODE_NS "usbpods"
-#define BT_CORE_MODE_KEY "btmode"
-
-static bt_core_mode_t s_cached_mode = BT_CORE_NORMAL;
-static volatile bool  s_mode_loaded;
 
 bt_core_mode_t bt_core_mode_load(void)
 {
-    if (s_mode_loaded)
-    {
-        return s_cached_mode;
-    }
-
-    nvs_handle_t h;
-    uint8_t value = BT_CORE_NORMAL;
-    if (nvs_open(BT_CORE_MODE_NS, NVS_READONLY, &h) == ESP_OK)
-    {
-        if (nvs_get_u8(h, BT_CORE_MODE_KEY, &value) != ESP_OK ||
-            value > (uint8_t)BT_CORE_LHDC)
-        {
-            value = BT_CORE_NORMAL;
-        }
-        nvs_close(h);
-    }
-    s_cached_mode = (bt_core_mode_t)value;
-    s_mode_loaded = true;
-    return s_cached_mode;
+    return BT_CORE_LHDC;
 }
 
 const char *bt_core_mode_name(bt_core_mode_t mode)
 {
-    return (mode == BT_CORE_LHDC) ? "lhdc-high" : "normal";
+    (void)mode;
+    return "unified";
 }
 
 bool bt_core_mode_parse(const char *text, bt_core_mode_t *out)
 {
-    if (text == NULL || out == NULL) return false;
-    if (strcasecmp(text, "normal") == 0 || strcasecmp(text, "cpu1") == 0)
+    if (text == NULL || out == NULL)
     {
-        *out = BT_CORE_NORMAL;
-        return true;
+        return false;
     }
-    if (strcasecmp(text, "lhdc-high") == 0 ||
+    /* 旧名字仍然接受，全部映射到统一布局；旧 TUI 不会因此报错。 */
+    if (strcasecmp(text, "unified") == 0 ||
+        strcasecmp(text, "normal") == 0 ||
+        strcasecmp(text, "cpu1") == 0 ||
+        strcasecmp(text, "lhdc-high") == 0 ||
         strcasecmp(text, "lhdc") == 0 ||
         strcasecmp(text, "high") == 0 ||
         strcasecmp(text, "cpu0") == 0)
@@ -60,28 +51,20 @@ bool bt_core_mode_parse(const char *text, bt_core_mode_t *out)
 
 bool bt_core_mode_save(bt_core_mode_t mode)
 {
-    if (mode != BT_CORE_NORMAL && mode != BT_CORE_LHDC) return false;
-    nvs_handle_t h;
-    if (nvs_open(BT_CORE_MODE_NS, NVS_READWRITE, &h) != ESP_OK) return false;
-    esp_err_t err = nvs_set_u8(h, BT_CORE_MODE_KEY, (uint8_t)mode);
-    if (err == ESP_OK) err = nvs_commit(h);
-    nvs_close(h);
-    if (err == ESP_OK)
-    {
-        s_cached_mode = mode;
-        s_mode_loaded = true;
-    }
-    return err == ESP_OK;
+    (void)mode;
+    return true;
 }
 
 uint8_t bt_core_mode_btstack_core(bt_core_mode_t mode)
 {
-    return (mode == BT_CORE_LHDC) ? 0U : 1U;
+    (void)mode;
+    return 1U;   /* BTstack 与编码任务同核，实测 192k/1000 仍放得下 */
 }
 
 uint8_t bt_core_mode_controller_core(bt_core_mode_t mode)
 {
-    return (mode == BT_CORE_LHDC) ? 0U : 1U;
+    (void)mode;
+    return 1U;   /* Controller、BTstack 与普通编码都在 CPU1 */
 }
 
 uint8_t bt_core_mode_eld_core(bt_core_mode_t mode)
@@ -92,10 +75,12 @@ uint8_t bt_core_mode_eld_core(bt_core_mode_t mode)
 
 bool bt_core_mode_lhdc_enabled(bt_core_mode_t mode)
 {
-    return mode == BT_CORE_LHDC;
+    (void)mode;
+    return true;
 }
 
 bool bt_core_mode_is_high(bt_core_mode_t mode)
 {
-    return mode == BT_CORE_LHDC;
+    (void)mode;
+    return true;
 }
