@@ -109,6 +109,7 @@ class App:
         self.cpu1 = 0
         self.link_state = "idle"
         self.last_retry = 0.0
+        self.last_rx = time.time()
         self.refresh_codecs_at = 0.0
         self.vol_sync_until = 0.0
         self.host_vol_poll_at = 0.0
@@ -129,6 +130,7 @@ class App:
     def connect(self) -> bool:
         if self.sp.open():
             self.log(f"串口 {self.port} 已连接")
+            self.last_rx = time.time()
             self.send("slots")
             self.send("status")
             self.send("metrics")
@@ -176,6 +178,7 @@ class App:
     def handle_line(self, line: str) -> None:
         if not line:
             return
+        self.last_rx = time.time()
         if line.startswith("EVT SCAN "):
             self._parse_scan(line[9:])
         elif line == "EVT SCAN_BEGIN":
@@ -1157,6 +1160,11 @@ class App:
                     self.handle_line(line)
 
             now = time.time()
+            # 音频可能仍在播放，但 CDC 控制台已经停止响应/重新枚举；
+            # 超过 10 秒没有一行输出就主动重连，避免界面看起来卡死。
+            if (self.link_state != "offline" and
+                    now - self.last_rx > 10.0):
+                self.disconnected()
             if self.link_state == "offline" and now - self.last_retry > 2.0:
                 self.last_retry = now
                 self.port = discover_port() or self.port
