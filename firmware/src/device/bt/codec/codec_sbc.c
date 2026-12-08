@@ -165,14 +165,6 @@ static void sbc_encoder_task(void *arg)
         if (max_payload > SBC_PKT_MAX) max_payload = SBC_PKT_MAX;
         const int payload_limit = max_payload - SBC_PAYLOAD_HDR;
 
-        if (s_sbc_lock != NULL) xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
-        if (!s_sbc_active)
-        {
-            if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
-            vTaskDelay(1);
-            continue;
-        }
-
         const uint32_t batch_start = btstack_run_loop_get_time_ms();
         while (frames < 8U)
         {
@@ -185,9 +177,19 @@ static void sbc_encoder_task(void *arg)
                 break;
             }
 
+            /* 锁只包住编码器状态和 slot 的取/还；等 slot 的时间不再持锁，
+               避免 sbc_stop_task()/重配在 BTstack 任务上阻塞 18 ms。 */
+            if (s_sbc_lock != NULL) xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
+            if (!s_sbc_active)
+            {
+                if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
+                break;
+            }
+
             uint8_t slot_idx;
             if (!audio_slot_pop(&slot_idx))
             {
+                if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
                 if (frames == 0U) break;
                 if ((btstack_run_loop_get_time_ms() - batch_start) >= 18U) break;
                 vTaskDelay(1);
@@ -200,6 +202,7 @@ static void sbc_encoder_task(void *arg)
                 (int)bytes + (int)frame_size > payload_limit)
             {
                 audio_slot_release(slot_idx);
+                if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
                 break;
             }
             s_sbc_frame_len = frame_size;
@@ -207,10 +210,10 @@ static void sbc_encoder_task(void *arg)
             bytes = (uint16_t)(bytes + frame_size);
             ++frames;
             audio_slot_release(slot_idx);
+            if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
         }
         if (frames == 0U)
         {
-            if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
             vTaskDelay(1);
             continue;
         }
@@ -219,7 +222,6 @@ static void sbc_encoder_task(void *arg)
         {
             /* 队列满：丢这一包，保持实时 */
         }
-        if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
     }
 }
 

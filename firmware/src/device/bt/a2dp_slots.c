@@ -124,21 +124,30 @@ void audio_slot_queue_init(void)
     audio_slot_queue_configure_with_count(128U, 16U);
 }
 
+/* 取一个 slot；没有空闲时丢掉最旧的 ready slot，保留最新音频。
+   必须在 s_slot_mux 临界区内调用。0xFF = 没有可用 slot。 */
+static uint8_t slot_acquire(void)
+{
+    uint8_t idx;
+    if (queue_try_remove(&s_free_q, &idx))
+    {
+        return idx;
+    }
+    if (queue_try_remove(&s_ready_q, &idx))
+    {
+        s_push_drops += s_slot_samples;
+        return idx;
+    }
+    return 0xFFU;
+}
+
 static void slot_commit(uint8_t idx)
 {
     if (!queue_try_add(&s_ready_q, &idx))
     {
-        /* ready 满：丢最旧，保持低延迟 */
-        uint8_t old;
-        if (queue_try_remove(&s_ready_q, &old))
-        {
-            (void)queue_try_add(&s_free_q, &old);
-        }
-        if (!queue_try_add(&s_ready_q, &idx))
-        {
-            (void)queue_try_add(&s_free_q, &idx);
-            ++s_push_drops;
-        }
+        /* 理论上 slot_acquire 已保证 ready 不满；保底归还并计入丢样。 */
+        (void)queue_try_add(&s_free_q, &idx);
+        s_push_drops += s_slot_samples;
     }
 }
 
@@ -151,21 +160,14 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
         portEXIT_CRITICAL_ISR(&s_slot_mux);
         return;
     }
-    if (s_fill_idx < 0 && queue_get_level(&s_free_q) == 0U)
-    {
-        s_push_drops += stereo_pair_count;
-        portEXIT_CRITICAL_ISR(&s_slot_mux);
-        return;
-    }
-
     const uint16_t frame_bytes = 4U;
     uint16_t i = 0U;
     while (i < stereo_pair_count)
     {
         if (s_fill_idx < 0)
         {
-            uint8_t idx;
-            if (!queue_try_remove(&s_free_q, &idx))
+            const uint8_t idx = slot_acquire();
+            if (idx == 0xFFU)
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
                 portEXIT_CRITICAL_ISR(&s_slot_mux);
@@ -225,21 +227,14 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
         portEXIT_CRITICAL_ISR(&s_slot_mux);
         return;
     }
-    if (s_fill_idx < 0 && queue_get_level(&s_free_q) == 0U)
-    {
-        s_push_drops += stereo_pair_count;
-        portEXIT_CRITICAL_ISR(&s_slot_mux);
-        return;
-    }
-
     const uint16_t frame_bytes = 6U;
     uint16_t i = 0U;
     while (i < stereo_pair_count)
     {
         if (s_fill_idx < 0)
         {
-            uint8_t idx;
-            if (!queue_try_remove(&s_free_q, &idx))
+            const uint8_t idx = slot_acquire();
+            if (idx == 0xFFU)
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
                 portEXIT_CRITICAL_ISR(&s_slot_mux);
