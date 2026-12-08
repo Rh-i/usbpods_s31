@@ -116,4 +116,12 @@ Couldn't initialize LDAC encoder: 0x40300000
 
 ### 主观听感
 
-SBC 档位能听到底噪，AAC-LC 和 LDAC 未报告同样问题。SBC 的 bitpool 已经是 53，包率和 drops 正常，固件侧没有可再提高的编码参数。该现象目前只记录，不归因于固件；还需要用另一副耳机或另一路音源对比，确认是 SBC 编码本身还是 WF-1000XM4 的 SBC 解码表现。
+SBC 档位能听到底噪，AAC-LC 和 LDAC 未报告同样问题。SBC 的 bitpool 已经是 53，包率和 drops 正常，固件侧没有可再提高的编码参数。
+
+用 AirPods Pro 2 做对照：
+
+- SBC 协商为 44.1k/16，bitpool 53
+- 包率 49.5/s，CPU1 21%，窗口 drops 0，send_fails 0
+- 用户确认没有 WF-1000XM4 上的底噪
+
+因此 SBC 底噪是 WF-1000XM4 侧的表现，不是 SBC 编码器或当前固件路径的通用问题。
