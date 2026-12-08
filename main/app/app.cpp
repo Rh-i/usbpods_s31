@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 
 #include "board/board_cfg.hpp"
+#include "service/mode/input_mode.h"
 #include "tasks/task.hpp"
 
 namespace
@@ -21,6 +22,11 @@ const char *TAG = "app";
 
 Status app_init(void)
 {
+  const input_mode_t boot_mode = input_mode_load();
+  const bool use_i2s = (boot_mode == INPUT_MODE_I2S_UART) && input_mode_i2s_available();
+  ESP_LOGI(TAG, "input mode=%s%s", input_mode_name(boot_mode),
+           use_i2s ? "" : " (USB backend)");
+
   /* 双核基线（见 README/计划）：
      - CPU0：BT 控制器 + BTstack + USB/I2S/串口业务 + 控制台/显示/LED/设置
      - CPU1：LDAC/LHDC/AAC-ELD 独立编码任务，禁止业务任务漂入
@@ -34,12 +40,15 @@ Status app_init(void)
     return Status::IO_ERROR;
   }
 
-  const BaseType_t usb_created = xTaskCreatePinnedToCore(
-      usb_task, "usb", 4096, nullptr, 7, nullptr, 0);
-  if (usb_created != pdPASS)
+  if (!use_i2s)
   {
-    ESP_LOGE(TAG, "create usb task failed");
-    return Status::IO_ERROR;
+    const BaseType_t usb_created = xTaskCreatePinnedToCore(
+        usb_task, "usb", 4096, nullptr, 7, nullptr, 0);
+    if (usb_created != pdPASS)
+    {
+      ESP_LOGE(TAG, "create usb task failed");
+      return Status::IO_ERROR;
+    }
   }
 
   const BaseType_t bt_created = xTaskCreatePinnedToCore(

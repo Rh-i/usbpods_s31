@@ -28,6 +28,7 @@
 #include "device/usb/uac2.h"
 #include "device/usb/usb_serial.h"
 #include "service/system/cpu_stats.h"
+#include "service/mode/input_mode.h"
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
 #include "service/settings/tx_power.h"
@@ -354,6 +355,40 @@ static void handle_line(char *line)
                        (unsigned long)a2dp_source_push_drops(),
                        (unsigned long)a2dp_source_send_failures());
         return;
+    }
+
+    if (strncmp(line, "mode", 4U) == 0)
+    {
+        const input_mode_t cur = input_mode_load();
+        if (line[4] == '\0')
+        {
+            console_printf("MODE %s i2s_available=%u\r\n",
+                           input_mode_name(cur),
+                           (unsigned)(input_mode_i2s_available() ? 1U : 0U));
+            return;
+        }
+        if (line[4] == ' ')
+        {
+            input_mode_t want;
+            if (!input_mode_parse(line + 5, &want))
+            {
+                console_write("ERR mode usb|i2s\r\n");
+                return;
+            }
+            if (want == INPUT_MODE_I2S_UART && !input_mode_i2s_available())
+            {
+                console_write("ERR i2s backend not enabled\r\n");
+                return;
+            }
+            if (!input_mode_save(want))
+            {
+                console_write("ERR mode save\r\n");
+                return;
+            }
+            console_printf("OK mode %s, rebooting\r\n", input_mode_name(want));
+            vTaskDelay(pdMS_TO_TICKS(150));
+            esp_restart();
+        }
     }
 
     if (strcmp(line, "tasks") == 0)
