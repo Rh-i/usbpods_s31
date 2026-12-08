@@ -1,10 +1,11 @@
 # Third-party notices
 
-This repository combines original USBPods S31 code with third-party
-components. The original code is licensed under the PolyForm Noncommercial
-License 1.0.0 (see `LICENSE`). Third-party components keep their own licenses;
-the combined work is **non-commercial only** because BTstack itself is
-non-commercial.
+This repository combines USBPods S31 code derived from the upstream
+USBPods-Pico2W project with third-party components. The GPL-3.0-only terms
+and the upstream GPLv3 section 7 link exception are in `LICENSE`,
+`LICENSE-EXCEPTIONS.md` and `LICENSES/`. Third-party components keep their own
+licenses. Commercial distribution still needs the third-party licenses below,
+including a BlueKitchen BTstack license.
 
 | Component | Location | License / notice |
 |---|---|---|

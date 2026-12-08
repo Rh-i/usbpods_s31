@@ -68,10 +68,16 @@ See `docs/README.md` and `docs/目录结构说明.md` for details.
 - The console has a small command queue for BTstack main-thread operations;
   multi-field settings writes are protected by settings locks.
 
-## License
+## Acknowledgments and license
 
-Original USBPods S31 code: **PolyForm Noncommercial License 1.0.0** — personal,
-hobby, research and other non-commercial use only. See `LICENSE`.
+This firmware is a port and derivative of the personal project
+[wasdwasd0105/USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W).
+The upstream project and its GPL-3.0 licensing are acknowledged here.
+
+The firmware source is distributed under **GPL-3.0-only** plus the upstream
+GPLv3 section 7 link exception for BTstack, FDK AAC, LDAC/LHDC and TinyUSB.
+See `LICENSE` and `LICENSE-EXCEPTIONS.md`. The exception does not change the
+third-party terms.
 
 Third-party components have their own terms; see
 `THIRD_PARTY_NOTICES.md` and `LICENSES/`. In particular:
@@ -83,5 +89,5 @@ Third-party components have their own terms; see
 - LDAC/LHDC codec patent licensing is separate from the Apache-2.0 source
   licenses.
 
-This is a personal, non-commercial project. It is **not** a commercial
-open-source distribution.
+This is a personal project. Any commercial distribution still requires the
+third-party licenses listed above, including a BlueKitchen BTstack license.
