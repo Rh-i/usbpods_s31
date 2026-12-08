@@ -562,6 +562,18 @@ class App:
                                timeout=2, check=False,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 self.log(f"PipeWire 节点 {node} 已请求 {fmt}/{rate // 1000}k")
+                # 只改 node.param.Props 时，已经打开的流可能停留在旧 alt，
+                # 甚至进入 ALSA XRUN；Pause→Start 强制节点重新协商格式。
+                try:
+                    subprocess.run(["pw-cli", "send-command", str(node), "1", "{}"],
+                                   timeout=2, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(0.1)
+                    subprocess.run(["pw-cli", "send-command", str(node), "2", "{}"],
+                                   timeout=2, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except (OSError, subprocess.SubprocessError):
+                    pass
             except (OSError, subprocess.SubprocessError) as exc:
                 self.log(f"pw-cli 设置失败：{exc}")
         if shutil.which("pw-metadata"):
