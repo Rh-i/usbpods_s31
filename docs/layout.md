@@ -36,6 +36,8 @@ firmware/
 
 `src/bsp`、`src/service`、`src/device`、`src/usbpods_console`、`src/tasks` 各自包含 `CMakeLists.txt`，是 IDF 组件。`src/algorithm` 没有 CMakeLists，不参与构建。
 
+`third_party/btstack`、`third_party/fdk-aac`、`third_party/ldacBT` 是 git submodule；`ldacBT` 内的 `libldac` 也是上游 submodule。`third_party/lhdcv5` 是为 S31 做的 no_std 移植，保留源码，不引用 RP2350 仓库。克隆时使用 `git clone --recursive` 或 `git submodule update --init --recursive`。
+
 `build/`、`managed_components/`、`sdkconfig` 由 ESP-IDF 和组件管理器在 `firmware/` 下重新生成，不搬运、不入库。
 
 ## 构建
