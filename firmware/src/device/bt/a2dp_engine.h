@@ -100,9 +100,9 @@ void configure_sample_rate(int sampling_frequency);
 int  get_current_sample_rate(void);
 void set_current_sample_rate(int hz);
 
-/* 44.1 pipeline -> 48 k ELD encoder resample bridge */
-extern bool    eld_resample;
-extern int16_t eld_rs_buf[480 * 2];
+/* Legacy 44.1→48 ELD bridge (resamp44 is not compiled; ELD is fixed 48k). */
+extern bool    eld_resample;             /* legacy, never read              */
+extern int16_t eld_rs_buf[480 * 2];      /* legacy, unused                  */
 
 /* ---- transport telemetry + recovery hooks (written by send paths) ------- */
 extern uint32_t src_tx_pkts;             /* every media packet sent          */
@@ -113,15 +113,12 @@ extern volatile bool src_auto_kick_pending; /* arms the recovery kick        */
 extern bool src_proto_log;
 #define PLOG(...) do { if (src_proto_log) ULOG_FULL(__VA_ARGS__); } while (0)
 
-/* ---- FDK relay-ladder restore points + AAC setup gate ------------------- */
+/* ---- AAC bitrate restore points + AAC setup gate ------------------------ */
 extern uint32_t src_full_bitrate;      /* set at each encoder init            */
 extern uint8_t  src_vbr_mode;          /* BITRATEMODE applied at init (0=CBR) */
-extern bool     src_relay_rate_low;
+extern bool     src_relay_rate_low;    /* legacy relay state, never set true  */
 extern bool     finish_setup_aac;      /* AAC config gate (scan-order race)   */
 extern uint8_t  aac_audio_timer_interval;
-
-/* ELD engine core hosted in the transport (see codec_aaceld.c header) */
-void a2dp_source_eld_send(void);
 
 /* ---- shared helpers ----------------------------------------------------- */
 uint32_t get_vendor_id(const uint8_t *codec_info);

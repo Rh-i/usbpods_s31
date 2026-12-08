@@ -6,7 +6,7 @@
 README.md              项目入口
 LICENSE                GPL-3.0 正文
 LICENSES/              第三方许可、GPL 链接例外、第三方声明
-docs/                  当前文档和归档
+docs/                  当前文档；历史资料在 docs/old/
 tools/                 Linux TUI、环境脚本
 firmware/              ESP-IDF 工程
 ```
@@ -28,7 +28,7 @@ firmware/
 │   ├── device/        A2DP/BTstack 引擎、codec、UAC2、CDC
 │   ├── usbpods_console/ 控制台命令
 │   ├── tasks/         FreeRTOS 任务体
-│   └── algorithm/     未参与构建的 44.1k→48k 重采样源码
+│   └── algorithm/     未参与构建的 legacy 44.1k→48k 重采样源码
 ├── third_party/       BTstack 子模块、FDK-AAC、ldacBT、lhdcv5
 ├── build/             IDF 生成，不入库
 └── managed_components/ 组件管理器生成，不入库
@@ -36,7 +36,7 @@ firmware/
 
 `src/bsp`、`src/service`、`src/device`、`src/usbpods_console`、`src/tasks` 各自包含 `CMakeLists.txt`，是 IDF 组件。`src/algorithm` 没有 CMakeLists，不参与构建。
 
-`third_party/btstack`、`third_party/fdk-aac`、`third_party/ldacBT` 是 git submodule；`ldacBT` 内的 `libldac` 也是上游 submodule。`third_party/lhdcv5` 是为 S31 做的 no_std 移植，保留源码，不引用 RP2350 仓库。克隆时使用 `git clone --recursive` 或 `git submodule update --init --recursive`。
+`third_party/btstack`、`third_party/fdk-aac`、`third_party/ldacBT` 是 git submodule；`ldacBT` 内的 `libldac` 也是上游 submodule。`third_party/lhdcv5` 是为 S31 做的 no_std 移植（`#![no_std]`、自有分配器/FFI、IRAM 链接段），不是 submodule：上游在 AOSP Bluetooth 仓库里，且本工程需要的结构性改动无法作为上游补丁维护。克隆时使用 `git clone --recursive` 或 `git submodule update --init --recursive`。
 
 `build/`、`managed_components/`、`sdkconfig` 由 ESP-IDF 和组件管理器在 `firmware/` 下重新生成，不搬运、不入库。
 
@@ -65,6 +65,7 @@ ESP-IDF 的 Build/Flash 按钮要求 VS Code 的当前工作区文件夹就是 I
 ## 模块和核心
 
 - 统一双核布局：Controller、BTstack 与 SBC/AAC/AAC-ELD/LDAC 编码任务都在 CPU1；LHDC @192k（16/24bit，所有码率）的编码任务自动单独放在 CPU0；96k/48k 的 LHDC（含 900/1000）与 Controller、BTstack 同在 CPU1；USB、控制台、设置和 LED 在 CPU0。
-- LHDC 192k/24、900/1000 kbps 在统一布局下始终可用，不再区分 normal / lhdc-high 模式。
-- 编码任务：`sbc_enc`、`aac_enc`、`eld_enc`、`ldac_enc`、`lhdc_enc`，优先级 6。
+- LHDC 192k/24、900/1000 kbps 在统一布局下始终可用，不再区分 normal / lhdc-high 模式；`btmode` 只报告 `unified`。
+- 普通编码任务：`sbc_enc`、`aac_enc`、`eld_enc`、`ldac_enc`、`lhdc_enc`，优先级 6；LHDC 192k 在 CPU0 时优先级 8。
+- LHDC 的码率控制、比特估计、熵编码和 FFT 热函数放在 IRAM 段 `.iram1.lhdc`（约 16.9 KB），内部 RAM 相应减少。
 - BTstack 任务优先级 10；USB 任务优先级 7。

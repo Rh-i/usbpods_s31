@@ -146,7 +146,7 @@ void console_show_menu(void)
                   "  usbfmt <rate> <16|24>  (host TUI applies the format)\r\n"
                   "  txpower auto|<dBm>\r\n"
                   "  disconnect\r\n"
-                  "  vol <0-127> / volpct <0-100>\r\n  btmode [normal|lhdc-high]\r\n"
+                  "  vol <0-127> / volpct <0-100>\r\n  btmode  (unified; legacy args accepted)\r\n"
                   "  factory\r\n"
                   "  reboot\r\n");
 }

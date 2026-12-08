@@ -64,7 +64,7 @@ python3 tools/usbpods_tui/usbpods_tui.py --list
 
 ```text
 firmware/  ESP-IDF 工程：main、components、src、third_party
-docs/      设计、移植、编解码器和硬件文档
+docs/      当前目录/布局/测试文档；历史资料在 docs/old/
 tools/     Linux TUI 和环境脚本
 LICENSES/  许可文本和第三方声明
 ```
@@ -73,7 +73,7 @@ LICENSES/  许可文本和第三方声明
 
 ## 当前限制
 
-- LHDC 192k/1000 编码器约占 CPU0 的 59%（同核只有 USB 约 4%）；96k/1000 编码器与 Controller、BTstack 同在 CPU1
+- LHDC 192k/24/1000 是最高负载组合：编码器使 CPU0 接近 90%；96k/48k 的 900/1000 与 Controller、BTstack 同在 CPU1，CPU1 接近 90%
 - LDAC/LHDC 的手动格式不会超过编解码器理论上限，不做主机源流自动检测
 - I2S + UART 模式只有模式选择和 NVS 持久化，I2S/UART 驱动和 P4 格式协商尚未实现
 - 显示屏尚未实现
@@ -92,11 +92,11 @@ LICENSES/  许可文本和第三方声明
 
 AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 也未做距离标定。
 
-AirPods Pro 2 48k/16 的 AAC-ELD、AAC-LC、SBC CPU 与包率实测见 [docs/benchmarks/airpods-48k.md](docs/benchmarks/airpods-48k.md)。
+AirPods Pro 2 48k/16 的旧布局 CPU 与包率实测（历史，当前布局需重测）见 [docs/old/benchmarks/airpods-48k.md](docs/old/benchmarks/airpods-48k.md)。
 
-Sony WF-1000XM4 96k/24 的 LDAC 330/660/990 CPU 与包率实测见 [docs/benchmarks/wf1000xm4-ldac-96k.md](docs/benchmarks/wf1000xm4-ldac-96k.md)。
+Sony WF-1000XM4 96k/24 的旧布局 LDAC 330/660/990 CPU 与包率实测（历史）见 [docs/old/benchmarks/wf1000xm4-ldac-96k.md](docs/old/benchmarks/wf1000xm4-ldac-96k.md)。
 
-统一双核布局下，Controller、BTstack 与 LDAC/AAC/SBC/AAC-ELD 编码任务都在 CPU1；LHDC 192k（任意码率）的编码任务自动切到 CPU0 单独运行；96k/48k 的 LHDC（含 900/1000）仍与 Controller、BTstack 同在 CPU1。实测 LDAC 990 时 CPU1 约 76%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 64%；LHDC 192k/1000 时 CPU0 约 63%（编码 59 + USB 4），CPU1 约 50%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
+统一双核布局下，Controller、BTstack 与 LDAC/AAC/SBC/AAC-ELD 编码任务都在 CPU1；LHDC 192k（任意码率）的编码任务自动切到 CPU0 单独运行；96k/48k 的 LHDC（含 900/1000）仍与 Controller、BTstack 同在 CPU1。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%；LHDC 192k/24/1000 时 CPU0 接近 90%（编码器计算上限），96k/24/1000 时 CPU1 接近 90%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
 
 ## 致谢与许可
 

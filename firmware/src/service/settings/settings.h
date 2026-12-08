@@ -27,18 +27,15 @@
 #define SETTINGS_SAVED_LIMIT    SETTINGS_SAVED_N
 #endif
 #define SETTINGS_SAVED_NAME_LEN 24
-#define SETTINGS_PHONES_N       4   /* known relay phones, MRU    */
+#define SETTINGS_PHONES_N       4   /* legacy relay-phone list (NVS layout) */
 
 /* usbset bits (1 = on). Erased-flash migration defaults to all-on (low 4). */
 #define USBSET_BOOTCONN  0x01
 #define USBSET_PAUSEDC   0x02
 #define USBSET_UAC1      0x04
-#define USBSET_RATE44    0x08   /* pipeline at 44.1 kHz (USB + BT codecs) */
-#define USBSET_SWVOL     0x10   /* software USB volume: host vol scales USB
-                                   PCM only; headset + relay get own bars */
-#define USBSET_RELAY_SBC 0x20   /* phone relay codec: 1 = SBC-only sink SEP
-                                   (no AAC advertised); 0 = AAC preferred.
-                                   Zero on existing records -> default AAC. */
+#define USBSET_RATE44    0x08   /* legacy: old 44.1k pipeline bit (unused) */
+#define USBSET_SWVOL     0x10   /* legacy software-USB-volume bit (unused) */
+#define USBSET_RELAY_SBC 0x20   /* legacy phone-relay bit (unused on S31) */
 #define USBSET_UART      0x40   /* hardware UART console (debug-probe bridge):
                                    printf mirror + debug-key input on the UART
                                    pins. Default OFF (a floating RX pin can
@@ -53,13 +50,11 @@ typedef struct __attribute__((packed)) {
         uint8_t mac[6];                     /* all-FF / all-00 = empty */
         char    name[SETTINGS_NAME_LEN];    /* NUL-terminated UTF-8 */
     } slot[2];
-    uint8_t connmode;                       /* USB Connect Mode: 0/1 manual,
-                                               2 audio follows headset,
-                                               3 auto-dial on host playback */
-    uint8_t usb_vol_p1;                     /* software USB volume, PERCENT+1
-                                               (0 = unset -> 100%; zero-fill
-                                               compat for old snapshots)     */
-    uint8_t relay_vol_p1;                   /* phone/relay volume, percent+1  */
+    uint8_t connmode;                       /* legacy USB connect mode (kept
+                                               for NVS layout; unused)        */
+    uint8_t usb_vol_p1;                     /* legacy USB volume, percent+1
+                                               (kept for NVS layout)          */
+    uint8_t relay_vol_p1;                   /* legacy relay volume (kept)     */
     struct __attribute__((packed)) {
         uint8_t mac[6];                     /* all-FF / all-00 = empty        */
         char    name[SETTINGS_SAVED_NAME_LEN];
@@ -70,30 +65,20 @@ typedef struct __attribute__((packed)) {
     struct __attribute__((packed)) {
         uint8_t mac[6];
         char    name[SETTINGS_SAVED_NAME_LEN];
-    } phones[SETTINGS_PHONES_N];            /* relay sources (phones), MRU    */
-    uint8_t eld_rate;                       /* AAC-ELD bitrate: 0/2 = 256 kbps
-                                               (default; zero-fill compat),
-                                               1 = 192, 3 = 320 */
-    uint8_t board_type;                     /* universal-fw radio probe cache:
-                                               0 unknown, 1 = Pico (2) W pins,
-                                               2 = Waveshare 参考硬件  */
-    uint8_t game_level;                     /* gaming profile: 0/1 = Stable first
-                                               (90 ms jitter, 6 slots), 2 = Latency
-                                               first (60 ms jitter, 4 slots) */
+    } phones[SETTINGS_PHONES_N];            /* legacy relay sources (kept)    */
+    uint8_t eld_rate;                       /* legacy ELD bitrate (kept for
+                                               NVS layout; ELD is 256k)       */
+    uint8_t board_type;                     /* legacy RP2350 board probe cache
+                                               (kept for NVS layout)          */
+    uint8_t game_level;                     /* legacy gaming profile (unused) */
     uint8_t bt_mac[6];                      /* local BT MAC, cached at HCI-up:
                                                USB strings enumerate BEFORE the
                                                radio is up, so the "USBPods XXXX"
                                                suffix reads last boot's cache
                                                (all-zero = not yet known) */
-    uint8_t btn_mode;                       /* button action WHILE CONNECTED:
-                                               0/1 = vol+ short, vol- long
-                                               2 = short: reset stream
-                                               3 = short: play/pause
-                                               4 = none. Long-press pairing is
-                                               ALWAYS disabled while connected. */
-    uint8_t relay_aac_rate;                 /* phone-relay AAC cap: 0/2 = 128 kbps
-                                               (default), 1 = 96 kbps. Applies at
-                                               the next phone connection. */
+    uint8_t btn_mode;                       /* legacy button-action setting
+                                               (kept for NVS layout)          */
+    uint8_t relay_aac_rate;                 /* legacy relay AAC cap (kept)    */
     uint8_t unbind_armed;                   /* 1 = an unbind was armed; the next
                                                boot consumes it and, IF that boot
                                                was a real power-cycle (replug,

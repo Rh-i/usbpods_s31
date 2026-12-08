@@ -1,5 +1,8 @@
 # S31 蓝牙 A2DP 连接失败分析
 
+> **历史文档**：记录旧固件（normal / lhdc-high 双模式）或早期调试过程，当前统一双核布局、IRAM 和音频修复后行为/数值可能已不同。当前文档见 [docs/README.md](../../README.md)。
+
+
 > 日期：2026-12-06
 > 对象：ESP32-S31-WROOM-3 N32R16 + BTstack v1.8.3 + AirPods Pro 2
 > 状态：暂停试错，先固定证据和对比结论

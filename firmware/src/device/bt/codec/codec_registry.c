@@ -1,13 +1,14 @@
 /*
  * codec_registry.c — THE codec list. Priority order: selection walks this
- * top-down and takes the first available codec the remote accepts.
+ * top-down and takes the first available codec the remote accepts:
+ * LDAC > LHDC > AAC-ELD > AAC-LC > SBC.
  * 新增 codec 还要同步 CMake 源列表和 HAVE_* 宏。
  */
 #include <stddef.h>
 #include "codec.h"
 #include "service/settings/settings.h"
 
-/* 优先级：LDAC > LHDC > AAC-LC > SBC。耳机不通告高码率编码时自动回退。 */
+/* 优先级：LDAC > LHDC > AAC-ELD > AAC-LC > SBC。耳机不通告高码率编码时自动回退。 */
 const codec_ops_t * const codec_registry[] = {
 #ifdef HAVE_LDAC
     &codec_ldac_ops,

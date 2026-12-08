@@ -607,8 +607,8 @@ static uint8_t aac_configure(void){
                                                            in config[0] bit 0 */
     configuration.object_type = obj;
     {
-        /* AAC 优先 48k/16；耳机只支持 44.1k 时回退 44.1k。
-           S31 不做重采样。 */
+        /* AAC 优先 48k/16；耳机只支持 44.1k 时回退 44.1k。主机始终按
+           48k/16 输入，耳机需要 44.1k 时由 USB 回调里的重采样器转换。 */
         if (aac_sink_freq_bitmap & 0x08U) {
             configuration.sampling_frequency = 48000;
         } else if (aac_sink_freq_bitmap & 0x10U) {
@@ -717,7 +717,7 @@ void codec_aac_on_media_open(void){
     }
     if (aacEncoder_SetParam(handleAAC, AACENC_BITRATE, want) == AACENC_OK &&
         aacEncoder_SetParam(handleAAC, AACENC_PEAK_BITRATE, want) == AACENC_OK) {
-        src_full_bitrate = want;      /* relay ladder restore point */
+        src_full_bitrate = want;      /* AAC bitrate restore point */
         ULOG_LITE("AAC: media MTU known (%d B payload) -> %d bps\n",
                aac_payload_budget(), want);
     }

@@ -1,9 +1,10 @@
-//
-// Created by Sean on 8/7/23.
-//
+/**
+ * @file btstack_avdtp_source.h
+ * @brief A2DP Source 公共接口：PCM slot 池、发送泵、AVDTP/AVRCP 和四槽位。
+ */
 
-#ifndef PICOW_USB_BT_AUDIO_SSP_COUNTER_H
-#define PICOW_USB_BT_AUDIO_SSP_COUNTER_H
+#ifndef USBPODS_S31_BTSTACK_AVDTP_SOURCE_H
+#define USBPODS_S31_BTSTACK_AVDTP_SOURCE_H
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -12,16 +13,11 @@
 #define AUDIO_SLOT_COUNT_SBC   16   // SBC: 128 samples/slot, 16*2.67ms = 43ms buffer
 #define AUDIO_SLOT_COUNT_AAC   16   // AAC-LC: 1024 samples/slot, 16*21.3ms = 341ms buffer
 #define AUDIO_SLOT_COUNT_ELD      6 // AAC-ELD: 480 samples/slot, 6*10ms = 60ms buffer
-#define AUDIO_SLOT_COUNT_ELD_320  9 // 320 kbps: bigger AUs need TX-jitter headroom — 90ms
-#define AUDIO_SLOT_COUNT_ELD_GAME 4 // gaming mode: latency first — 40ms
+#define AUDIO_SLOT_COUNT_ELD_320  9 // legacy (unused): 320 kbps ELD headroom
+#define AUDIO_SLOT_COUNT_ELD_GAME 4 // legacy (unused): gaming-mode latency
 #define AUDIO_SLOT_COUNT_LDAC  64   // LDAC: 128 samples/slot, 64*1.33ms(96k) = 85ms buffer
-#define AUDIO_SLOT_COUNT_MAX   64   // pool size = max of all above. 24 sized the
-                                    // pool at 96 KB for a slot shape no codec
-                                    // uses (AAC 16x1024 is the real max) —
-                                    // trimmed 32 KB to fund the relay AAC
-                                    // decoder's configure-time heap (its
-                                    // config mallocs failing surfaces as
-                                    // endless LATM "decode err 0x1001").
+#define AUDIO_SLOT_COUNT_MAX   64   // pool size = max of all above; the arena
+                                    // is SLOT_ARENA_INT16 (64 KB) in a2dp_slots.c
 #define AUDIO_SLOT_MAX_SAMPLES 1024
 #define AUDIO_SLOT_MAX_INT16   (AUDIO_SLOT_MAX_SAMPLES * 2)  // stereo
 
@@ -71,17 +67,17 @@ uint8_t get_cur_codec(void);     /* 0 none, 1 SBC, 2 AAC, 3 LDAC, 4 AAC-ELD, 5 L
 int8_t  get_avrcp_battery(void); /* AVRCP enum 0-4, -1 = not reported */
 
 void a2dp_source_reconnect();
-void a2dp_source_main_work(void);  /* deferred FDK encoder rebuild — main loop only */
-void a2dp_source_selfheal_init(void);  /* arm the suspended-stream watchdog (init) */
+void a2dp_source_main_work(void);  /* legacy no-op */
+void a2dp_source_selfheal_init(void);  /* legacy no-op */
 void a2dp_source_on_aap_wake(void);    /* AAP ear/wake: resume a suspended stream */
-void a2dp_source_apply_eld_rate(void); /* live ELD bitrate change (web setting) */
+void a2dp_source_apply_eld_rate(void); /* legacy no-op (ELD is fixed 48k) */
 uint16_t a2dp_source_con_handle(void); /* headset ACL handle, 0 = none */
 void a2dp_source_note_send(uint8_t rc);      /* count/report a failed media send */
 const uint8_t *a2dp_source_peer_addr(void);  /* who is ACTUALLY connected (not the
                                                 dial target from the slot) */
-bool radio_is_absent(void);   /* no CYW43 on this board — no Bluetooth */
+bool radio_is_absent(void);   /* legacy CYW43 hook; always false on S31 */
 uint32_t a2dp_source_live_kbps(void);  /* on-air rate of the current codec, 0 = unknown */
-void bt_link_tx_power(uint16_t con_handle, int8_t dbm); /* CYW43 vendor cap */
+void bt_link_tx_power(uint16_t con_handle, int8_t dbm); /* legacy no-op on S31 */
 
 void avdtp_source_establish_stream(void);
 
@@ -167,4 +163,4 @@ void a2dp_source_wedge_clear(void);         /* deliberate user connect intent  *
 void a2dp_source_set_debug_mode(bool on);   /* protocol + AACP logging       */
 void a2dp_source_console_disconnect(void);  /* drop the headset link         */
 
-#endif //PICOW_USB_BT_AUDIO_SSP_COUNTER_H
+#endif /* USBPODS_S31_BTSTACK_AVDTP_SOURCE_H */

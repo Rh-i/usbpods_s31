@@ -460,8 +460,8 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     }
 
     if (s_enc_task == NULL) {
-        /* 编码任务固定 core1；normal 模式下 BTstack/控制器也在 core1，
-           lhdc-high 模式才回到 core0。LDAC 990@96 需要独立的编码核。 */
+        /* LDAC 编码任务固定在 CPU1，与 Controller、BTstack 同核；
+           LDAC 990@96 由独立任务编码，BTstack 只从包队列取包发送。 */
         if (xTaskCreatePinnedToCore(ldac_encoder_task, "ldac_enc", 8192, NULL, 6,
                                     &s_enc_task, 1) != pdPASS) {
             s_enc_task = NULL;

@@ -537,8 +537,8 @@ static uint8_t sbc_configure(void){
     }
     avdtp_source_register_delay_reporting_category(avdtp_local_seid(stream_endpoint_sbc));
     {
-        /* SBC 固定 48k/16；耳机只支持 44.1k 时回退 44.1k。
-           S31 不做重采样。 */
+        /* SBC 优先 48k；耳机只支持 44.1k 时回退 44.1k。主机始终按
+           48k/16 输入，耳机需要 44.1k 时由 USB 回调里的重采样器转换。 */
         const uint8_t sink_freq = avdtp_subevent_signaling_media_codec_sbc_capability_get_sampling_frequency_bitmap(
             remote_seps[sbc_num].media_codec_event);
         const uint32_t preferred = (sink_freq & 0x10U) ? 48000U :

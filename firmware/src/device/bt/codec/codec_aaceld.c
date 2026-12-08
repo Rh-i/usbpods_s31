@@ -1,9 +1,10 @@
 /*
  * codec_aaceld.c — Apple AAC-ELD (vendor 0x004C, codec 0x8001).
  *
- * S31 port: minimal 48 kHz / 16-bit ELD path using FDK-AAC AOT 39, raw AUs
- * with Apple's 4-byte AU header.  No resampling and no bit-depth conversion:
- * the codec requests USB 48k/16 from the host and drops mismatched PCM.
+ * S31 port: 48 kHz / 16-bit ELD path using FDK-AAC AOT 39, raw AUs with
+ * Apple's 4-byte AU header. The codec requests USB 48k/16; 16-bit PCM at
+ * other rates is resampled by the USB callback and 24-bit PCM is truncated
+ * to S16, so the encoder always sees 48k/16.
  */
 
 #include <stdio.h>

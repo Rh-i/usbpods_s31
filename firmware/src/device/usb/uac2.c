@@ -44,9 +44,9 @@ uint32_t current_sample_rate = 48000U;
 static volatile uint8_t current_bits = 24U;
 static volatile uint8_t current_bytes_per_sample = 3U;
 
-/* codec 希望 PC 使用的格式。0 = 还没请求，主机可自选。
-   不在这里断开 USB：通过 CDC 事件通知主机侧 TUI/助手去改 PipeWire，
-   固件只负责拒绝不匹配的 PCM，绝不做重采样。 */
+/* codec 希望主机使用的格式。0 = 还没请求，主机可自选。
+   请求通过 CDC 事件通知 TUI 去改 PipeWire；固件接受任意支持的 rate：
+   16-bit 编码在 USB 回调里重采样，24-bit 编码要求 rate 匹配。 */
 static volatile uint32_t s_req_rate;
 static volatile uint8_t  s_req_bits;
 
@@ -270,8 +270,8 @@ static bool clock_get_request(uint8_t rhport, audio_control_request_t const *req
         }
         if (request->bRequest == AUDIO_CS_REQ_RANGE)
         {
-            /* codec 已请求时只暴露那一个 rate；PC 负责重采样。未请求时
-               暴露常用集合，让主机自选。 */
+            /* codec 已请求时向主机只暴露那一个 rate，引导 PipeWire 对齐；
+               未请求时暴露常用集合。固件本身接受任意支持的 rate。 */
             if (s_req_rate != 0U)
             {
                 audio_control_range_4_n_t(1) rangef;

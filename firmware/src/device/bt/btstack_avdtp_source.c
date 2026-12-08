@@ -3,7 +3,8 @@
  * @brief S31 A2DP Source 引擎
  *
  * 负责 PCM slot、发送泵、AVDTP 协商、codec registry、四槽位和 AVRCP。
- * 编码任务与 BTstack 固定在 core1；Controller 固定在 core0（统一双核布局）。
+ * Controller 与 BTstack 固定在 CPU1；SBC/AAC/AAC-ELD/LDAC 编码任务也在
+ * CPU1。LHDC 192k（所有码率）的编码任务由 codec_lhdc 自动放到 CPU0。
  */
 
 #include "btstack_config.h"
@@ -258,11 +259,10 @@ static uint8_t s_sdp_a2dp_buf[150];
 static uint8_t s_sdp_avrcp_tg_buf[150];
 static uint8_t s_sdp_avrcp_ct_buf[150];
 
-/* USB UAC2 RX -> slot 池：S31 绝不做采样率/位深转换。
-   主机由固件请求重新枚举到 codec 需要的 rate/bit；不匹配的 PCM 直接丢弃，
-   等主机切过来。这样 USB 与蓝牙两端格式严格一致。 */
-/* 16-bit codec 统一按 codec rate 输入。USB 主机 rate 不一致时在 ISR 里
-   做线性插值重采样；比最近邻噪声小，且不改变播放速度。 */
+/* USB UAC2 RX -> slot 池。16-bit 编码（SBC/AAC/AAC-ELD）把任意主机 rate
+   在 ISR 里线性插值重采样到 codec rate；24-bit 主机 PCM 先截成 S16。
+   24-bit 编码（LDAC/LHDC）要求主机 rate 与 codec 一致，不匹配时由
+   usbpods_usb_format_changed 触发链路重连对齐。 */
 static int16_t  s_rs_prev[2];
 static bool     s_rs_have_prev;
 static uint32_t s_rs_phase;       /* Q16，当前输出在 prev..cur 内的位置 */
@@ -1447,7 +1447,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #ifdef HAVE_AACELD
                 if (cur_codec == CODEC_ID_AACELD)
                 {
-                    /* 每次 START 都从新的毫秒时间线开始，和 参考工程 一致。 */
+                    /* 每次 START 都从新的毫秒时间线开始。 */
                     codec_aaceld_reset_rtp_clock();
                 }
 #endif
@@ -1818,7 +1818,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             if (s_scan_peer_valid)
             {
                 memcpy(s_peer_addr, s_scan_peer, sizeof(bd_addr_t));
-                /* 与 参考工程 一致：不主动认证/加密，直接建 SDP/AVDTP。
+                /* 不主动认证/加密，直接建 SDP/AVDTP。
                    Bluedroid 对照实验证明 AirPods 接受未加密链路上的
                    A2DP 连接。 */
                 s_bonding                     = false;
@@ -2986,11 +2986,11 @@ int btstack_main(int argc, const char *argv[])
         }
     }
 
-    /* 与 参考工程 一致：允许耳机发起角色切换；inquiry 带 RSSI/EIR */
+    /* 允许耳机发起角色切换；inquiry 带 RSSI/EIR */
     hci_set_master_slave_policy(0);
     hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
 
-    /* 与 参考工程 相同的 CoD；但 **不要开 sniff**：
+    /* 使用与耳机兼容的 CoD；但 **不要开 sniff**：
        LHDC 192k/900 是 5 ms 一包（200 包/s），sniff 会把链路拉到
        ~8-10 ms 才放一个 ACL 包，实测吐量只有 ~120 包/s。S31 不做
        低功耗，必须保持 active mode。 */

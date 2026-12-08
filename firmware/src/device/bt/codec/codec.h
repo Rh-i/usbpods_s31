@@ -41,8 +41,8 @@ typedef struct codec_ops {
     uint8_t (*configure)(void);
 
     /* -- lifecycle --------------------------------------------------------
-       release(): free encoder memory at link teardown (idle RAM matters:
-       a parked FDK/LDAC instance starves the relay decoder). */
+       release(): free encoder memory at link teardown. Idle RAM matters on
+       this board: a parked FDK/LDAC instance can starve the next codec. */
     void    (*release)(void);
 
     /* -- streaming --------------------------------------------------------
