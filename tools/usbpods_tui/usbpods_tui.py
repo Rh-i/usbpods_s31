@@ -57,6 +57,8 @@ LHDC_MODES_NORMAL = ("auto", 256, 400, 500)
 LHDC_MODES_HIGH = ("auto", 900, 1000)
 LDAC_HZ_MODES = ("auto", 44100, 48000, 88200, 96000)
 LDAC_BITS_MODES = ("auto", 16, 24)
+AAC_HZ_MODES = ("auto", 44100, 48000)
+SBC_HZ_MODES = ("auto", 44100, 48000)
 LHDC_HZ_MODES = ("auto", 44100, 48000, 96000, 192000)
 LHDC_BITS_MODES = ("auto", 16, 24)
 TX_MODES = ("auto", 4, 8, 12, 14, 18)
@@ -114,6 +116,7 @@ class App:
         self.tx_mode: str | int = "auto"   # current ACL power, from metrics
         self.slot_cfg = {"codec_dis": 0, "ldac": 660, "lhdc": "auto",
                          "ldac_hz": "auto", "ldac_bits": "auto",
+                         "aac_hz": "auto", "sbc_hz": "auto",
                          "lhdc_hz": "auto", "lhdc_bits": "auto", "tx": 18}
         self.slot_cfg_slot = 0
         self.mem = {"int_used": 0, "int_total": 0, "int_largest": 0,
@@ -334,7 +337,7 @@ class App:
                     self.slot_cfg[key] = int(raw)
                 except ValueError:
                     pass
-        for key in ("ldac_hz", "ldac_bits", "lhdc_hz", "lhdc_bits"):
+        for key in ("ldac_hz", "ldac_bits", "aac_hz", "sbc_hz", "lhdc_hz", "lhdc_bits"):
             raw = kv.get(key, "auto")
             self.slot_cfg[key] = "auto" if raw == "auto" else (
                 int(raw) if raw.isdigit() else "auto")
@@ -722,6 +725,10 @@ class App:
         if self.codec_supported("LHDC"):
             rows.append(("lhdc_hz", "LHDC 采样率", LHDC_HZ_MODES))
             rows.append(("lhdc_bits", "LHDC 位深", LHDC_BITS_MODES))
+        if self.codec_supported("AAC"):
+            rows.append(("aac_hz", "AAC 采样率", AAC_HZ_MODES))
+        if self.codec_supported("SBC"):
+            rows.append(("sbc_hz", "SBC 采样率", SBC_HZ_MODES))
         return rows
 
     def settings_max(self) -> int:
@@ -753,7 +760,14 @@ class App:
         self.send(f"slotcfg {self.slot_sel} {key} {arg}")
         self.refresh_codecs_at = time.time() + 0.4
         label = "采样率" if key.endswith("_hz") else "位深"
-        codec = "LDAC" if key.startswith("ldac") else "LHDC"
+        if key.startswith("ldac"):
+            codec = "LDAC"
+        elif key.startswith("aac"):
+            codec = "AAC"
+        elif key.startswith("sbc"):
+            codec = "SBC"
+        else:
+            codec = "LHDC"
         self.log(f"槽位 {self.slot_sel} {codec} {label} {arg}（下次连接生效）")
 
     def cycle_tx(self, step: int = 1) -> None:

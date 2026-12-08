@@ -1,6 +1,6 @@
 /**
  * @file pair_slots.c
- * @brief 4 个固定耳机槽位的持久化表（独立 NVS key；音频表 v3 支持 LDAC/LHDC 格式）
+ * @brief 4 个固定耳机槽位的持久化表（独立 NVS key；音频表 v4 支持 LDAC/LHDC/AAC/SBC 格式）
  */
 
 #include "pair_slots.h"
@@ -21,7 +21,7 @@
 #define PAIR_SLOTS_MAGIC     0x534C5453U /* 'SLTS' */
 #define PAIR_SLOTS_VERSION   1U
 #define PAIR_AUDIO_MAGIC     0x534C4155U /* 'SLUA' */
-#define PAIR_AUDIO_VERSION   3U
+#define PAIR_AUDIO_VERSION   4U
 
 typedef struct __attribute__((packed))
 {
@@ -58,6 +58,27 @@ typedef struct __attribute__((packed))
     uint8_t               reserved[3];
     pair_slot_audio_v2_t  slot[PAIR_SLOT_COUNT];
 } pair_audio_table_v2_t;
+
+typedef struct __attribute__((packed))
+{
+    uint8_t codec_dis;
+    uint8_t ldac_quality;
+    uint8_t ldac_hz;
+    uint8_t ldac_bits;
+    uint8_t lhdc_rate;
+    uint8_t lhdc_hz;
+    uint8_t lhdc_bits;
+    uint8_t tx_mode;
+    int8_t  tx_dbm;
+} pair_slot_audio_v3_t;
+
+typedef struct __attribute__((packed))
+{
+    uint32_t              magic;
+    uint8_t               version;
+    uint8_t               reserved[3];
+    pair_slot_audio_v3_t  slot[PAIR_SLOT_COUNT];
+} pair_audio_table_v3_t;
 
 typedef struct __attribute__((packed))
 {
@@ -236,6 +257,32 @@ static void load_audio(void)
         s_audio.magic == PAIR_AUDIO_MAGIC &&
         s_audio.version == PAIR_AUDIO_VERSION)
     {
+        return;
+    }
+
+    pair_audio_table_v3_t v3;
+    size_t v3_len = sizeof(v3);
+    if (nvs_get_blob(s_nvs, PAIR_AUDIO_KEY, &v3, &v3_len) == ESP_OK &&
+        v3_len == sizeof(v3) &&
+        v3.magic == PAIR_AUDIO_MAGIC &&
+        v3.version == 3U)
+    {
+        memset(&s_audio, 0, sizeof(s_audio));
+        s_audio.magic   = PAIR_AUDIO_MAGIC;
+        s_audio.version = PAIR_AUDIO_VERSION;
+        for (uint8_t i = 0; i < PAIR_SLOT_COUNT; ++i)
+        {
+            s_audio.slot[i].codec_dis    = v3.slot[i].codec_dis;
+            s_audio.slot[i].ldac_quality = v3.slot[i].ldac_quality;
+            s_audio.slot[i].ldac_hz      = v3.slot[i].ldac_hz;
+            s_audio.slot[i].ldac_bits    = v3.slot[i].ldac_bits;
+            s_audio.slot[i].lhdc_rate    = v3.slot[i].lhdc_rate;
+            s_audio.slot[i].lhdc_hz      = v3.slot[i].lhdc_hz;
+            s_audio.slot[i].lhdc_bits    = v3.slot[i].lhdc_bits;
+            s_audio.slot[i].tx_mode      = v3.slot[i].tx_mode;
+            s_audio.slot[i].tx_dbm       = v3.slot[i].tx_dbm;
+        }
+        (void)save_audio();
         return;
     }
 

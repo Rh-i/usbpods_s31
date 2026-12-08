@@ -48,6 +48,8 @@ typedef struct __attribute__((packed))
     uint8_t lhdc_bits;      /* 0=auto, 1=16, 2=24 */
     uint8_t tx_mode;        /* 0=auto, 1=fixed */
     int8_t  tx_dbm;         /* fixed value */
+    uint8_t aac_hz;         /* 0=auto, 1=44100, 2=48000 (AAC-LC 16-bit fixed) */
+    uint8_t sbc_hz;         /* 0=auto, 1=44100, 2=48000 (SBC 16-bit fixed) */
 } pair_slot_audio_t;
 
 /* Load the table; if absent, import up to 4 entries from settings()->saved[]

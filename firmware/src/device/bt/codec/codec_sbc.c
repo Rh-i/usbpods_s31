@@ -18,6 +18,15 @@
 #include "device/usb/uac2.h"
 #include "service/log/usbpods_log.h"
 #include "service/settings/settings.h"
+#include "service/settings/pair_slots.h"
+
+static uint8_t sbc_pref_hz_code(void)
+{
+    pair_slot_audio_t cfg;
+    const uint8_t slot = pair_slots_cur();
+    if (slot != 0U && pair_slots_audio_get(slot, &cfg)) return cfg.sbc_hz;
+    return 0U;
+}
 
 static avdtp_stream_endpoint_t *stream_endpoint_sbc;
 
@@ -449,12 +458,16 @@ static uint8_t sbc_configure(void){
     }
     avdtp_source_register_delay_reporting_category(avdtp_local_seid(stream_endpoint_sbc));
     {
-        /* SBC 固定 16-bit；优先 48k，耳机只支持 44.1k 时用 44.1k。
+        /* SBC 固定 16-bit；44.1/48 可由用户选，未选时优先 48k。
            随后请求 PC 切到该格式，S31 不做重采样。 */
         const uint8_t sink_freq = avdtp_subevent_signaling_media_codec_sbc_capability_get_sampling_frequency_bitmap(
             remote_seps[sbc_num].media_codec_event);
-        const uint32_t preferred = (sink_freq & 0x10U) ? 48000U :
-                                   ((sink_freq & 0x20U) ? 44100U : 48000U);
+        const uint8_t pref = sbc_pref_hz_code();
+        const uint32_t preferred =
+            (pref == 1U && (sink_freq & 0x20U)) ? 44100U :
+            ((pref == 2U && (sink_freq & 0x10U)) ? 48000U :
+            ((sink_freq & 0x10U) ? 48000U :
+            ((sink_freq & 0x20U) ? 44100U : 48000U)));
         avdtp_set_preferred_sampling_frequency(stream_endpoint_sbc, preferred);
     }
     /* JOINT stereo, not plain stereo: at the same bitpool it codes the

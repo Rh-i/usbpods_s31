@@ -8,9 +8,10 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - BTstack A2DP Source，BR/EDR
 - SBC、AAC-LC、Apple AAC-ELD、LDAC 330/660/990
 - LHDC V5：normal 模式最高 500 kbps，lhdc-high 模式 900/1000 kbps
-- LDAC 和 LHDC 的采样率、位深都支持 auto 或手动选择，手动值不超过编解码器理论上限
+- LDAC/LHDC 可选采样率和位深；AAC/SBC 可选 44.1k/48k，固定 16-bit
+- 格式选择只显示耳机实际支持的编码，不显示无关配置
 - 4 个配对槽位，同一时间只连接一副耳机
-- 每个槽位独立保存编码开关、LDAC 档位/格式、LHDC 码率/格式、TX 功率
+- 每个槽位独立保存编码开关、LDAC 档位/格式、AAC/SBC 采样率、LHDC 码率/格式、TX 功率
 - Linux curses TUI，中文界面，支持扫描、配对、切槽、编码和音量调整
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
 - 固件不做重采样和位深转换，通过 USB 格式请求让主机切到编码需要的格式
@@ -117,8 +118,8 @@ UAC2 sound card and streams A2DP to one headset at a time. Supported codecs:
 SBC, AAC-LC, Apple AAC-ELD, LDAC 330/660/990 and LHDC V5. LHDC is capped at
 500 kbps in normal mode; lhdc-high exposes only LHDC 900/1000 and falls back to
 normal mode if the headset rejects it. The TUI reports the active PipeWire
-Both codecs accept per-slot manual sample rate and bit depth, clamped only to
-the codec theoretical maxima; there is no automatic host-source detection.
+LHDC/LDAC accept per-slot manual sample rate and bit depth; AAC/SBC accept
+44.1/48 kHz at 16-bit. No automatic host-source detection.
 A Linux curses TUI handles scanning, pairing, four slots, per-slot codec and TX
 settings, and volume. Build with ESP-IDF 6.1.x:
 
