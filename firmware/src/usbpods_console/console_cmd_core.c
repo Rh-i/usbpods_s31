@@ -1,0 +1,368 @@
+#include "console_internal.h"
+#include "console.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "btstack.h"
+#include "device/bt/btstack_avdtp_source.h"
+#include "device/bt/codec/codec.h"
+#include "device/usb/uac2.h"
+#include "device/usb/usb_serial.h"
+#include "service/system/cpu_stats.h"
+#include "service/mode/input_mode.h"
+#include "service/mode/bt_core_mode.h"
+#include "service/settings/bt_volume.h"
+#include "service/settings/pair_slots.h"
+#include "service/settings/settings.h"
+#include "service/settings/tx_power.h"
+
+#include "esp_heap_caps.h"
+#include "esp_partition.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
+#include "nvs.h"
+
+bool console_cmd_core(const char *line)
+{
+    if (strcmp(line, "help") == 0)
+    {
+        console_show_menu();
+        return true;
+    }
+
+    if (strcmp(line, "status") == 0)
+    {
+        char mac[18] = "--";
+        const uint8_t *peer = a2dp_source_peer_addr();
+        if (a2dp_source_con_handle() != 0U && peer != NULL)
+        {
+            snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                     peer[0], peer[1], peer[2], peer[3], peer[4], peer[5]);
+        }
+#ifdef HAVE_LDAC
+        int ldac_live = codec_ldac_live_kbps();
+        const int ldac_mode = codec_ldac_setting_kbps();
+#else
+        const int ldac_live = 0;
+        const int ldac_mode = 0;
+#endif
+        console_printf("status: connected=%d handle=0x%04x slot=%u mac=%s codec=%u vol=%u volpct=%u ldac=%d ldac_mode=%d stream=%d playing=%d\r\n",
+                       get_a2dp_connected_flag() ? 1 : 0,
+                       a2dp_source_con_handle(),
+                       (unsigned)pair_slots_cur(),
+                       mac,
+                       (unsigned)(get_a2dp_connected_flag() ? get_cur_codec() : 0U),
+                       (unsigned)get_bt_volume(),
+                       (unsigned)get_bt_volume_pct(),
+                       ldac_live,
+                       ldac_mode,
+                       check_is_streaming() ? 1 : 0,
+                       a2dp_source_is_playing() ? 1 : 0);
+        return true;
+    }
+
+    if (strncmp(line, "usbfmt", 6) == 0)
+    {
+        unsigned rate = 0U, bits = 0U;
+        if (sscanf(line + 6, "%u %u", &rate, &bits) != 2 ||
+            (bits != 16U && bits != 24U))
+        {
+            console_out("ERR usbfmt\r\n");
+            return true;
+        }
+        if (!usb_audio_request_format((uint32_t)rate, (uint8_t)bits))
+        {
+            console_out("ERR usbfmt (unsupported rate/bit)\r\n");
+            return true;
+        }
+        console_printf("OK usbfmt %u %u (host TUI applies)\r\n", rate, bits);
+        return true;
+    }
+
+    if (strncmp(line, "pkt ", 4) == 0)
+    {
+        if (a2dp_source_con_handle() == 0U)
+        {
+            console_out("ERR no link\r\n");
+            return true;
+        }
+        uint16_t types = 0U;
+        if (strcmp(line + 4, "3dh5") == 0)      types = 0x2000U;
+        else if (strcmp(line + 4, "2dh5") == 0) types = 0x1000U;
+        else if (strcmp(line + 4, "edr5") == 0) types = 0x3000U;
+        else if (strcmp(line + 4, "all") == 0)  types = 0xFC18U;
+        else
+        {
+            console_out("ERR pkt\r\n");
+            return true;
+        }
+        a2dp_source_console_pkt(types);
+        console_printf("OK pkt 0x%04x\r\n", (unsigned)types);
+        return true;
+    }
+
+    if (strcmp(line, "btinfo") == 0)
+    {
+        console_printf("btinfo: acl_max=%u usable_types=0x%04x\n",
+                       (unsigned)hci_max_acl_data_packet_length(),
+                       (unsigned)hci_usable_acl_packet_types());
+        return true;
+    }
+
+    if (strcmp(line, "rssi") == 0)
+    {
+        a2dp_source_read_rssi();
+        console_out("OK rssi\r\n");
+        return true;
+    }
+
+    if (strcmp(line, "stats") == 0)
+    {
+        console_printf("stats: tx_pkts=%lu push_drops=%lu send_fails=%lu\r\n",
+                       (unsigned long)a2dp_source_tx_packets(),
+                       (unsigned long)a2dp_source_push_drops(),
+                       (unsigned long)a2dp_source_send_failures());
+        return true;
+    }
+
+    if (strncmp(line, "btmode", 6U) == 0)
+    {
+        const bt_core_mode_t cur = bt_core_mode_load();
+        if (line[6] == '\0')
+        {
+            console_printf("BTMODE %s controller_core=%u btstack_core=%u\r\n",
+                           bt_core_mode_name(cur),
+                           (unsigned)bt_core_mode_controller_core(cur),
+                           (unsigned)bt_core_mode_btstack_core(cur));
+            return true;
+        }
+        if (line[6] == ' ')
+        {
+            bt_core_mode_t want;
+            if (!bt_core_mode_parse(line + 7, &want))
+            {
+                console_out("ERR btmode normal|lhdc\r\n");
+                return true;
+            }
+            if (!bt_core_mode_save(want))
+            {
+                console_out("ERR btmode save\r\n");
+                return true;
+            }
+            console_printf("OK btmode %s, rebooting\r\n", bt_core_mode_name(want));
+            vTaskDelay(pdMS_TO_TICKS(150));
+            esp_restart();
+        }
+    }
+
+    if (strncmp(line, "mode", 4U) == 0)
+    {
+        const input_mode_t cur = input_mode_load();
+        if (line[4] == '\0')
+        {
+            console_printf("MODE %s i2s_available=%u\r\n",
+                           input_mode_name(cur),
+                           (unsigned)(input_mode_i2s_available() ? 1U : 0U));
+            return true;
+        }
+        if (line[4] == ' ')
+        {
+            input_mode_t want;
+            if (!input_mode_parse(line + 5, &want))
+            {
+                console_out("ERR mode usb|i2s\r\n");
+                return true;
+            }
+            if (want == INPUT_MODE_I2S_UART && !input_mode_i2s_available())
+            {
+                console_out("ERR i2s backend not enabled\r\n");
+                return true;
+            }
+            if (!input_mode_save(want))
+            {
+                console_out("ERR mode save\r\n");
+                return true;
+            }
+            console_printf("OK mode %s, rebooting\r\n", input_mode_name(want));
+            vTaskDelay(pdMS_TO_TICKS(150));
+            esp_restart();
+        }
+    }
+
+    if (strcmp(line, "tasks") == 0)
+    {
+        console_print_tasks();
+        return true;
+    }
+
+    if (strcmp(line, "metrics") == 0)
+    {
+        uint32_t usb_rate = 0U;
+        uint8_t  usb_bits = 0U;
+        uint8_t  usb_ch = 0U;
+        usb_audio_get_format(&usb_rate, &usb_bits, &usb_ch);
+
+        const uint8_t codec = get_cur_codec();
+        const int codec_rate = a2dp_source_current_sample_rate();
+        int kbps = 0;
+#ifdef HAVE_LDAC
+        if (codec == CODEC_ID_LDAC)
+        {
+            kbps = codec_ldac_live_kbps();
+        }
+        const int ldac_mode = codec_ldac_setting_kbps();
+#else
+        const int ldac_mode = 0;
+#endif
+#ifdef HAVE_AAC_FDK
+        if (codec == CODEC_ID_AAC)
+        {
+            kbps = codec_aac_live_kbps();
+        }
+#endif
+#ifdef HAVE_LHDC
+        if (codec == CODEC_ID_LHDC)
+        {
+            kbps = codec_lhdc_live_kbps();
+        }
+#endif
+#ifdef HAVE_AACELD
+        if (codec == CODEC_ID_AACELD)
+        {
+            kbps = codec_aaceld_live_kbps();
+        }
+#endif
+        char txpwr[10];
+        if (tx_power_is_auto())
+        {
+            snprintf(txpwr, sizeof(txpwr), "auto");
+        }
+        else
+        {
+            snprintf(txpwr, sizeof(txpwr), "%d", (int)tx_power_dbm());
+        }
+        const size_t int_total = heap_caps_get_total_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        const size_t int_free  = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        const size_t int_large = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        const size_t ps_total  = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+        const size_t ps_free   = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        uint32_t req_rate = 0U;
+        uint8_t  req_bits = 0U;
+        usb_audio_get_requested_format(&req_rate, &req_bits);
+        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u codec_rate=%d codec_bits=%u kbps=%d ldac_mode=%d txpwr=%s req_rate=%lu req_bits=%u\r\n",
+                       (unsigned)cpu_stats_core0(),
+                       (unsigned)cpu_stats_core1(),
+                       (unsigned long)usb_rate,
+                       (unsigned)usb_bits,
+                       (unsigned)usb_ch,
+                       (unsigned)codec,
+                       codec_rate,
+                       (unsigned)a2dp_source_current_bits(),
+                       kbps,
+                       ldac_mode,
+                       txpwr,
+                       (unsigned long)req_rate,
+                       (unsigned)req_bits);
+        console_printf("MEM ram_used=%u ram_total=%u ram_largest=%u ps_used=%u ps_total=%u\r\n",
+                       (unsigned)(int_total - int_free), (unsigned)int_total,
+                       (unsigned)int_large,
+                       (unsigned)(ps_total - ps_free), (unsigned)ps_total);
+        return true;
+    }
+
+#ifdef HAVE_LHDC
+    if (strncmp(line, "lhdcbench", 9) == 0)
+    {
+        unsigned rate = 192000U, bits = 24U, inx = 5U;
+        (void)sscanf(line + 9, "%u %u %u", &rate, &bits, &inx);
+        codec_lhdc_bench(rate, (uint8_t)bits, (uint8_t)inx);
+        console_out("OK lhdcbench\r\n");
+        return true;
+    }
+#endif
+
+    if (strcmp(line, "store") == 0)
+    {
+        nvs_stats_t stats = {0};
+        size_t used_entries = 0U;
+        nvs_handle_t h;
+
+        if (nvs_get_stats(NULL, &stats) != ESP_OK)
+        {
+            console_out("ERR store\r\n");
+            return true;
+        }
+        if (nvs_open("usbpods", NVS_READONLY, &h) == ESP_OK)
+        {
+            (void)nvs_get_used_entry_count(h, &used_entries);
+            nvs_close(h);
+        }
+        console_printf("STORE nvs_used=%u nvs_free=%u nvs_total=%u entries=%u slots=%u linkkeys_est=%u\r\n",
+                       (unsigned)stats.used_entries,
+                       (unsigned)stats.free_entries,
+                       (unsigned)stats.total_entries,
+                       (unsigned)used_entries,
+                       (unsigned)pair_slots_blob_size(),
+                       (unsigned)(pair_slots_count() * 67U));
+        return true;
+    }
+
+    if (strcmp(line, "slots") == 0)
+    {
+        for (uint8_t i = 1U; i <= PAIR_SLOT_COUNT; ++i)
+        {
+            pair_slot_t ps;
+            if (pair_slots_get(i, &ps))
+            {
+                char caps[40];
+                codec_caps_text(pair_slots_caps_get(i), caps, sizeof(caps));
+                console_printf("SLOT %u used=1 cur=%u mac=%02X:%02X:%02X:%02X:%02X:%02X caps=%s name=%s\r\n",
+                               (unsigned)i,
+                               (pair_slots_cur() == i) ? 1U : 0U,
+                               ps.mac[0], ps.mac[1], ps.mac[2],
+                               ps.mac[3], ps.mac[4], ps.mac[5],
+                               caps, ps.name);
+            }
+            else
+            {
+                console_printf("SLOT %u used=0 cur=%u mac=-- caps=-- name=\r\n",
+                               (unsigned)i,
+                               (pair_slots_cur() == i) ? 1U : 0U);
+            }
+        }
+        return true;
+    }
+
+    if (strcmp(line, "list") == 0)
+    {
+        user_settings_t *cfg = settings();
+        bool any = false;
+        for (uint8_t i = 0U; i < SETTINGS_SAVED_N; ++i)
+        {
+            const uint8_t *mac = cfg->saved[i].mac;
+            if ((mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0U)
+            {
+                break;
+            }
+            console_printf("%u: %02X:%02X:%02X:%02X:%02X:%02X %s\r\n",
+                           (unsigned)(i + 1U),
+                           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                           cfg->saved[i].name);
+            any = true;
+        }
+        if (!any)
+        {
+            console_out("list: empty\r\n");
+        }
+        return true;
+    }
+
+
+    return false;
+}

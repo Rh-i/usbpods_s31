@@ -1,6 +1,10 @@
 idf_component_register(
     SRCS
         "console.c"
+        "console_util.c"
+        "console_cmd_core.c"
+        "console_cmd_slots.c"
+        "console_cmd_tail.c"
     INCLUDE_DIRS
         "${CMAKE_CURRENT_LIST_DIR}/.."
     REQUIRES
