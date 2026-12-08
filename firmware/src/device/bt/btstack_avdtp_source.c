@@ -90,6 +90,7 @@ AACENC_InfoStruct aacinf;
 
 static int               s_current_sample_rate = 48000;
 static volatile bool     s_usb_streaming;
+static volatile uint32_t s_last_usb_pcm_ms;
 static volatile bool     s_streaming;
 static volatile bool     s_connected;
 static volatile bool     s_avrcp_volume_changed;
@@ -114,6 +115,7 @@ typedef enum
     BT_CMD_FORCE_2DH5,
     BT_CMD_FORCE_3DH5,
     BT_CMD_USB_FORMAT,
+    BT_CMD_USB_STREAM_STOP,
 } bt_cmd_op_t;
 
 typedef struct
@@ -140,6 +142,8 @@ static btstack_context_callback_registration_t s_cmd_cb;
 void usbpods_usb_format_changed(uint32_t rate, uint8_t bits);
 
 static void bt_cmd_drain(void *context);
+static void audio_pump_stop(void);
+static void a2dp_usb_stream_stop(void);
 
 static bool bt_on_main_thread(void)
 {
@@ -205,6 +209,7 @@ static void bt_cmd_drain(void *context)
             case BT_CMD_FORCE_2DH5:         a2dp_source_force_2dh5(); break;
             case BT_CMD_FORCE_3DH5:         a2dp_source_force_3dh5(); break;
             case BT_CMD_USB_FORMAT:         usbpods_usb_format_changed(cmd.rate, cmd.bits); break;
+            case BT_CMD_USB_STREAM_STOP:    a2dp_usb_stream_stop(); break;
             default: break;
         }
     }
@@ -706,6 +711,7 @@ void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)
     {
         return;   /* 等待 PC 切到 codec 的格式 */
     }
+    s_last_usb_pcm_ms = btstack_run_loop_get_time_ms();
     audio_slot_push_samples(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
 }
 
@@ -724,6 +730,7 @@ void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
     {
         return;   /* 等待 PC 切到 codec 的格式 */
     }
+    s_last_usb_pcm_ms = btstack_run_loop_get_time_ms();
     audio_slot_push_samples_s24(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
 }
 
@@ -1422,6 +1429,8 @@ static void usb_wake_poll_handler(btstack_timer_source_t *ts)
         s_stream_start_pending = false;
     }
     if (usb_audio_is_streaming() && s_connected && !s_streaming &&
+        s_last_usb_pcm_ms != 0U &&
+        (uint32_t)(now - s_last_usb_pcm_ms) < 500U &&
         !s_stream_start_pending && media_tracker.avdtp_cid != 0U &&
         (s_last_start_attempt_ms == 0U || (now - s_last_start_attempt_ms) > 2000U))
     {
@@ -3063,6 +3072,29 @@ static void rate_resync_handler(btstack_timer_source_t *ts)
     btstack_run_loop_add_timer(&s_slot_timer);
 
     gap_disconnect(s_con_handle);
+}
+
+static void a2dp_usb_stream_stop(void)
+{
+    s_last_usb_pcm_ms     = 0U;
+    s_stream_start_pending = false;
+    audio_slot_request_flush(false);
+
+    if (s_streaming)
+    {
+        (void)avdtp_suspend_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+        audio_pump_stop();
+    }
+}
+
+void usbpods_usb_stream_stop(void)
+{
+    if (!bt_on_main_thread())
+    {
+        (void)bt_post_simple(BT_CMD_USB_STREAM_STOP);
+        return;
+    }
+    a2dp_usb_stream_stop();
 }
 
 void usbpods_usb_volume_changed(uint8_t volume_0_127)

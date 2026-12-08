@@ -477,6 +477,7 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
         if (alt == 0U)
         {
             s_streaming = false;
+            usbpods_usb_stream_stop();
             return true;
         }
         /* alt1 = 24-bit，alt2 = 16-bit。主机选哪个就按哪个解析；格式请求
