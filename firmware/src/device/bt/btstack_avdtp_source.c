@@ -141,7 +141,6 @@ static void apply_slot_audio_cfg(const uint8_t mac[6])
 }
 static bd_addr_t         s_scan_peer;
 static bool              s_scan_peer_valid;
-static bool              s_inquiry_active;
 static uint8_t           s_caps_index;
 static uint8_t           s_avrcp_retries;
 static uint32_t          s_last_avrcp_op_ms;
@@ -374,76 +373,6 @@ int codec_fdk_fill(a2dp_media_sending_context_t *context)
     context->codec_num_frames++;
     context->samples_ready -= samples_per_au;
     return (int)samples_per_au;
-}
-
-static void aac_selftest(void)
-{
-    HANDLE_AACENCODER h = NULL;
-    AACENC_InfoStruct info = {0};
-
-    if (aacEncOpen(&h, 0x01, 2) != AACENC_OK)
-    {
-        ULOG_LITE("AAC selftest: aacEncOpen failed\n");
-        return;
-    }
-
-    aacEncoder_SetParam(h, AACENC_AOT, 2);              /* AAC-LC */
-    aacEncoder_SetParam(h, AACENC_SAMPLERATE, 48000);
-    aacEncoder_SetParam(h, AACENC_CHANNELMODE, 2);
-    aacEncoder_SetParam(h, AACENC_BITRATE, 192000);
-    aacEncoder_SetParam(h, AACENC_TRANSMUX, TT_MP4_LATM_MCP1);
-    aacEncoder_SetParam(h, AACENC_HEADER_PERIOD, 1);
-    aacEncoder_SetParam(h, AACENC_AUDIOMUXVER, 1);
-
-    if (aacEncEncode(h, NULL, NULL, NULL, NULL) != AACENC_OK)
-    {
-        ULOG_LITE("AAC selftest: init encode failed\n");
-        aacEncClose(&h);
-        return;
-    }
-
-    aacEncInfo(h, &info);
-
-    int16_t pcm[2048] = {0};
-    uint8_t out[2048] = {0};
-
-    AACENC_BufDesc in_buf  = {0};
-    AACENC_BufDesc out_buf = {0};
-    AACENC_InArgs  in_args = {0};
-    AACENC_OutArgs out_args = {0};
-
-    int   in_identifier  = IN_AUDIO_DATA;
-    int   in_size        = (int)sizeof(pcm);
-    int   in_elem_size   = 2;
-    int   out_identifier = OUT_BITSTREAM_DATA;
-    int   out_size       = (int)sizeof(out);
-    int   out_elem_size  = 1;
-    void *in_ptr         = pcm;
-    void *out_ptr        = out;
-
-    in_buf.numBufs           = 1;
-    in_buf.bufs              = &in_ptr;
-    in_buf.bufferIdentifiers = &in_identifier;
-    in_buf.bufSizes          = &in_size;
-    in_buf.bufElSizes        = &in_elem_size;
-
-    out_buf.numBufs           = 1;
-    out_buf.bufs              = &out_ptr;
-    out_buf.bufferIdentifiers = &out_identifier;
-    out_buf.bufSizes          = &out_size;
-    out_buf.bufElSizes        = &out_elem_size;
-
-    in_args.numInSamples = info.frameLength * info.inputChannels;
-
-    const int64_t t0 = esp_timer_get_time();
-    const AACENC_ERROR err = aacEncEncode(h, &in_buf, &out_buf, &in_args, &out_args);
-    const int64_t us = esp_timer_get_time() - t0;
-
-    ULOG_LITE("AAC selftest: frameLength=%d ch=%d out=%d B err=%d time=%lld us\n",
-           info.frameLength, info.inputChannels, out_args.numOutBytes,
-           (int)err, (long long)us);
-
-    aacEncClose(&h);
 }
 
 #endif /* HAVE_AAC_FDK */
@@ -2230,9 +2159,6 @@ void a2dp_source_remote_bye(uint16_t handle, uint8_t reason)
     (void)reason;
 }
 
-void core1_aaceld_encoder_loop(void)
-{
-}
 
 void increase_vol_by_key(void)
 {

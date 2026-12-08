@@ -151,8 +151,6 @@ bool a2dp_user_dc_hold(void);  /* user disconnected — auto-redial suppressed *
 void a2dp_user_dc_clear(void);
 void a2dp_source_remote_bye(uint16_t handle, uint8_t reason); /* headset powered off */
 
-void core1_aaceld_encoder_loop(void);
-
 void increase_vol_by_key();
 
 void decrease_vol_by_key();
