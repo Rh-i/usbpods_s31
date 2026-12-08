@@ -10,6 +10,9 @@
     }
   ],
   "settings": {
-    "idf.currentSetup": "/home/rh/.espressif/v6.1.1/esp-idf"
+    "idf.currentSetup": "/home/rh/.espressif/v6.1.1/esp-idf",
+    "idf.eimIdfJsonPath": "/home/rh/.espressif/tools/eim_idf.json",
+    "idf.flashType": "UART",
+    "idf.port": "/dev/ttyACM0"
   }
 }
