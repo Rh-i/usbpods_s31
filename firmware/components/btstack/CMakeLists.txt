@@ -53,8 +53,6 @@ list(FILTER btstack_srcs EXCLUDE REGEX
 set(btstack_port_srcs
     ${BTSTACK_ROOT}/port/esp32/components/btstack/btstack_port_esp32.c
     ${BTSTACK_ROOT}/port/esp32/components/btstack/btstack_tlv_esp32.c
-    # S31 专用 VHCI：发送前检查 esp_vhci_host_check_send_available()
-    ${CMAKE_CURRENT_LIST_DIR}/hci_transport_esp32_vhci_s31.c
 )
 
 idf_component_register(

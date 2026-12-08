@@ -1,12 +1,12 @@
 /**
  * @file console_task.c
- * @brief CDC 控制台任务 — 从 USB RX 环取字符，交给 service/console 解析
+ * @brief CDC 控制台任务 — 从 USB RX 环取字符，交给 usbpods_console 解析
  */
 
 #include "tasks/task.hpp"
 
 #include "device/usb/usb_serial.h"
-#include "service/console/console.h"
+#include "usbpods_console/console.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"

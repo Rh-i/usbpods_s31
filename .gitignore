@@ -40,7 +40,7 @@ sdkconfig
 managed_components/
 
 # Third-party build artifacts
-code/third_party/lhdcv5/target/
+**/third_party/lhdcv5/target/
 # If ESP-IDF tools are installed/referenced locally to the project
 .espressif/
 

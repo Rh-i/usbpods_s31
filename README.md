@@ -19,16 +19,20 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 
 ## 构建
 
-安装 ESP-IDF 6.1.x 和组件管理器依赖：
+安装 ESP-IDF 6.1.x、Rust 工具链和组件管理器依赖：
 
 ```sh
+git submodule update --init --recursive
+rustup target add riscv32imafc-unknown-none-elf
 export IDF_PATH=/path/to/esp-idf
 . "$IDF_PATH/export.sh"
+cd firmware
+idf.py set-target esp32s31
 idf.py build
 idf.py -p /dev/ttyACM0 flash
 ```
 
-`env_idf.example.sh` 是可移植的环境脚本示例。本机的 `env_idf.sh` 已被 `.gitignore` 忽略。
+`tools/env/env_idf.example.sh` 是可移植的环境脚本示例。本机的 `tools/env/env_idf.sh` 已被 `.gitignore` 忽略。
 
 调试口是 USB Serial/JTAG（`303a:1001`）。产品 USB 是 `cafe:7015`，承载 UAC2、CDC 和 HID。
 
@@ -57,11 +61,10 @@ python3 tools/usbpods_tui/usbpods_tui.py --list
 ## 目录
 
 ```text
-code/      固件代码、自定义 IDF 组件、第三方源码
+firmware/  ESP-IDF 工程：main、components、src、third_party
 docs/      设计、移植、编解码器和硬件文档
-main/      ESP-IDF 入口组件
-tools/     Linux TUI 和独立测试工程
-managed_components/  组件管理器输出，不入库
+tools/     Linux TUI 和环境脚本
+LICENSES/  许可文本和第三方声明
 ```
 
 更详细说明见 `docs/README.md` 和 `docs/目录结构说明.md`。
@@ -113,8 +116,11 @@ A Linux curses TUI handles scanning, pairing, four slots, per-slot codec and TX
 settings, and volume. Build with ESP-IDF 6.1.x:
 
 ```sh
+git submodule update --init --recursive
 export IDF_PATH=/path/to/esp-idf
 . "$IDF_PATH/export.sh"
+cd firmware
+idf.py set-target esp32s31
 idf.py build
 ```
 
