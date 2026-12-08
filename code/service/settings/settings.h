@@ -165,6 +165,8 @@ extern "C"
 #endif
 
 void settings_init(void);            /* load / migrate; call EARLY in main() */
+void settings_lock(void);            /* serialize multi-field writes / NVS flush */
+void settings_unlock(void);
 user_settings_t *settings(void);     /* the RAM cache — read fields directly */
 void settings_mark_dirty(void);      /* after mutating the cache */
 void settings_tick(void);            /* main-loop cadence: debounced commits */

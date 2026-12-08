@@ -14,6 +14,8 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "freertos/portmacro.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -31,6 +33,18 @@ static nvs_handle_t     s_nvs;
 static bool             s_ready;
 static volatile bool    s_dirty;
 static TickType_t       s_dirty_tick;
+static SemaphoreHandle_t s_lock;
+static portMUX_TYPE     s_state_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void settings_lock(void)
+{
+    if (s_lock != NULL) (void)xSemaphoreTake(s_lock, portMAX_DELAY);
+}
+
+void settings_unlock(void)
+{
+    if (s_lock != NULL) (void)xSemaphoreGive(s_lock);
+}
 
 static void copy_name(char *dst, size_t dst_len, const char *src)
 {
@@ -103,6 +117,11 @@ void settings_init(void)
 
     s_ready = true;
 
+    if (s_lock == NULL)
+    {
+        s_lock = xSemaphoreCreateMutex();
+    }
+
     size_t len = sizeof(s_cur);
     err = nvs_get_blob(s_nvs, SETTINGS_NVS_KEY, &s_cur, &len);
     if (err == ESP_OK && len == sizeof(s_cur))
@@ -126,8 +145,10 @@ user_settings_t *settings(void)
 
 void settings_mark_dirty(void)
 {
+    taskENTER_CRITICAL(&s_state_mux);
     s_dirty      = true;
     s_dirty_tick = xTaskGetTickCount();
+    taskEXIT_CRITICAL(&s_state_mux);
 }
 
 bool settings_flush(void)
@@ -137,6 +158,7 @@ bool settings_flush(void)
         return false;
     }
 
+    settings_lock();
     esp_err_t err = nvs_set_blob(s_nvs, SETTINGS_NVS_KEY, &s_cur, sizeof(s_cur));
     if (err == ESP_OK)
     {
@@ -145,10 +167,14 @@ bool settings_flush(void)
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "nvs write failed: %s", esp_err_to_name(err));
+        settings_unlock();
         return false;
     }
 
+    taskENTER_CRITICAL(&s_state_mux);
     s_dirty = false;
+    taskEXIT_CRITICAL(&s_state_mux);
+    settings_unlock();
     return true;
 }
 

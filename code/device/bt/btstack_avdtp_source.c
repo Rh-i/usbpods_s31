@@ -26,6 +26,9 @@
 #include "btstack_avdtp_source.h"
 #include "hci.h"
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #include "btstack_tlv.h"
 #include "classic/btstack_link_key_db_tlv.h"
 #include "hci_dump.h"
@@ -94,6 +97,157 @@ static uint16_t          s_con_handle;
 static bd_addr_t         s_peer_addr;
 static uint8_t           s_remote_caps;   /* PAIR_CAPS_* seen on this link */
 
+/* ---- console/USB -> BTstack main-thread command queue ------------------ */
+typedef enum
+{
+    BT_CMD_CONNECT_SLOT = 1,
+    BT_CMD_PAIR_SLOT,
+    BT_CMD_CONNECT_ADDR,
+    BT_CMD_FORGET_SLOT,
+    BT_CMD_FORGET_ADDR,
+    BT_CMD_SCAN,
+    BT_CMD_USER_DISCONNECT,
+    BT_CMD_READ_RSSI,
+    BT_CMD_CONSOLE_DISCONNECT,
+    BT_CMD_SET_VOLUME,
+    BT_CMD_FORCE_2DH5,
+    BT_CMD_FORCE_3DH5,
+    BT_CMD_USB_FORMAT,
+} bt_cmd_op_t;
+
+typedef struct
+{
+    uint8_t  op;
+    uint8_t  slot;
+    uint8_t  mac[6];
+    uint32_t rate;
+    uint8_t  bits;
+    int16_t  volume;
+} bt_cmd_t;
+
+#define BT_CMD_QUEUE 16
+static bt_cmd_t          s_cmdq[BT_CMD_QUEUE];
+static volatile uint8_t  s_cmd_head;
+static volatile uint8_t  s_cmd_tail;
+static volatile uint8_t  s_cmd_count;
+static portMUX_TYPE      s_cmd_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool     s_cmd_scheduled;
+static TaskHandle_t      s_btstack_task_handle;
+static volatile bool     s_btstack_ready;
+static btstack_context_callback_registration_t s_cmd_cb;
+
+void usbpods_usb_format_changed(uint32_t rate, uint8_t bits);
+
+static void bt_cmd_drain(void *context);
+
+static bool bt_on_main_thread(void)
+{
+    return s_btstack_ready &&
+           (xTaskGetCurrentTaskHandle() == s_btstack_task_handle);
+}
+
+static bool bt_cmd_post(const bt_cmd_t *cmd)
+{
+    if (!s_btstack_ready) return false;
+    bool schedule = false;
+    taskENTER_CRITICAL(&s_cmd_mux);
+    if (s_cmd_count < BT_CMD_QUEUE)
+    {
+        s_cmdq[s_cmd_head] = *cmd;
+        s_cmd_head = (uint8_t)((s_cmd_head + 1U) % BT_CMD_QUEUE);
+        ++s_cmd_count;
+        if (!s_cmd_scheduled)
+        {
+            s_cmd_scheduled = true;
+            schedule = true;
+        }
+    }
+    taskEXIT_CRITICAL(&s_cmd_mux);
+    if (schedule) btstack_run_loop_execute_on_main_thread(&s_cmd_cb);
+    return true;
+}
+
+static void bt_cmd_drain(void *context)
+{
+    (void)context;
+    for (;;)
+    {
+        bt_cmd_t cmd;
+        bool have = false;
+        taskENTER_CRITICAL(&s_cmd_mux);
+        if (s_cmd_count > 0U)
+        {
+            cmd = s_cmdq[s_cmd_tail];
+            s_cmd_tail = (uint8_t)((s_cmd_tail + 1U) % BT_CMD_QUEUE);
+            --s_cmd_count;
+            have = true;
+        }
+        else
+        {
+            s_cmd_scheduled = false;
+        }
+        taskEXIT_CRITICAL(&s_cmd_mux);
+        if (!have) return;
+
+        switch (cmd.op)
+        {
+            case BT_CMD_CONNECT_SLOT:       a2dp_source_connect_slot(cmd.slot); break;
+            case BT_CMD_PAIR_SLOT:          a2dp_source_pair_slot(cmd.slot, cmd.mac); break;
+            case BT_CMD_CONNECT_ADDR:       a2dp_source_connect_addr(cmd.mac); break;
+            case BT_CMD_FORGET_SLOT:        a2dp_source_forget_slot(cmd.slot); break;
+            case BT_CMD_FORGET_ADDR:        a2dp_source_forget_addr(cmd.mac); break;
+            case BT_CMD_SCAN:               a2dp_source_scan_manual(); break;
+            case BT_CMD_USER_DISCONNECT:    a2dp_source_user_disconnect(); break;
+            case BT_CMD_READ_RSSI:          a2dp_source_read_rssi(); break;
+            case BT_CMD_CONSOLE_DISCONNECT: a2dp_source_console_disconnect(); break;
+            case BT_CMD_SET_VOLUME:         set_bt_volume(cmd.volume); break;
+            case BT_CMD_FORCE_2DH5:         a2dp_source_force_2dh5(); break;
+            case BT_CMD_FORCE_3DH5:         a2dp_source_force_3dh5(); break;
+            case BT_CMD_USB_FORMAT:         usbpods_usb_format_changed(cmd.rate, cmd.bits); break;
+            default: break;
+        }
+    }
+}
+
+static void bt_cmd_init(void)
+{
+    s_cmd_cb.callback = bt_cmd_drain;
+    s_cmd_cb.context  = NULL;
+    s_cmd_cb.item     = NULL;
+}
+
+static bool bt_post_simple(bt_cmd_op_t op)
+{
+    bt_cmd_t c = { .op = (uint8_t)op };
+    return bt_cmd_post(&c);
+}
+
+static bool bt_post_slot(bt_cmd_op_t op, uint8_t slot)
+{
+    bt_cmd_t c = { .op = (uint8_t)op, .slot = slot };
+    return bt_cmd_post(&c);
+}
+
+static bool bt_post_mac(bt_cmd_op_t op, const uint8_t mac[6])
+{
+    bt_cmd_t c = { .op = (uint8_t)op };
+    memcpy(c.mac, mac, 6U);
+    return bt_cmd_post(&c);
+}
+
+static bool bt_post_volume(int16_t volume)
+{
+    bt_cmd_t c = { .op = (uint8_t)BT_CMD_SET_VOLUME, .volume = volume };
+    return bt_cmd_post(&c);
+}
+
+static bool bt_post_usb_format(uint32_t rate, uint8_t bits)
+{
+    bt_cmd_t c = { .op = (uint8_t)BT_CMD_USB_FORMAT, .rate = rate, .bits = bits };
+    return bt_cmd_post(&c);
+}
+
+
 static void save_remote_caps(void)
 {
     if (s_remote_caps == 0U)
@@ -121,9 +275,11 @@ static void apply_slot_audio_cfg(const uint8_t mac[6])
     {
         return;
     }
+    settings_lock();
     settings()->codec_dis    = cfg.codec_dis;
     settings()->ldac_quality = cfg.ldac_quality;
     settings()->lhdc_rate    = cfg.lhdc_rate;
+    settings_unlock();
     settings_mark_dirty();
     if (cfg.tx_mode == 0U)
     {
@@ -792,6 +948,7 @@ void set_usb_sw_gain_pct(uint8_t pct)
 
 void set_bt_volume(int16_t val)
 {
+    if (!bt_on_main_thread()) { (void)bt_post_volume(val); return; }
     uint8_t volume = (val < 0) ? 0U : (val > 127 ? 127U : (uint8_t)val);
     media_tracker.volume = volume;
     if (media_tracker.avrcp_cid != 0U)
@@ -938,6 +1095,7 @@ void avdtp_source_establish_stream(void)
 
 void a2dp_source_connect_addr(const uint8_t mac[6])
 {
+    if (!bt_on_main_thread()) { (void)bt_post_mac(BT_CMD_CONNECT_ADDR, mac); return; }
     memcpy(s_peer_addr, mac, sizeof(bd_addr_t));
     memcpy(s_scan_peer, mac, sizeof(bd_addr_t));
     s_scan_peer_valid = true;
@@ -988,6 +1146,7 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
 
 void a2dp_source_forget_addr(const uint8_t mac[6])
 {
+    if (!bt_on_main_thread()) { (void)bt_post_mac(BT_CMD_FORGET_ADDR, mac); return; }
     settings_saved_forget(mac);
     gap_drop_link_key_for_bd_addr((uint8_t *)mac);
     if (s_tlv_link_key_db != NULL && s_tlv_link_key_db->delete_link_key != NULL)
@@ -2648,6 +2807,7 @@ void a2dp_source_set_debug_mode(bool on)
 
 void a2dp_source_console_disconnect(void)
 {
+    if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_CONSOLE_DISCONNECT); return; }
     avdtp_disconnect_keep_pairing();
 }
 
@@ -2660,6 +2820,7 @@ void a2dp_source_set_event_callback(a2dp_source_event_cb_t callback)
 
 void a2dp_source_scan_manual(void)
 {
+    if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_SCAN); return; }
     /* 用户主动扫描优先于开机重连/槽位切换。 */
     s_boot_retry_active = false;
     s_boot_retries      = 0U;
@@ -2738,6 +2899,7 @@ static void pair_timeout_handler(btstack_timer_source_t *ts)
 
 void a2dp_source_connect_slot(uint8_t slot)
 {
+    if (!bt_on_main_thread()) { (void)bt_post_slot(BT_CMD_CONNECT_SLOT, slot); return; }
     if (slot < 1U || slot > PAIR_SLOT_COUNT)
     {
         return;
@@ -2791,6 +2953,7 @@ void a2dp_source_connect_slot(uint8_t slot)
 
 void a2dp_source_pair_slot(uint8_t slot, const uint8_t mac[6])
 {
+    if (!bt_on_main_thread()) { bt_cmd_t c = { .op = (uint8_t)BT_CMD_PAIR_SLOT, .slot = slot }; memcpy(c.mac, mac, 6U); (void)bt_cmd_post(&c); return; }
     if (slot < 1U || slot > PAIR_SLOT_COUNT || mac == NULL)
     {
         return;
@@ -2829,6 +2992,7 @@ void a2dp_source_pair_slot(uint8_t slot, const uint8_t mac[6])
 
 void a2dp_source_forget_slot(uint8_t slot)
 {
+    if (!bt_on_main_thread()) { (void)bt_post_slot(BT_CMD_FORGET_SLOT, slot); return; }
     pair_slot_t ps;
     if (!pair_slots_get(slot, &ps))
     {
@@ -2885,6 +3049,7 @@ static void rate_resync_handler(btstack_timer_source_t *ts)
 
 void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
 {
+    if (!bt_on_main_thread()) { (void)bt_post_usb_format(rate, bits); return; }
     (void)bits;
     if ((cur_codec != CODEC_ID_LDAC && cur_codec != CODEC_ID_LHDC) ||
         s_con_handle == 0U)
@@ -2929,6 +3094,7 @@ void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
    后恢复到 ~199 包/s、丢样接近 0。AAC/ELD/SBC 不强制。 */
 void a2dp_source_force_2dh5(void)
 {
+    if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_2DH5); return; }
     if (s_con_handle != 0U)
     {
         (void)hci_send_cmd(&hci_change_connection_packet_type,
@@ -2938,6 +3104,7 @@ void a2dp_source_force_2dh5(void)
 
 void a2dp_source_force_3dh5(void)
 {
+    if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_3DH5); return; }
     if (s_con_handle != 0U)
     {
         (void)hci_send_cmd(&hci_change_connection_packet_type,
@@ -2973,6 +3140,7 @@ static void pkt_type_timer_handler(btstack_timer_source_t *ts)
 
 void a2dp_source_read_rssi(void)
 {
+    if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_READ_RSSI); return; }
     if (s_con_handle != 0U)
     {
         (void)gap_read_rssi(s_con_handle);
@@ -2981,6 +3149,7 @@ void a2dp_source_read_rssi(void)
 
 void a2dp_source_user_disconnect(void)
 {
+    if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_USER_DISCONNECT); return; }
     s_user_disconnect         = true;
     s_pending_slot            = 0U;
     s_slot_reconnect_attempts = 0U;
@@ -3009,6 +3178,10 @@ int btstack_main(int argc, const char *argv[])
 {
     (void)argc;
     (void)argv;
+
+    s_btstack_task_handle = xTaskGetCurrentTaskHandle();
+    bt_cmd_init();
+    s_btstack_ready = true;
 
     /* 音量持久化到 NVS；连接时恢复，避免每次连上都重置为 100。 */
     media_tracker.volume = bt_volume_load();
