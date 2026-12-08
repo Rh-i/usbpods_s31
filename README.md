@@ -12,7 +12,10 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - Linux curses TUI，中文界面，支持扫描、配对、切槽、编码和音量调整
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
 - 固件不做重采样和位深转换，通过 USB 格式请求让主机切到编码需要的格式
-- 编码任务固定在 CPU1，BTstack、控制器、USB 和业务任务固定在 CPU0
+- Controller 固定在 CPU0
+- normal 模式：BTstack 与编码器在 CPU1，CPU0 跑 Controller、USB 和业务；LHDC 关闭
+- lhdc 模式：Controller 与 BTstack 在 CPU0，编码器在 CPU1
+- 模式切换写入 NVS，软重启后生效
 - 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
 
 ## 构建
@@ -48,6 +51,7 @@ python3 tools/usbpods_tui/usbpods_tui.py --list
 - `f`：忘记
 - `r`：改名
 - `+` / `-`：调整音量
+- `b`：切换 normal / lhdc 核心模式，重启生效
 - `h`：帮助
 - `q`：退出
 
@@ -65,7 +69,7 @@ managed_components/  组件管理器输出，不入库
 
 ## 当前限制
 
-- LHDC 192k/1000 可用，编码器约占一个 CPU 核的 95%，属于编码器和硬件上限
+- LHDC 192k/1000 仅在 lhdc 模式启用；编码器约占一个 CPU 核的 95%，属于编码器和硬件上限
 - I2S + UART 模式只有模式选择和 NVS 持久化，I2S/UART 驱动和 P4 格式协商尚未实现
 - 显示屏尚未实现
 - USB 复合模式与 I2S+UART 模式互斥
@@ -83,7 +87,9 @@ managed_components/  组件管理器输出，不入库
 
 AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 也未做距离标定。
 
-LHDC 192k/900 和 192k/1000 的编码计算都固定在 CPU1 的 `lhdc_enc` 任务，CPU0 只负责 BTstack、USB 和发送。192k/1000 编码约占 CPU1 的 95%，单核可以完成，剩余余量很小。900 与 1000 使用相同的 5 ms 帧率，CPU 占用接近，不随码率明显下降。
+normal 模式下 BTstack 和 LDAC/AAC-ELD/AAC-LC/SBC 编码都在 CPU1，Controller 固定 CPU0。ELD 实测编码约 66%，加 BTstack 约 82%，单核可以完成。
+
+lhdc 模式下 Controller 和 BTstack 回 CPU0，LHDC 编码独占 CPU1。192k/1000 编码约占 CPU1 的 95%，剩余余量很小。900 与 1000 使用相同的 5 ms 帧率，CPU 占用接近，不随码率明显下降。normal 模式不声明 LHDC。
 
 ## 致谢与许可
 

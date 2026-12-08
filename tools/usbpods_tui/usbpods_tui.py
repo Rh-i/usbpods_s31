@@ -268,6 +268,7 @@ class App:
         self.mac = ""
         self.codec = "none"
         self.volume = 0
+        self.bt_mode = "normal"
         self.stream = 0
         self.kbps = 0
         self.usb_rate = 0
@@ -303,6 +304,7 @@ class App:
             self.send("metrics")
             self.send("store")
             self.send("txpower")
+            self.send("btmode")
             return True
         self.log(f"打开串口失败：{self.sp.error}")
         return False
@@ -357,6 +359,10 @@ class App:
             self.log(f"扫描完成：{len(self.scan)} 个设备")
         elif line.startswith("EVT USBREQ "):
             self._parse_usbreq(line[11:])
+        elif line.startswith("BTMODE "):
+            parts = line.split()
+            if len(parts) >= 2:
+                self.bt_mode = parts[1]
         elif line.startswith("EVT VOL "):
             try:
                 volume = max(0, min(100, int(line[8:].strip())))
@@ -903,6 +909,7 @@ class App:
             "TX：面板最后一行，←→ 切换 自动/4/8/12/14/18 dBm",
             "    TX 功率只影响新连接，改完需要重新连接；按槽位保存",
             "音量：+ / - 每次调 5%（范围 0–100%，AVRCP 绝对音量）",
+            "蓝牙核心：b 切 normal(BTstack CPU1) / lhdc(BTstack CPU0)，重启生效",
             "",
             "顶部内存：RAM/PSRAM 已用百分比；NVS 为配对/设置存储",
             "         “最大块”是内部 RAM 最大连续空闲块",
@@ -1018,7 +1025,7 @@ class App:
                           curses.A_REVERSE | curses.A_BOLD)
 
         help_text = ("↑↓选择  Tab编码/功率  Enter配对  g连接  s扫描  "
-                     "+/-音量  d断开  f忘记  r改名  h帮助  q退出")
+                     "+/-音量  b蓝牙核心  d断开  f忘记  r改名  h帮助  q退出")
         stdscr.addstr(h - 1, 0, fit(help_text, w - 1), curses.A_REVERSE)
         stdscr.refresh()
 
@@ -1176,6 +1183,10 @@ class App:
             self.send(f"volpct {self.volume}")
             self._sync_host_volume(self.volume, force=True)
             self.log(f"音量 {self.volume}%")
+        elif ch == "b":
+            want = "lhdc" if self.bt_mode == "normal" else "normal"
+            self.send(f"btmode {want}")
+            self.log(f"BT 核心模式切到 {want}，设备重启")
         elif ch == "g":
             self.connect_slot()
         elif ch == "s":

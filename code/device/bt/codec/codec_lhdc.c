@@ -39,6 +39,7 @@
 #include "../btstack_avdtp_source.h"
 #include "device/usb/uac2.h"
 #include "service/log/usbpods_log.h"
+#include "service/mode/bt_core_mode.h"
 #include "service/settings/settings.h"
 
 #define LHDC_VENDOR_ID  0x0000053A
@@ -207,7 +208,7 @@ void codec_lhdc_note_capability(bool present, const uint8_t *caps11, uint8_t rem
     }
 }
 
-static bool lhdc_available(void){ return have_lhdc; }
+static bool lhdc_available(void){ return have_lhdc && bt_core_mode_lhdc_enabled(bt_core_mode_load()); }
 
 /* ---- negotiation -------------------------------------------------------- */
 

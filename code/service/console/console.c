@@ -29,6 +29,7 @@
 #include "device/usb/usb_serial.h"
 #include "service/system/cpu_stats.h"
 #include "service/mode/input_mode.h"
+#include "service/mode/bt_core_mode.h"
 #include "service/settings/bt_volume.h"
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
@@ -179,7 +180,7 @@ void console_show_menu(void)
                   "  usbfmt <rate> <16|24>  (host TUI applies the format)\r\n"
                   "  txpower auto|<dBm>\r\n"
                   "  disconnect\r\n"
-                  "  vol <0-127> / volpct <0-100>\r\n"
+                  "  vol <0-127> / volpct <0-100>\r\n  btmode [normal|lhdc]\r\n"
                   "  factory\r\n"
                   "  reboot\r\n");
 }
@@ -357,6 +358,35 @@ static void handle_line(char *line)
                        (unsigned long)a2dp_source_push_drops(),
                        (unsigned long)a2dp_source_send_failures());
         return;
+    }
+
+    if (strncmp(line, "btmode", 6U) == 0)
+    {
+        const bt_core_mode_t cur = bt_core_mode_load();
+        if (line[6] == '\0')
+        {
+            console_printf("BTMODE %s btstack_core=%u\r\n",
+                           bt_core_mode_name(cur),
+                           (unsigned)bt_core_mode_btstack_core(cur));
+            return;
+        }
+        if (line[6] == ' ')
+        {
+            bt_core_mode_t want;
+            if (!bt_core_mode_parse(line + 7, &want))
+            {
+                console_write("ERR btmode normal|lhdc\r\n");
+                return;
+            }
+            if (!bt_core_mode_save(want))
+            {
+                console_write("ERR btmode save\r\n");
+                return;
+            }
+            console_printf("OK btmode %s, rebooting\r\n", bt_core_mode_name(want));
+            vTaskDelay(pdMS_TO_TICKS(150));
+            esp_restart();
+        }
     }
 
     if (strncmp(line, "mode", 4U) == 0)

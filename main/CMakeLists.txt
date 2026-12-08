@@ -19,6 +19,7 @@ idf_component_register(
         "../code/device/usb/usb_serial.c"
         "../code/service/console/console.c"
         "../code/service/mode/input_mode.c"
+        "../code/service/mode/bt_core_mode.c"
         "../code/service/settings/bt_volume.c"
         "../code/service/settings/pair_slots.c"
         "../code/service/settings/settings.c"

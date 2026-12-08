@@ -11,6 +11,7 @@
 
 #include "board/board_cfg.hpp"
 #include "service/mode/input_mode.h"
+#include "service/mode/bt_core_mode.h"
 #include "tasks/task.hpp"
 
 namespace
@@ -51,8 +52,13 @@ Status app_init(void)
     }
   }
 
+  const bt_core_mode_t bt_mode = bt_core_mode_load();
+  ESP_LOGI(TAG, "BT core mode=%s (BTstack core=%u)",
+           bt_core_mode_name(bt_mode),
+           (unsigned)bt_core_mode_btstack_core(bt_mode));
   const BaseType_t bt_created = xTaskCreatePinnedToCore(
-      btstack_task, "btstack", 32768, nullptr, 10, nullptr, 0);
+      btstack_task, "btstack", 32768, nullptr, 10, nullptr,
+      bt_core_mode_btstack_core(bt_mode));
   if (bt_created != pdPASS)
   {
     ESP_LOGE(TAG, "create btstack task failed");
