@@ -1,0 +1,10 @@
+idf_component_register(
+    SRCS
+        "console.c"
+    INCLUDE_DIRS
+        "${CMAKE_CURRENT_LIST_DIR}/.."
+    REQUIRES
+        device
+        service
+        btstack
+)

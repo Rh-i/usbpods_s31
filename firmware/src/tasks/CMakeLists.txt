@@ -1,0 +1,18 @@
+idf_component_register(
+    SRCS
+        "btstack_task.cpp"
+        "console_task.c"
+        "settings_task.c"
+        "status_led_task.cpp"
+        "usb_task.cpp"
+    INCLUDE_DIRS
+        "${CMAKE_CURRENT_LIST_DIR}/.."
+    REQUIRES
+        bsp
+        service
+        device
+        usbpods_console
+        btstack
+        espressif__tinyusb
+        freertos
+)

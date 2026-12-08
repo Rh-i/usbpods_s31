@@ -1,0 +1,11 @@
+idf_component_register(
+    SRCS
+        "bsp_led.cpp"
+        "led_mode.c"
+    INCLUDE_DIRS
+        "${CMAKE_CURRENT_LIST_DIR}/.."
+    REQUIRES
+        service
+        esp_driver_rmt
+        espressif__led_strip
+)
