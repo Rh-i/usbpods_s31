@@ -20,7 +20,7 @@ static uint16_t          s_slot_stride = 512;   /* bytes per slot */
 static uint8_t           s_slot_count;
 static queue_t           s_free_q;
 static queue_t           s_ready_q;
-static SemaphoreHandle_t s_slot_mutex;
+static portMUX_TYPE s_slot_mux = portMUX_INITIALIZER_UNLOCKED;
 static int               s_fill_idx = -1;
 static uint16_t          s_fill_off;            /* byte offset in slot */
 static volatile bool     s_pool_frozen;
@@ -56,16 +56,6 @@ bool audio_slot_pop(uint8_t *slot_idx)
     return queue_try_remove(&s_ready_q, slot_idx);
 }
 
-static void slot_lock(void)
-{
-    if (s_slot_mutex != NULL) (void)xSemaphoreTake(s_slot_mutex, portMAX_DELAY);
-}
-
-static void slot_unlock(void)
-{
-    if (s_slot_mutex != NULL) (void)xSemaphoreGive(s_slot_mutex);
-}
-
 void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_count,
                                       uint8_t bytes_per_sample)
 {
@@ -89,7 +79,7 @@ void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_co
         return;
     }
 
-    slot_lock();
+    portENTER_CRITICAL(&s_slot_mux);
     s_slot_samples = samples_per_slot;
     s_slot_bytes   = bytes_per_sample;
     s_slot_stride  = (uint16_t)stride;
@@ -116,7 +106,7 @@ void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_co
     media_tracker.codec_xfer_data     = NULL;
     media_tracker.codec_xfer_len      = 0U;
     media_tracker.codec_xfer_frames   = 0U;
-    slot_unlock();
+    portEXIT_CRITICAL(&s_slot_mux);
 }
 
 void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t slot_count)
@@ -131,10 +121,6 @@ void audio_slot_queue_configure(uint16_t samples_per_slot)
 
 void audio_slot_queue_init(void)
 {
-    if (s_slot_mutex == NULL)
-    {
-        s_slot_mutex = xSemaphoreCreateMutex();
-    }
     audio_slot_queue_configure_with_count(128U, 16U);
 }
 
@@ -158,17 +144,17 @@ static void slot_commit(uint8_t idx)
 
 void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
 {
-    slot_lock();
+    portENTER_CRITICAL_ISR(&s_slot_mux);
     if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 2U)
     {
         s_push_drops += stereo_pair_count;
-        slot_unlock();
+        portEXIT_CRITICAL_ISR(&s_slot_mux);
         return;
     }
     if (s_fill_idx < 0 && queue_get_level(&s_free_q) == 0U)
     {
         s_push_drops += stereo_pair_count;
-        slot_unlock();
+        portEXIT_CRITICAL_ISR(&s_slot_mux);
         return;
     }
 
@@ -182,7 +168,7 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
             if (!queue_try_remove(&s_free_q, &idx))
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
-                slot_unlock();
+                portEXIT_CRITICAL_ISR(&s_slot_mux);
                 return;
             }
             s_fill_idx = (int)idx;
@@ -204,22 +190,22 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
             s_fill_off = 0U;
         }
     }
-    slot_unlock();
+    portEXIT_CRITICAL_ISR(&s_slot_mux);
 }
 
 void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
 {
-    slot_lock();
+    portENTER_CRITICAL_ISR(&s_slot_mux);
     if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 3U)
     {
         s_push_drops += stereo_pair_count;
-        slot_unlock();
+        portEXIT_CRITICAL_ISR(&s_slot_mux);
         return;
     }
     if (s_fill_idx < 0 && queue_get_level(&s_free_q) == 0U)
     {
         s_push_drops += stereo_pair_count;
-        slot_unlock();
+        portEXIT_CRITICAL_ISR(&s_slot_mux);
         return;
     }
 
@@ -233,7 +219,7 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
             if (!queue_try_remove(&s_free_q, &idx))
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
-                slot_unlock();
+                portEXIT_CRITICAL_ISR(&s_slot_mux);
                 return;
             }
             s_fill_idx = (int)idx;
@@ -255,14 +241,14 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
             s_fill_off = 0U;
         }
     }
-    slot_unlock();
+    portEXIT_CRITICAL_ISR(&s_slot_mux);
 }
 
 
 void audio_slot_request_flush(bool live)
 {
     (void)live;
-    slot_lock();
+    portENTER_CRITICAL(&s_slot_mux);
     s_pool_frozen = true;
 
     uint8_t idx;
@@ -288,7 +274,7 @@ void audio_slot_request_flush(bool live)
     media_tracker.codec_xfer_len      = 0U;
     media_tracker.codec_xfer_frames   = 0U;
     s_pool_frozen = false;
-    slot_unlock();
+    portEXIT_CRITICAL(&s_slot_mux);
 }
 
 void audio_slot_live_close_grace(void)
