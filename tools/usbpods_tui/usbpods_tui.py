@@ -1018,8 +1018,20 @@ class App:
         if self.pending_confirm:
             if isinstance(ch, str) and ch.lower() == "y":
                 if self.pending_confirm == "forget":
-                    self.send(f"forget {self.slot_sel}")
-                    self.log(f"已忘记槽位 {self.slot_sel}")
+                    slot = self.slot_sel
+                    self.send(f"forget {slot}")
+                    self.log(f"已忘记槽位 {slot}")
+                    # 忘记后必须退出“选设备”视图，否则界面还停在
+                    # “槽位 N 选设备”，看起来像删除失败。
+                    self.slots[slot].update({
+                        "used": False, "cur": False, "mac": "--",
+                        "name": "", "caps": set(),
+                    })
+                    self.pair_target = 0
+                    self.focus = "slots"
+                    self.slot_cfg_slot = 0
+                    self.scan_sel = 0
+                    self.send("slots")
                 elif self.pending_confirm == "pair" and self.pending_pair:
                     slot, mac, name = self.pending_pair
                     self.send_pair(slot, mac, name)
