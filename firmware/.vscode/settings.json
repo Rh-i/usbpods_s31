@@ -1,5 +1,10 @@
 {
   "clangd.arguments": [
     "--compile-commands-dir=${workspaceFolder}/build"
+  ],
+  "idf.currentSetup": "/home/rh/.espressif/v6.1.1/esp-idf",
+  "idf.port": "/dev/ttyACM0",
+  "idf.openOcdConfigs": [
+    "board/esp32s31-builtin.cfg"
   ]
 }

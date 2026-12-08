@@ -5,5 +5,8 @@
   "idf.currentSetup": "/home/rh/.espressif/v6.1.1/esp-idf",
   "idf.eimIdfJsonPath": "/home/rh/.espressif/tools/eim_idf.json",
   "idf.flashType": "UART",
-  "idf.port": "/dev/ttyACM0"
+  "idf.port": "/dev/ttyACM0",
+  "idf.openOcdConfigs": [
+    "board/esp32s31-builtin.cfg"
+  ]
 }
