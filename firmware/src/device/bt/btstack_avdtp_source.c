@@ -181,6 +181,7 @@ static uint8_t                s_slot_wait_retries;
 static btstack_timer_source_t s_slot_timer;
 static btstack_timer_source_t s_pair_timer;
 static btstack_timer_source_t s_rate_resync_timer;
+static btstack_timer_source_t s_usb_stop_timer;
 static btstack_timer_source_t s_pkt_type_timer;
 static void pkt_type_timer_handler(btstack_timer_source_t *ts);
 static bool                   s_rate_resync_active;
@@ -2433,9 +2434,10 @@ static void rate_resync_handler(btstack_timer_source_t *ts)
     gap_disconnect(s_con_handle);
 }
 
-void a2dp_usb_stream_stop(void)
+static void usb_stream_stop_handler(btstack_timer_source_t *ts)
 {
-    s_last_usb_pcm_ms     = 0U;
+    (void)ts;
+    s_last_usb_pcm_ms      = 0U;
     s_stream_start_pending = false;
     audio_slot_request_flush(false);
 
@@ -2444,6 +2446,16 @@ void a2dp_usb_stream_stop(void)
         (void)avdtp_suspend_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
         audio_pump_stop();
     }
+}
+
+void a2dp_usb_stream_stop(void)
+{
+    /* 主机切换 alt 时可能瞬时关闭再打开。延迟 300 ms，避免每次
+       alt close 都把 A2DP 流 suspend，造成连续断音。 */
+    btstack_run_loop_remove_timer(&s_usb_stop_timer);
+    btstack_run_loop_set_timer_handler(&s_usb_stop_timer, usb_stream_stop_handler);
+    btstack_run_loop_set_timer(&s_usb_stop_timer, 300);
+    btstack_run_loop_add_timer(&s_usb_stop_timer);
 }
 
 void usbpods_usb_stream_stop(void)
@@ -2458,6 +2470,7 @@ void usbpods_usb_stream_stop(void)
 
 void a2dp_usb_stream_start(void)
 {
+    btstack_run_loop_remove_timer(&s_usb_stop_timer);
     if (!s_connected || s_streaming || media_tracker.avdtp_cid == 0U)
     {
         return;
