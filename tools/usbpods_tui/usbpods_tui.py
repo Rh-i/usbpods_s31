@@ -846,6 +846,7 @@ class App:
             "      每个槽位的编码设置独立保存，切耳机自动加载",
             "TX：面板最后一行，←→ 切换 自动/4/8/12/14/18 dBm",
             "    TX 功率只影响新连接，改完需要重新连接；按槽位保存",
+            "音量：+ / - 每次调 5（范围 0–127，AVRCP 绝对音量）",
             "",
             "顶部内存：RAM/PSRAM 已用百分比；NVS 为配对/设置存储",
             "         “最大块”是内部 RAM 最大连续空闲块",
@@ -961,7 +962,7 @@ class App:
                           curses.A_REVERSE | curses.A_BOLD)
 
         help_text = ("↑↓选择  Tab编码/功率  Enter配对  g连接  s扫描  "
-                     "d断开  f忘记  r改名  h帮助  q退出")
+                     "+/-音量  d断开  f忘记  r改名  h帮助  q退出")
         stdscr.addstr(h - 1, 0, fit(help_text, w - 1), curses.A_REVERSE)
         stdscr.refresh()
 
@@ -1113,6 +1114,11 @@ class App:
             self.send(f"slotcfg {self.slot_sel}")
         elif ch == " " and self.focus == "settings":
             self.toggle_codec()
+        elif ch in ("+", "=", "-", "_"):
+            step = 5 if ch in ("+", "=") else -5
+            self.volume = max(0, min(127, self.volume + step))
+            self.send(f"vol {self.volume}")
+            self.log(f"音量 {self.volume}/127")
         elif ch == "g":
             self.connect_slot()
         elif ch == "s":

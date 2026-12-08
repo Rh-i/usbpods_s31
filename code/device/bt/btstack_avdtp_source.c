@@ -37,6 +37,7 @@
 
 #include "bsp/legacy/pico_w_led.h"
 #include "device/usb/uac2.h"
+#include "service/settings/bt_volume.h"
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
 #include "service/settings/tx_power.h"
@@ -3009,9 +3010,8 @@ int btstack_main(int argc, const char *argv[])
     (void)argc;
     (void)argv;
 
-    /* 默认音量 100：重启后 AVRCP 会把 0 推给耳机导致“连上但无声”。
-       控制台 vol 仍可在本次运行内调整。 */
-    media_tracker.volume = 100U;
+    /* 音量持久化到 NVS；连接时恢复，避免每次连上都重置为 100。 */
+    media_tracker.volume = bt_volume_load();
 
     /* 音频运行时关闭 HCI dump：每条 ACL 都会打印整包十六进制，
        115200 串口会被打满并拖死发送泵。需要抓包时再打开。 */

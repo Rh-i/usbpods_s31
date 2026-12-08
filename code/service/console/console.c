@@ -29,6 +29,7 @@
 #include "device/usb/usb_serial.h"
 #include "service/system/cpu_stats.h"
 #include "service/mode/input_mode.h"
+#include "service/settings/bt_volume.h"
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
 #include "service/settings/tx_power.h"
@@ -999,6 +1000,7 @@ static void handle_line(char *line)
             return;
         }
         set_bt_volume((int16_t)volume);
+        bt_volume_save((uint8_t)volume);
         console_printf("OK vol %d\r\n", volume);
         return;
     }
