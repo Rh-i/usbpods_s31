@@ -255,6 +255,77 @@ static uint8_t s_sdp_avrcp_ct_buf[150];
 /* USB UAC2 RX -> slot 池：S31 绝不做采样率/位深转换。
    主机由固件请求重新枚举到 codec 需要的 rate/bit；不匹配的 PCM 直接丢弃，
    等主机切过来。这样 USB 与蓝牙两端格式严格一致。 */
+/* 16-bit codec 统一按 codec rate 输入。USB 主机 rate 不一致时在 ISR 里
+   做线性重采样；数据量很小，避免主机反复切 alt 造成长时间无声。 */
+static int16_t  s_rs_prev[2];
+static uint32_t s_rs_u;
+static uint32_t s_rs_step;
+static uint32_t s_rs_in_rate;
+static uint32_t s_rs_out_rate;
+static bool     s_rs_have_prev;
+
+static void usb_rs_reset(uint32_t in_rate, uint32_t out_rate)
+{
+    s_rs_prev[0] = 0;
+    s_rs_prev[1] = 0;
+    s_rs_u = 0U;
+    s_rs_have_prev = false;
+    s_rs_in_rate = in_rate;
+    s_rs_out_rate = out_rate;
+    s_rs_step = (out_rate << 16) / in_rate;
+}
+
+static void usb_push_s16_resampled(const int16_t *pcm, size_t frames,
+                                   uint32_t usb_rate)
+{
+    const uint32_t out_rate = (uint32_t)s_current_sample_rate;
+    if (out_rate == 0U || usb_rate == 0U || usb_rate == out_rate)
+    {
+        audio_slot_push_samples(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
+        return;
+    }
+    if (s_rs_in_rate != usb_rate || s_rs_out_rate != out_rate)
+    {
+        usb_rs_reset(usb_rate, out_rate);
+    }
+
+    int16_t out[256U * 2U];
+    size_t pos = 0U;
+    for (size_t i = 0U; i < frames; ++i)
+    {
+        const int16_t cur_l = pcm[2U * i];
+        const int16_t cur_r = pcm[2U * i + 1U];
+        if (!s_rs_have_prev)
+        {
+            s_rs_prev[0] = cur_l;
+            s_rs_prev[1] = cur_r;
+            s_rs_have_prev = true;
+            continue;
+        }
+        while (s_rs_u < 0x10000U && pos < 256U)
+        {
+            const int32_t ul = (int32_t)cur_l - (int32_t)s_rs_prev[0];
+            const int32_t ur = (int32_t)cur_r - (int32_t)s_rs_prev[1];
+            out[2U * pos]     = (int16_t)((int32_t)s_rs_prev[0] + ((ul * (int32_t)s_rs_u) >> 16));
+            out[2U * pos + 1U] = (int16_t)((int32_t)s_rs_prev[1] + ((ur * (int32_t)s_rs_u) >> 16));
+            ++pos;
+            s_rs_u += s_rs_step;
+        }
+        s_rs_u -= 0x10000U;
+        s_rs_prev[0] = cur_l;
+        s_rs_prev[1] = cur_r;
+        if (pos >= 256U)
+        {
+            audio_slot_push_samples(out, (uint16_t)pos);
+            pos = 0U;
+        }
+    }
+    if (pos > 0U)
+    {
+        audio_slot_push_samples(out, (uint16_t)pos);
+    }
+}
+
 void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)
 {
     if (pcm == NULL || frames == 0U || cur_codec == CODEC_ID_NONE)
@@ -265,13 +336,12 @@ void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)
     uint32_t usb_rate = 0U;
     uint8_t  usb_bits = 0U;
     usb_audio_get_format(&usb_rate, &usb_bits, NULL);
-    if (usb_rate != (uint32_t)s_current_sample_rate || usb_bits >= 24U ||
-        audio_slot_is_24bit())
+    if (usb_bits >= 24U || audio_slot_is_24bit())
     {
-        return;   /* 等待 PC 切到 codec 的格式 */
+        return;   /* 24-bit 由 s24 回调处理 */
     }
     s_last_usb_pcm_ms = btstack_run_loop_get_time_ms();
-    audio_slot_push_samples(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
+    usb_push_s16_resampled(pcm, frames, usb_rate);
 }
 
 void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
@@ -284,14 +354,35 @@ void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
     uint32_t usb_rate = 0U;
     uint8_t  usb_bits = 0U;
     usb_audio_get_format(&usb_rate, &usb_bits, NULL);
-    if (usb_rate != (uint32_t)s_current_sample_rate || usb_bits != 24U)
+    if (usb_bits != 24U)
     {
         return;
     }
     s_last_usb_pcm_ms = btstack_run_loop_get_time_ms();
-    /* 24-bit 主机 → 16-bit codec 时，slot 层截掉低 8 位后按 S16 入队；
-       24-bit codec 仍走 S24 slot。这样主机停留在 24-bit alt 也有声音。 */
-    audio_slot_push_samples_s24(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
+    if (audio_slot_is_24bit())
+    {
+        if (usb_rate == (uint32_t)s_current_sample_rate)
+        {
+            audio_slot_push_samples_s24(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
+        }
+        return;
+    }
+
+    /* 16-bit codec：24-bit 截成 S16，再按 codec rate 重采样。 */
+    int16_t conv[128U * 2U];
+    size_t i = 0U;
+    while (i < frames)
+    {
+        const size_t n = (frames - i < 128U) ? (frames - i) : 128U;
+        for (size_t k = 0U; k < n; ++k)
+        {
+            const uint8_t *q = &pcm[6U * (i + k)];
+            conv[2U * k]     = (int16_t)((uint16_t)q[1] | ((uint16_t)q[2] << 8));
+            conv[2U * k + 1U] = (int16_t)((uint16_t)q[4] | ((uint16_t)q[5] << 8));
+        }
+        usb_push_s16_resampled(conv, n, usb_rate);
+        i += n;
+    }
 }
 
 void a2dp_source_queue_jitter(uint8_t ms)
