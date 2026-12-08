@@ -10,6 +10,9 @@
 # ==============================================================================
 cmake_minimum_required(VERSION 3.22)
 
+# 自定义 IDF 组件统一放在 code/components；根目录不再保留 components/。
+set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/code/components")
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 project(usbpods_s31)

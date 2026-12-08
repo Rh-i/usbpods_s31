@@ -34,13 +34,13 @@ sdkconfig
 
 # ESP-IDF dependencies
 # For older versions or manual component management
-/components/.idf/
-**/components/.idf/
+/code/components/.idf/
+**/code/components/.idf/
 # For modern ESP-IDF component manager
 managed_components/
 
 # Third-party build artifacts
-third_party/lhdcv5/target/
+code/third_party/lhdcv5/target/
 # If ESP-IDF tools are installed/referenced locally to the project
 .espressif/
 
