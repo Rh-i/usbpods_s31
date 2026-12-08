@@ -1,6 +1,6 @@
 /**
  * @file usb_serial.c
- * @brief CDC ACM 串口环形缓冲 — 从 RP2350 usb_serial.c 移植
+ * @brief CDC ACM 串口环形缓冲 — 从 参考工程 usb_serial.c 移植
  *
  * 只保留“非阻塞环形缓冲 + drop-on-full”的核心：任何任务都可以调用
  * usb_serial_write()，真正的 tud_cdc_write() 只在 USB 任务里执行。

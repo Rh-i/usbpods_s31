@@ -2,7 +2,7 @@
  * @file settings.c
  * @brief USBPods S31 设置缓存 — NVS blob + 200 ms 防抖
  *
- * namespace "usbpods"，key "cfg" = 完整 user_settings_t。保留 RP2350 的
+ * namespace "usbpods"，key "cfg" = 完整 user_settings_t。保留 参考工程 的
  * 结构布局；写入只发生在 settings_tick()/settings_flush()，不在 USB/BT
  * 回调里直接 nvs_commit。
  */

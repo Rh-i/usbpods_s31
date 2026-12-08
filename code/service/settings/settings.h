@@ -91,7 +91,7 @@ typedef struct __attribute__((packed)) {
                                                1 = 192, 3 = 320 */
     uint8_t board_type;                     /* universal-fw radio probe cache:
                                                0 unknown, 1 = Pico (2) W pins,
-                                               2 = Waveshare RP2350B-Plus-W  */
+                                               2 = Waveshare 参考硬件  */
     uint8_t game_level;                     /* gaming profile: 0/1 = Stable first
                                                (90 ms jitter, 6 slots), 2 = Latency
                                                first (60 ms jitter, 4 slots) */

@@ -1,6 +1,6 @@
 /**
  * @file pico_compat.h
- * @brief RP2350 引擎移植用的最小 Pico 兼容层
+ * @brief 参考工程 引擎移植用的最小 Pico 兼容层
  *
  * 只覆盖 btstack_avdtp_source.c / btstack_hci.c 真正用到的 Pico API：
  *   - pico/util/queue.h      -> FreeRTOS 临界区保护的环形队列

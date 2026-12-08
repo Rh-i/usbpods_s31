@@ -382,7 +382,7 @@ static void aaceld_send(void)
                                 ? media_tracker.codec_xfer_frames
                                 : media_tracker.codec_num_frames;
     const uint16_t seq0 = (uint16_t)(((data[0] & 0x0FU) << 8) | data[1]);
-    /* 与 RP2350 一致：时间戳表示本包音频的起点，发送后再按墙钟推进；
+    /* 与 参考工程 一致：时间戳表示本包音频的起点，发送后再按墙钟推进；
        不用 AU 数累加。 */
     const uint8_t rc = a2dp_source_stream_send_media_payload_rtp(
         media_tracker.avdtp_cid, media_tracker.local_seid, 0,

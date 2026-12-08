@@ -1,6 +1,6 @@
 /**
  * @file pico_w_led_stub.c
- * @brief RP2350 LED/settings shim 的 S31 空实现
+ * @brief 参考工程 LED/settings shim 的 S31 空实现
  *
  * LED 由 code/bsp/bsp_led.cpp 统一驱动；这里只满足 AVDTP/HCI 引擎的
  * led_set_mode() 和旧 settings shim 调用。shim 直接映射到 settings()，

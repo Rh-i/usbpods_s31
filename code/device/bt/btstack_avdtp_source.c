@@ -2,7 +2,7 @@
  * @file btstack_avdtp_source.c
  * @brief USBPods S31 V1 A2DP Source 引擎（SBC）
  *
- * 从 RP2350 的 btstack_avdtp_source.c 裁剪重写，只保留 V1 需要的：
+ * 从 参考工程 的 btstack_avdtp_source.c 裁剪重写，只保留 V1 需要的：
  *   - PCM slot 池（USB 回调 push，BTstack 任务 pop）
  *   - 5 ms 发送泵 + samples_ready 信用 + RTP 时间戳
  *   - AVDTP 发现 / 能力扫描 / SET_CONFIGURATION / OPEN / START
@@ -1843,7 +1843,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #ifdef HAVE_AACELD
                 if (cur_codec == CODEC_ID_AACELD)
                 {
-                    /* 每次 START 都从新的毫秒时间线开始，和 RP2350 一致。 */
+                    /* 每次 START 都从新的毫秒时间线开始，和 参考工程 一致。 */
                     codec_aaceld_reset_rtp_clock();
                 }
 #endif
@@ -2145,7 +2145,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             if (s_scan_peer_valid)
             {
                 memcpy(s_peer_addr, s_scan_peer, sizeof(bd_addr_t));
-                /* 与 RP2350 一致：不主动认证/加密，直接建 SDP/AVDTP。
+                /* 与 参考工程 一致：不主动认证/加密，直接建 SDP/AVDTP。
                    Bluedroid 对照实验证明 AirPods 接受未加密链路上的
                    A2DP 连接。 */
                 s_bonding                     = false;
@@ -3211,11 +3211,11 @@ int btstack_main(int argc, const char *argv[])
         }
     }
 
-    /* 与 RP2350 一致：允许耳机发起角色切换；inquiry 带 RSSI/EIR */
+    /* 与 参考工程 一致：允许耳机发起角色切换；inquiry 带 RSSI/EIR */
     hci_set_master_slave_policy(0);
     hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
 
-    /* 与 RP2350 相同的 CoD；但 **不要开 sniff**：
+    /* 与 参考工程 相同的 CoD；但 **不要开 sniff**：
        LHDC 192k/900 是 5 ms 一包（200 包/s），sniff 会把链路拉到
        ~8-10 ms 才放一个 ACL 包，实测吐量只有 ~120 包/s。S31 不做
        低功耗，必须保持 active mode。 */

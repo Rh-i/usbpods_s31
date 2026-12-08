@@ -2,7 +2,7 @@
  * @file uac2.c
  * @brief UAC2 播放类 + HID 消费类 — ESP32-S31 移植版
  *
- * 由 RP2350 的 uac.c 裁剪而来：保留 Clock Source、Feature Unit、
+ * 由 参考工程 的 uac.c 裁剪而来：保留 Clock Source、Feature Unit、
  * alt-setting、RX 回调和 HID 键；去掉 UAC1、WebHID、Pico 平台和
  * 蓝牙音量联动（V1 在 M3 之后接入）。
  *

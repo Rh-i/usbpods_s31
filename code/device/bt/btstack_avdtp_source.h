@@ -37,7 +37,7 @@ void audio_slot_queue_configure(uint16_t samples_per_slot);
 void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count);
 
 /* HCI Flush Occurred events: incremented by the HCI event handler
-   (btstack_hci.c), consumed by the source pump as the universal
+   (HCI event counters), consumed by the source pump as the universal
    link-damage signal that arms the recovery kick. */
 extern uint32_t usbpods_flush_occurred_count;
 /* Enhanced Flush Complete (0x39) events — our manual jam-breakers; kept
