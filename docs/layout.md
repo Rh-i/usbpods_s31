@@ -20,7 +20,7 @@ firmware/
 ├── sdkconfig.defaults
 ├── sdkconfig.defaults.esp32s31
 ├── dependencies.lock
-├── main/              入口、任务创建、板级初始化
+├── main/              入口、app、板级初始化
 ├── components/        BTstack、FDK-AAC、LDAC、LHDC 的 IDF 包装
 ├── src/
 │   ├── bsp/           状态灯、LED 模式接口
@@ -33,6 +33,8 @@ firmware/
 ├── build/             IDF 生成，不入库
 └── managed_components/ 组件管理器生成，不入库
 ```
+
+`src/bsp`、`src/service`、`src/device`、`src/usbpods_console`、`src/tasks` 各自包含 `CMakeLists.txt`，是 IDF 组件。`src/algorithm` 没有 CMakeLists，不参与构建。
 
 `build/`、`managed_components/`、`sdkconfig` 由 ESP-IDF 和组件管理器在 `firmware/` 下重新生成，不搬运、不入库。
 
