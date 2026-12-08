@@ -945,7 +945,7 @@ class App:
         slot = self.slots.get(self.cur_slot) if self.cur_slot else None
         peer = slot["name"] if slot and slot["name"] else (self.mac or "--")
         line1 = (f"槽位 {self.cur_slot or '-'}  {peer}  "
-                 f"编码 {self.codec_label()}  音量 {self.volume}%  "
+                 f"编码 {self.codec_label()}  核心 {self.bt_mode}  音量 {self.volume}%  "
                  f"{'播放' if self.stream else '待机'}")
         stdscr.addstr(1, 0, fit(line1, w - 1), curses.A_BOLD)
 
