@@ -89,6 +89,8 @@ void     audio_slot_queue_configure_with_count(uint16_t samples_per_slot,
 void     audio_slot_queue_configure_bytes(uint16_t samples_per_slot,
                                           uint8_t slot_count,
                                           uint8_t bytes_per_sample);
+void     audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count);
+void     audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count);
 
 /* ---- pump / timing knobs (set by codecs at configure time) -------------- */
 extern uint8_t  audio_timer_interval;    /* pump tick, ms */
