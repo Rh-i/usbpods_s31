@@ -170,6 +170,9 @@ static uint8_t                                s_start_reject_retries;
 static btstack_timer_source_t                 s_open_retry_timer;
 static btstack_timer_source_t                 s_start_retry_timer;
 static btstack_timer_source_t                 s_media_reopen_timer;
+static btstack_timer_source_t                 s_media_open_timer;
+static volatile bool                          s_media_open_pending;
+static uint8_t                                s_media_open_failures;
 static bool                                   s_pkt_type_forced;
 static bool                                   s_auth_done;
 static bool                                   s_avdtp_retry_sent;
@@ -968,6 +971,61 @@ static void media_reopen_handler(btstack_timer_source_t *ts)
     set_next_capablity_and_start_stream();
 }
 
+/* 断开 ACL，让 disconnect handler 按当前槽位重拨。 */
+static void redial_current_slot(void)
+{
+    const uint8_t slot = pair_slots_cur();
+    if (slot != 0U)
+    {
+        s_pending_slot = slot;
+    }
+    s_user_disconnect = false;
+    if (s_con_handle != 0U)
+    {
+        gap_disconnect(s_con_handle);
+    }
+}
+
+/* 配置被接受后，codec 的 on_configuration 可能在编码器初始化失败时直接
+   返回，不调用 avdtp_source_open_stream()；此时既没有 media-up，也没有
+   open-fail 事件。3 s 看门狗兜底：重拨一次，最多 2 次，避免静默无声。 */
+static void media_open_watchdog_handler(btstack_timer_source_t *ts);
+
+static void arm_media_open_watchdog(void)
+{
+    s_media_open_pending = true;
+    btstack_run_loop_remove_timer(&s_media_open_timer);
+    btstack_run_loop_set_timer_handler(&s_media_open_timer,
+                                       media_open_watchdog_handler);
+    btstack_run_loop_set_timer(&s_media_open_timer, 3000);
+    btstack_run_loop_add_timer(&s_media_open_timer);
+}
+
+static void media_open_watchdog_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    if (!s_media_open_pending)
+    {
+        return;
+    }
+    s_media_open_pending = false;
+    if (!s_connected || s_streaming)
+    {
+        return;
+    }
+    ULOG_LITE("A2DP: configured but media never opened\n");
+    emit_event("EVT A2DP open-timeout");
+    if (s_media_open_failures < 2U)
+    {
+        ++s_media_open_failures;
+        redial_current_slot();
+    }
+    else
+    {
+        emit_event("EVT A2DP open-timeout-final");
+    }
+}
+
 /* ==================== AVDTP 事件 ==================== */
 
 static void media_codec_capability(const uint8_t *packet, uint16_t size)
@@ -1218,6 +1276,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             break;
 
         case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION:
+            arm_media_open_watchdog();
             codec_sbc_on_configuration(packet);
             break;
 
@@ -1245,6 +1304,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
         }
 
         case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CONFIGURATION:
+            arm_media_open_watchdog();
             codec_aac_on_configuration(packet);
             break;
 #endif
@@ -1341,6 +1401,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                         ULOG_ERR("LDAC configuration too short (%u bytes)\n", (unsigned)len);
                         break;
                     }
+                    arm_media_open_watchdog();
                     codec_ldac_on_configuration(packet);
                     break;
                 }
@@ -1348,6 +1409,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #ifdef HAVE_LHDC
                 if (codec_lhdc_matches(vendor, codec))
                 {
+                    arm_media_open_watchdog();
                     codec_lhdc_on_configuration(packet);
                     break;
                 }
@@ -1355,6 +1417,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #ifdef HAVE_AACELD
                 if (codec_aaceld_matches(vendor, codec))
                 {
+                    arm_media_open_watchdog();
                     codec_aaceld_on_configuration(packet);
                     break;
                 }
@@ -1368,6 +1431,8 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
         case AVDTP_SUBEVENT_STREAMING_CONNECTION_ESTABLISHED:
         {
             const uint8_t status = avdtp_subevent_streaming_connection_established_get_status(packet);
+            s_media_open_pending = false;
+            btstack_run_loop_remove_timer(&s_media_open_timer);
             if (status != 0U)
             {
                 ULOG_LITE("A2DP: media connection failed (%u)\n", status);
@@ -1385,6 +1450,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             }
 
             s_open_retries = 0U;
+            s_media_open_failures = 0U;
             btstack_run_loop_remove_timer(&s_open_retry_timer);
             s_start_reject_retries = 0U;
 
@@ -1443,7 +1509,10 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 emit_event("EVT A2DP start-ok %s", codec_label(cur_codec));
                 s_stream_start_pending = false;
                 s_start_reject_retries = 0U;
+                s_media_open_pending   = false;
+                s_media_open_failures  = 0U;
                 btstack_run_loop_remove_timer(&s_start_retry_timer);
+                btstack_run_loop_remove_timer(&s_media_open_timer);
 #ifdef HAVE_AACELD
                 if (cur_codec == CODEC_ID_AACELD)
                 {
@@ -1499,15 +1568,33 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 ULOG_LITE("A2DP: start rejected\n");
                 emit_event("EVT A2DP start-reject");
                 s_stream_start_pending = false;
-                if (s_connected && s_start_reject_retries < 3U &&
-                    usb_audio_is_streaming())
+                if (s_connected && usb_audio_is_streaming())
                 {
-                    ++s_start_reject_retries;
-                    btstack_run_loop_remove_timer(&s_start_retry_timer);
-                    btstack_run_loop_set_timer_handler(&s_start_retry_timer,
-                                                       start_retry_handler);
-                    btstack_run_loop_set_timer(&s_start_retry_timer, 500);
-                    btstack_run_loop_add_timer(&s_start_retry_timer);
+                    if (s_start_reject_retries < 3U)
+                    {
+                        ++s_start_reject_retries;
+                        btstack_run_loop_remove_timer(&s_start_retry_timer);
+                        btstack_run_loop_set_timer_handler(&s_start_retry_timer,
+                                                           start_retry_handler);
+                        btstack_run_loop_set_timer(&s_start_retry_timer, 500);
+                        btstack_run_loop_add_timer(&s_start_retry_timer);
+                    }
+                    else
+                    {
+                        emit_event("EVT A2DP start-reject-final");
+                        redial_current_slot();
+                    }
+                }
+            }
+            else if (signal == AVDTP_SI_SUSPEND)
+            {
+                /* 对端拒绝了 SUSPEND：BTstack 仍是 STREAMING，但我们已停泵。
+                   恢复泵，避免之后的 START 被状态机忽略。 */
+                emit_event("EVT A2DP suspend-reject");
+                if (usb_audio_is_streaming())
+                {
+                    s_last_start_attempt_ms = 0U;
+                    audio_pump_start();
                 }
             }
             else if (signal == AVDTP_SI_SET_CONFIGURATION)
@@ -1532,6 +1619,19 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             }
             break;
         }
+
+        case AVDTP_SUBEVENT_SIGNALING_GENERAL_REJECT:
+            /* BTstack 在 General Reject 后可能仍处于 LOCAL_CONFIGURED；
+               同一条连接上重配会被拒绝，断开重拨最稳。 */
+            ULOG_LITE("A2DP: general reject\n");
+            emit_event("EVT A2DP general-reject");
+            s_media_open_pending = false;
+            btstack_run_loop_remove_timer(&s_media_open_timer);
+            if (s_connected && s_con_handle != 0U)
+            {
+                redial_current_slot();
+            }
+            break;
 
         case AVDTP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
         {
@@ -2154,6 +2254,8 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             btstack_run_loop_remove_timer(&s_pkt_type_timer);
             btstack_run_loop_remove_timer(&s_open_retry_timer);
             btstack_run_loop_remove_timer(&s_start_retry_timer);
+            btstack_run_loop_remove_timer(&s_media_open_timer);
+            s_media_open_pending = false;
             s_rejected_codec_mask  = 0U;
             s_open_retries         = 0U;
             s_start_reject_retries = 0U;
