@@ -88,6 +88,9 @@ managed_components/  组件管理器输出，不入库
 
 AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 也未做距离标定。
 
+AirPods Pro 2 48k/16 的 AAC-ELD、AAC-LC、SBC CPU 与包率实测见 [docs/benchmarks-airpods-48k.md](docs/benchmarks-airpods-48k.md)。
+
+
 normal 模式下 Controller、BTstack 和 LDAC/AAC-LC/AAC-ELD/SBC 编码都在 CPU1。AAC-ELD 编码约 66%，加蓝牙部分约 76%–82%，CPU1 可放下。
 
 lhdc 模式下 Controller 和 BTstack 回 CPU0，LHDC 编码独占 CPU1。192k/1000 编码约占 CPU1 的 95%，剩余余量很小。900 与 1000 使用相同的 5 ms 帧率，CPU 占用接近，不随码率明显下降。normal 模式不声明 LHDC。
