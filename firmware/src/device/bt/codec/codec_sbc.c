@@ -49,6 +49,7 @@ typedef struct {
 
 /* ---- encoder state ---- */
 static btstack_sbc_encoder_state_t sbc_encoder_state;
+static uint8_t s_sbc_bitpool;
 
 /* ---- capability template ---- */
 static const uint8_t media_sbc_codec_capabilities[] = {
@@ -400,6 +401,7 @@ void codec_sbc_on_configuration(const uint8_t *packet){
 
     configure_sample_rate(sbc_configuration.sampling_frequency);
     usb_audio_request_format((uint32_t)sbc_configuration.sampling_frequency, 16U);
+    s_sbc_bitpool = (uint8_t)sbc_configuration.max_bitpool_value;
     btstack_sbc_encoder_init(&sbc_encoder_state, SBC_MODE_STANDARD,
         sbc_configuration.block_length, sbc_configuration.subbands, 
         sbc_configuration.allocation_method, sbc_configuration.sampling_frequency, 
@@ -509,6 +511,11 @@ static bool sbc_available(void){
 static void sbc_release(void){
     /* BTstack's SBC encoder is static state — nothing to free. */
     sbc_stop_task();
+}
+
+int codec_sbc_bitpool(void)
+{
+    return s_sbc_bitpool;
 }
 
 const codec_ops_t codec_sbc_ops = {

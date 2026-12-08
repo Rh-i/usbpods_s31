@@ -67,6 +67,7 @@ int  codec_aac_live_kbps(void);   /* AAC-LC on-air rate (VBR-safe, clamped) */
 extern const codec_ops_t codec_sbc_ops, codec_aac_ops, codec_ldac_ops, codec_aaceld_ops,
                          codec_lhdc_ops;
 
+int  codec_sbc_bitpool(void);
 void codec_sbc_on_capability(const uint8_t *packet);      /* codec-specific parse only */
 void codec_sbc_on_configuration(const uint8_t *packet);
 void codec_aac_on_capability(const uint8_t *packet);

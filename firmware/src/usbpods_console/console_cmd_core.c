@@ -255,7 +255,7 @@ bool console_cmd_core(const char *line)
         uint32_t req_rate = 0U;
         uint8_t  req_bits = 0U;
         usb_audio_get_requested_format(&req_rate, &req_bits);
-        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u codec_rate=%d codec_bits=%u kbps=%d ldac_mode=%d txpwr=%s req_rate=%lu req_bits=%u\r\n",
+        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u codec_rate=%d codec_bits=%u kbps=%d ldac_mode=%d sbc_bp=%d txpwr=%s req_rate=%lu req_bits=%u\r\n",
                        (unsigned)cpu_stats_core0(),
                        (unsigned)cpu_stats_core1(),
                        (unsigned long)usb_rate,
@@ -266,6 +266,7 @@ bool console_cmd_core(const char *line)
                        (unsigned)a2dp_source_current_bits(),
                        kbps,
                        ldac_mode,
+                       codec_sbc_bitpool(),
                        txpwr,
                        (unsigned long)req_rate,
                        (unsigned)req_bits);
