@@ -54,6 +54,10 @@ idf.py build
 
 本机环境脚本在 `tools/env/`。`env_idf.sh` 是本机文件，已被 `.gitignore` 忽略。
 
+## 编辑器
+
+仓库提交了 `.vscode/settings.json`，让 clangd 从 `firmware/build/compile_commands.json` 读取编译数据库。`.clangd` 去掉 ESP-IDF GCC 的 `-m/-f`、响应文件和 picolibc specs 参数，补上 rv32 目标和 picolibc 系统头路径。路径对应 ESP-IDF 6.1.1 / GCC 15.2.0，升级工具链后需要同步修改。
+
 ## 模块和核心
 
 - normal 模式：Controller、BTstack 和全部编码任务在 CPU1；USB、控制台、设置和 LED 在 CPU0。

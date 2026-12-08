@@ -82,6 +82,3 @@ Desktop.ini
 
 # local ESP-IDF environment
 env_idf.sh
-
-# local IDE settings
-.vscode/settings.json
