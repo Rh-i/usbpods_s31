@@ -79,3 +79,9 @@ Desktop.ini
 *.workspace # General workspace files, can be from various tools
 *.suo       # Visual Studio Solution User Options
 *.sln.docstates # Visual Studio
+
+# local ESP-IDF environment
+env_idf.sh
+
+# local IDE settings
+.vscode/settings.json

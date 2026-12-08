@@ -1,0 +1,31 @@
+# Third-party notices
+
+This repository combines original USBPods S31 code with third-party
+components. The original code is licensed under the PolyForm Noncommercial
+License 1.0.0 (see `LICENSE`). Third-party components keep their own licenses;
+the combined work is **non-commercial only** because BTstack itself is
+non-commercial.
+
+| Component | Location | License / notice |
+|---|---|---|
+| BlueKitchen BTstack | `code/third_party/btstack` | BlueKitchen license; clause 4 restricts use to personal/non-commercial purposes. Full text: `LICENSES/BTstack.txt`. Commercial use requires a BlueKitchen commercial license. |
+| Fraunhofer FDK AAC | `code/third_party/fdk-aac` | Fraunhofer FDK AAC license; full text: `LICENSES/FDK-AAC.txt`. AAC patent licensing is separate (Via/Fraunhofer or patent owners). |
+| Sony LDAC / ldacBT | `code/third_party/ldacBT` | Apache License 2.0 (`LICENSES/Apache-2.0.txt`); LDAC codec patent rights are separate. |
+| Savitech LHDC V5 wrapper | `code/third_party/lhdcv5`, `code/components/lhdc` | AOSP Apache License 2.0 headers; local Rust port is provided under the same terms (`LICENSES/LHDC-NOTICE.txt`). LHDC codec/patent licensing is separate. |
+| TinyUSB | `managed_components/espressif__tinyusb` | MIT (`LICENSES/TinyUSB-MIT.txt`). |
+| ESP-IDF / managed components | ESP-IDF install, `managed_components` | Apache License 2.0 and component-specific notices; not vendored in this repository. |
+
+`managed_components/` is managed by the ESP-IDF component manager and is
+normally not committed. `dependencies.lock` records the resolved versions.
+
+## Commercial use
+
+Do not use this repository or a firmware built from it for a commercial
+product without:
+
+1. a commercial license from BlueKitchen for BTstack;
+2. appropriate AAC, LDAC and LHDC patent/codec licenses;
+3. review of all third-party notices above.
+
+This notice is not legal advice; consult the respective licensors for a
+commercial release.
