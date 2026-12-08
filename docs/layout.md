@@ -56,6 +56,10 @@ idf.py build
 
 ## 编辑器
 
+ESP-IDF 的 Build/Flash 按钮要求 VS Code 的当前工作区文件夹就是 IDF 工程根目录。仓库提供 `usbpods_s31.code-workspace`，其中 `firmware/` 是第一个工作区文件夹，`usbpods_s31/` 是第二个。用 VS Code 打开这个 workspace 文件，ESP-IDF 按钮就会指向 `firmware/`。
+
+如果只打开仓库根目录，Build/Flash 按钮不可用；也可以直接打开 `firmware/` 文件夹。
+
 仓库提交了 `.vscode/settings.json`，让 clangd 从 `firmware/build/compile_commands.json` 读取编译数据库。`.clangd` 去掉 ESP-IDF GCC 的 `-m/-f`、响应文件和 picolibc specs 参数，补上 rv32 目标和 picolibc 系统头路径。路径对应 ESP-IDF 6.1.1 / GCC 15.2.0，升级工具链后需要同步修改。
 
 ## 模块和核心
