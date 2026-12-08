@@ -179,7 +179,7 @@ void console_show_menu(void)
                   "  usbfmt <rate> <16|24>  (host TUI applies the format)\r\n"
                   "  txpower auto|<dBm>\r\n"
                   "  disconnect\r\n"
-                  "  vol <0-127>\r\n"
+                  "  vol <0-127> / volpct <0-100>\r\n"
                   "  factory\r\n"
                   "  reboot\r\n");
 }
@@ -279,13 +279,14 @@ static void handle_line(char *line)
         const int ldac_live = 0;
         const int ldac_mode = 0;
 #endif
-        console_printf("status: connected=%d handle=0x%04x slot=%u mac=%s codec=%u vol=%u ldac=%d ldac_mode=%d stream=%d playing=%d\r\n",
+        console_printf("status: connected=%d handle=0x%04x slot=%u mac=%s codec=%u vol=%u volpct=%u ldac=%d ldac_mode=%d stream=%d playing=%d\r\n",
                        get_a2dp_connected_flag() ? 1 : 0,
                        a2dp_source_con_handle(),
                        (unsigned)pair_slots_cur(),
                        mac,
                        (unsigned)(get_a2dp_connected_flag() ? get_cur_codec() : 0U),
                        (unsigned)get_bt_volume(),
+                       (unsigned)get_bt_volume_pct(),
                        ldac_live,
                        ldac_mode,
                        check_is_streaming() ? 1 : 0,
@@ -988,6 +989,20 @@ static void handle_line(char *line)
     {
         a2dp_source_user_disconnect();
         console_write("OK disconnect\r\n");
+        return;
+    }
+
+    if (strncmp(line, "volpct ", 7) == 0)
+    {
+        const int pct = atoi(line + 7);
+        if (pct < 0 || pct > 100)
+        {
+            console_write("ERR volpct 0-100\r\n");
+            return;
+        }
+        set_bt_volume_pct((uint8_t)pct);
+        bt_volume_save(get_bt_volume());
+        console_printf("OK volpct %d%%\r\n", pct);
         return;
     }
 

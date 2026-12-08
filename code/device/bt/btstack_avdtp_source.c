@@ -964,6 +964,17 @@ uint8_t get_bt_volume(void)
     return media_tracker.volume;
 }
 
+uint8_t get_bt_volume_pct(void)
+{
+    return (uint8_t)(((uint16_t)media_tracker.volume * 100U + 63U) / 127U);
+}
+
+void set_bt_volume_pct(uint8_t percent)
+{
+    if (percent > 100U) percent = 100U;
+    set_bt_volume((int16_t)(((uint16_t)percent * 127U + 50U) / 100U));
+}
+
 bool get_bt_mute(void)
 {
     return s_muted;
@@ -2669,7 +2680,7 @@ static void avrcp_controller_handler(uint8_t packet_type, uint16_t channel, uint
         s_avrcp_volume_changed = true;
         bt_volume_save(media_tracker.volume);
         usb_audio_set_host_volume(media_tracker.volume);
-        emit_event("EVT VOL %u", (unsigned)media_tracker.volume);
+        emit_event("EVT VOL %u", (unsigned)get_bt_volume_pct());
     }
 }
 

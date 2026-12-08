@@ -50,6 +50,8 @@ bool check_is_streaming();
 void set_bt_volume(int16_t);
 
 uint8_t get_bt_volume();
+uint8_t get_bt_volume_pct(void);
+void set_bt_volume_pct(uint8_t percent);
 
 bool get_bt_mute();
 

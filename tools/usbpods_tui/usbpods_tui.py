@@ -357,7 +357,7 @@ class App:
             self._parse_usbreq(line[11:])
         elif line.startswith("EVT VOL "):
             try:
-                volume = max(0, min(127, int(line[8:].strip())))
+                volume = max(0, min(100, int(line[8:].strip())))
             except ValueError:
                 return
             self.volume = volume
@@ -608,7 +608,7 @@ class App:
         node = self._usbpods_node_id()
         if node is None:
             return
-        level = max(0.0, min(1.0, volume / 127.0))
+        level = max(0.0, min(1.0, volume / 100.0))
         try:
             subprocess.run(["wpctl", "set-volume", str(node), f"{level:.4f}"],
                            timeout=2, check=False,
@@ -661,7 +661,10 @@ class App:
         codec_id = kv.get("codec", "0")
         self.codec = {"1": "SBC", "2": "AAC", "3": "LDAC", "4": "AAC-ELD", "5": "LHDC"}.get(codec_id, "none")
         try:
-            self.volume = int(kv.get("vol", "0"))
+            if "volpct" in kv:
+                self.volume = int(kv.get("volpct", "0"))
+            else:
+                self.volume = (int(kv.get("vol", "0")) * 100 + 63) // 127
             self.stream = int(kv.get("stream", "0"))
         except ValueError:
             pass
@@ -872,7 +875,7 @@ class App:
             "      每个槽位的编码设置独立保存，切耳机自动加载",
             "TX：面板最后一行，←→ 切换 自动/4/8/12/14/18 dBm",
             "    TX 功率只影响新连接，改完需要重新连接；按槽位保存",
-            "音量：+ / - 每次调 5（范围 0–127，AVRCP 绝对音量）",
+            "音量：+ / - 每次调 5%（范围 0–100%，AVRCP 绝对音量）",
             "",
             "顶部内存：RAM/PSRAM 已用百分比；NVS 为配对/设置存储",
             "         “最大块”是内部 RAM 最大连续空闲块",
@@ -908,7 +911,7 @@ class App:
         slot = self.slots.get(self.cur_slot) if self.cur_slot else None
         peer = slot["name"] if slot and slot["name"] else (self.mac or "--")
         line1 = (f"槽位 {self.cur_slot or '-'}  {peer}  "
-                 f"编码 {self.codec_label()}  音量 {self.volume}  "
+                 f"编码 {self.codec_label()}  音量 {self.volume}%  "
                  f"{'播放' if self.stream else '待机'}")
         stdscr.addstr(1, 0, fit(line1, w - 1), curses.A_BOLD)
 
@@ -1142,10 +1145,10 @@ class App:
             self.toggle_codec()
         elif ch in ("+", "=", "-", "_"):
             step = 5 if ch in ("+", "=") else -5
-            self.volume = max(0, min(127, self.volume + step))
-            self.send(f"vol {self.volume}")
+            self.volume = max(0, min(100, self.volume + step))
+            self.send(f"volpct {self.volume}")
             self._sync_host_volume(self.volume, force=True)
-            self.log(f"音量 {self.volume}/127")
+            self.log(f"音量 {self.volume}%")
         elif ch == "g":
             self.connect_slot()
         elif ch == "s":
