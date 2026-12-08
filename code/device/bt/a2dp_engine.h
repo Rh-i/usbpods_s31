@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "btstack.h"
+#include "service/log/usbpods_log.h"
 
 #define AVDTP_MAX_SEP_NUM 10
 #define AVDTP_MAX_MEDIA_CODEC_CONFIG_LEN 16
@@ -111,7 +112,7 @@ extern volatile bool src_auto_kick_pending; /* arms the recovery kick        */
 
 /* protocol-log gate ('C'/debug mode): capability + config chatter */
 extern bool src_proto_log;
-#define PLOG(...) do { if (src_proto_log) printf(__VA_ARGS__); } while (0)
+#define PLOG(...) do { if (src_proto_log) ULOG_FULL(__VA_ARGS__); } while (0)
 
 /* ---- FDK relay-ladder restore points + AAC setup gate ------------------- */
 extern uint32_t src_full_bitrate;      /* set at each encoder init            */

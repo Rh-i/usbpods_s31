@@ -46,6 +46,9 @@ void usb_audio_get_requested_format(uint32_t *rate, uint8_t *bits);
 /** @brief codec 请求 PC 切到指定 rate/bit；返回 false 表示不支持 */
 bool usb_audio_request_format(uint32_t rate, uint8_t bits);
 
+/** @brief 用 0..127 的 AVRCP 刻度更新 UAC2 Feature Unit 音量状态 */
+void usb_audio_set_host_volume(uint8_t volume_0_127);
+
 /** @brief 清除未完成的格式请求（ACL 断开/codec release） */
 void usb_audio_clear_request(void);
 

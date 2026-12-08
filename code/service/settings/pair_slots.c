@@ -11,6 +11,8 @@
 
 #include "esp_log.h"
 #include "nvs.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #define PAIR_SLOTS_NAMESPACE "usbpods"
 #define PAIR_SLOTS_KEY       "slots"
@@ -45,6 +47,17 @@ static pair_slot_table_t s_table;
 static pair_audio_table_t s_audio;
 static nvs_handle_t      s_nvs;
 static bool              s_ready;
+static SemaphoreHandle_t s_mutex;
+
+static void pair_lock(void)
+{
+    if (s_mutex != NULL) (void)xSemaphoreTake(s_mutex, portMAX_DELAY);
+}
+
+static void pair_unlock(void)
+{
+    if (s_mutex != NULL) (void)xSemaphoreGive(s_mutex);
+}
 static uint8_t           s_caps[PAIR_SLOT_COUNT];
 
 static bool mac_valid(const uint8_t mac[6])
@@ -258,6 +271,7 @@ void pair_slots_init(void)
     }
 
     s_ready = true;
+    if (s_mutex == NULL) s_mutex = xSemaphoreCreateMutex();
 
     if (!load_from_nvs())
     {
@@ -274,7 +288,10 @@ void pair_slots_init(void)
 
 uint8_t pair_slots_cur(void)
 {
-    return s_table.cur;
+    pair_lock();
+    const uint8_t cur = s_table.cur;
+    pair_unlock();
+    return cur;
 }
 
 bool pair_slots_get(uint8_t slot, pair_slot_t *out)
@@ -283,13 +300,12 @@ bool pair_slots_get(uint8_t slot, pair_slot_t *out)
     {
         return false;
     }
+    pair_lock();
     const pair_slot_t *src = &s_table.slot[slot - 1U];
-    if (src->used == 0U || !mac_valid(src->mac))
-    {
-        return false;
-    }
-    *out = *src;
-    return true;
+    const bool ok = (src->used != 0U && mac_valid(src->mac));
+    if (ok) *out = *src;
+    pair_unlock();
+    return ok;
 }
 
 bool pair_slots_set(uint8_t slot, const uint8_t mac[6], const char *name)
@@ -299,6 +315,7 @@ bool pair_slots_set(uint8_t slot, const uint8_t mac[6], const char *name)
         return false;
     }
 
+    pair_lock();
     /* 同一 MAC 只保留一个槽位：配到新槽时自动搬移并清空旧槽。 */
     char old_name[PAIR_SLOT_NAME_LEN] = {0};
     uint8_t moved_caps = 0U;
@@ -352,7 +369,9 @@ bool pair_slots_set(uint8_t slot, const uint8_t mac[6], const char *name)
     (void)save_audio();
 
     (void)recount();
-    return save_to_nvs();
+    const bool ok = save_to_nvs();
+    pair_unlock();
+    return ok;
 }
 
 bool pair_slots_clear(uint8_t slot)
@@ -362,6 +381,7 @@ bool pair_slots_clear(uint8_t slot)
         return false;
     }
 
+    pair_lock();
     memset(&s_table.slot[slot - 1U], 0, sizeof(s_table.slot[0]));
     s_caps[slot - 1U] = 0U;
     pair_slots_audio_defaults(&s_audio.slot[slot - 1U]);
@@ -372,7 +392,9 @@ bool pair_slots_clear(uint8_t slot)
         s_table.cur = 0U;
     }
     (void)recount();
-    return save_to_nvs();
+    const bool ok = save_to_nvs();
+    pair_unlock();
+    return ok;
 }
 
 bool pair_slots_rename(uint8_t slot, const char *name)
@@ -387,8 +409,11 @@ bool pair_slots_rename(uint8_t slot, const char *name)
     {
         return false;
     }
+    pair_lock();
     copy_name(dst->name, sizeof(dst->name), name);
-    return save_to_nvs();
+    const bool ok = save_to_nvs();
+    pair_unlock();
+    return ok;
 }
 
 void pair_slots_mark_used(uint8_t slot)
@@ -397,11 +422,13 @@ void pair_slots_mark_used(uint8_t slot)
     {
         return;
     }
+    pair_lock();
     if (s_table.cur != slot)
     {
         s_table.cur = slot;
         (void)save_to_nvs();
     }
+    pair_unlock();
 }
 
 int pair_slots_find_by_mac(const uint8_t mac[6])
@@ -423,7 +450,11 @@ int pair_slots_find_by_mac(const uint8_t mac[6])
 
 uint8_t pair_slots_caps_get(uint8_t slot)
 {
-    return slot_valid(slot) ? s_caps[slot - 1U] : 0U;
+    if (!slot_valid(slot)) return 0U;
+    pair_lock();
+    const uint8_t caps = s_caps[slot - 1U];
+    pair_unlock();
+    return caps;
 }
 
 void pair_slots_caps_set(uint8_t slot, uint8_t caps)
@@ -432,11 +463,13 @@ void pair_slots_caps_set(uint8_t slot, uint8_t caps)
     {
         return;
     }
+    pair_lock();
     if (s_caps[slot - 1U] != caps)
     {
         s_caps[slot - 1U] = caps;
         (void)save_caps();
     }
+    pair_unlock();
 }
 
 void pair_slots_caps_clear(uint8_t slot)
@@ -446,11 +479,10 @@ void pair_slots_caps_clear(uint8_t slot)
 
 bool pair_slots_audio_get(uint8_t slot, pair_slot_audio_t *out)
 {
-    if (!slot_valid(slot) || out == NULL)
-    {
-        return false;
-    }
+    if (!slot_valid(slot) || out == NULL) return false;
+    pair_lock();
     *out = s_audio.slot[slot - 1U];
+    pair_unlock();
     return true;
 }
 
@@ -461,13 +493,19 @@ bool pair_slots_audio_set(uint8_t slot, const pair_slot_audio_t *cfg)
     {
         return false;
     }
+    pair_lock();
     s_audio.slot[slot - 1U] = *cfg;
-    return save_audio();
+    const bool ok = save_audio();
+    pair_unlock();
+    return ok;
 }
 
 uint8_t pair_slots_count(void)
 {
-    return recount();
+    pair_lock();
+    const uint8_t n = recount();
+    pair_unlock();
+    return n;
 }
 
 uint32_t pair_slots_blob_size(void)

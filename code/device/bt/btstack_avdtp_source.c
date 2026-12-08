@@ -14,6 +14,7 @@
  */
 
 #include "btstack_config.h"
+#include "service/log/usbpods_log.h"
 
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -289,7 +290,7 @@ static void apply_slot_audio_cfg(const uint8_t mac[6])
     {
         (void)tx_power_set_dbm(cfg.tx_dbm);
     }
-    printf("slot %d audio cfg: codec_dis=0x%02x ldac=%u lhdc=%u tx=%s%d\n",
+    ULOG_LITE("slot %d audio cfg: codec_dis=0x%02x ldac=%u lhdc=%u tx=%s%d\n",
            slot, cfg.codec_dis, cfg.ldac_quality, cfg.lhdc_rate,
            cfg.tx_mode == 0U ? "auto" : "", cfg.tx_mode == 0U ? 0 : cfg.tx_dbm);
 }
@@ -840,7 +841,7 @@ int codec_fdk_fill(a2dp_media_sending_context_t *context)
 
     if (err != AACENC_OK)
     {
-        printf("AAC: aacEncEncode failed %d\n", (int)err);
+        ULOG_LITE("AAC: aacEncEncode failed %d\n", (int)err);
         return 0;
     }
 
@@ -857,7 +858,7 @@ static void aac_selftest(void)
 
     if (aacEncOpen(&h, 0x01, 2) != AACENC_OK)
     {
-        printf("AAC selftest: aacEncOpen failed\n");
+        ULOG_LITE("AAC selftest: aacEncOpen failed\n");
         return;
     }
 
@@ -871,7 +872,7 @@ static void aac_selftest(void)
 
     if (aacEncEncode(h, NULL, NULL, NULL, NULL) != AACENC_OK)
     {
-        printf("AAC selftest: init encode failed\n");
+        ULOG_LITE("AAC selftest: init encode failed\n");
         aacEncClose(&h);
         return;
     }
@@ -913,7 +914,7 @@ static void aac_selftest(void)
     const AACENC_ERROR err = aacEncEncode(h, &in_buf, &out_buf, &in_args, &out_args);
     const int64_t us = esp_timer_get_time() - t0;
 
-    printf("AAC selftest: frameLength=%d ch=%d out=%d B err=%d time=%lld us\n",
+    ULOG_LITE("AAC selftest: frameLength=%d ch=%d out=%d B err=%d time=%lld us\n",
            info.frameLength, info.inputChannels, out_args.numOutBytes,
            (int)err, (long long)us);
 
@@ -951,6 +952,7 @@ void set_bt_volume(int16_t val)
     if (!bt_on_main_thread()) { (void)bt_post_volume(val); return; }
     uint8_t volume = (val < 0) ? 0U : (val > 127 ? 127U : (uint8_t)val);
     media_tracker.volume = volume;
+    usb_audio_set_host_volume(volume);
     if (media_tracker.avrcp_cid != 0U)
     {
         avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, volume);
@@ -1082,7 +1084,7 @@ void set_next_capablity_and_start_stream(void)
         }
     }
 
-    printf("A2DP: no usable codec for this peer\n");
+    ULOG_LITE("A2DP: no usable codec for this peer\n");
 }
 
 void avdtp_source_establish_stream(void)
@@ -1114,7 +1116,7 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
     {
         if (s_boot_retry_active && s_boot_retries < 6U)
         {
-            printf("create_connection rejected (%d), retry in 1 s\n", st);
+            ULOG_LITE("create_connection rejected (%d), retry in 1 s\n", st);
             btstack_run_loop_remove_timer(&s_boot_timer);
             btstack_run_loop_set_timer_handler(&s_boot_timer, boot_connect_handler);
             btstack_run_loop_set_timer(&s_boot_timer, 1000);
@@ -1130,7 +1132,7 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
         }
         else if (s_pending_slot != 0U)
         {
-            printf("create_connection rejected (%d), retry slot in 1 s\n", st);
+            ULOG_LITE("create_connection rejected (%d), retry slot in 1 s\n", st);
             btstack_run_loop_remove_timer(&s_slot_timer);
             btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
             btstack_run_loop_set_timer(&s_slot_timer, 1000);
@@ -1138,7 +1140,7 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
         }
         else
         {
-            printf("create_connection rejected (%d), idle\n", st);
+            ULOG_LITE("create_connection rejected (%d), idle\n", st);
             emit_state("idle");
         }
     }
@@ -1154,7 +1156,7 @@ void a2dp_source_forget_addr(const uint8_t mac[6])
         s_tlv_link_key_db->delete_link_key((uint8_t *)mac);
     }
     settings_mark_dirty();
-    printf("A2DP: forgot %s\n", bd_addr_to_str((uint8_t *)mac));
+    ULOG_LITE("A2DP: forgot %s\n", bd_addr_to_str((uint8_t *)mac));
 }
 
 void a2dp_source_set_aac_enabled(bool enabled)
@@ -1354,7 +1356,7 @@ static void boot_connect_handler(btstack_timer_source_t *ts)
     if (s_boot_retries >= 6U)
     {
         /* 用户要求：开机只自动连上次槽位；失败就停，不擅自连别的耳机。 */
-        printf("boot direct connect exhausted, idle\n");
+        ULOG_LITE("boot direct connect exhausted, idle\n");
         s_boot_retry_active = false;
         s_pending_slot      = 0U;
         emit_state("idle");
@@ -1426,7 +1428,7 @@ static void media_codec_capability(const uint8_t *packet, uint16_t size)
 {
     const uint8_t seid  = avdtp_subevent_signaling_media_codec_sbc_capability_get_remote_seid(packet);
     const int     index = find_remote_seid(seid);
-    printf("AVDTP SBC capability: seid=%u\n", (unsigned)seid);
+    ULOG_LITE("AVDTP SBC capability: seid=%u\n", (unsigned)seid);
 
     if (index < 0)
     {
@@ -1448,7 +1450,7 @@ static void media_codec_capability(const uint8_t *packet, uint16_t size)
 static void rescan_timer_handler(btstack_timer_source_t *ts)
 {
     (void)ts;
-    printf("connection failed, idle\n");
+    ULOG_LITE("connection failed, idle\n");
     emit_state("idle");
 }
 
@@ -1515,7 +1517,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                     /* 认证请求已发出（可能还没收到 auth complete）。
                        初始 AVDTP 是认证前发的，失败是预期结果；不要
                        在这里断开 ACL，否则会把正在进行的认证打断。 */
-                    printf("AVDTP initial failure %u, security pending\n", cs);
+                    ULOG_LITE("AVDTP initial failure %u, security pending\n", cs);
                     break;
                 }
 
@@ -1524,7 +1526,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 if (s_sdp_retries < 3U && s_con_handle != 0U)
                 {
                     s_sdp_retries++;
-                    printf("AVDTP failed: status %u, retry %u/3 on same ACL\n",
+                    ULOG_LITE("AVDTP failed: status %u, retry %u/3 on same ACL\n",
                            cs, s_sdp_retries);
                     media_tracker.avdtp_cid = 0U;
                     s_avdtp_retry_sent      = false;
@@ -1536,7 +1538,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                     break;
                 }
 
-                printf("AVDTP signaling failed: status %u, retrying scan\n", cs);
+                ULOG_LITE("AVDTP signaling failed: status %u, retrying scan\n", cs);
                 if (s_con_handle != 0U)
                 {
                     gap_disconnect(s_con_handle);
@@ -1569,7 +1571,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             codec_aaceld_note_capability(false);
 #endif
             avdtp_source_discover_stream_endpoints(media_tracker.avdtp_cid);
-            printf("AVDTP signaling up, cid 0x%04x\n", media_tracker.avdtp_cid);
+            ULOG_LITE("AVDTP signaling up, cid 0x%04x\n", media_tracker.avdtp_cid);
 
             /* 配对成功点：ACL/认证/AVDTP 都通了才写槽位，避免留下坏槽位。 */
             if (s_pair_slot != 0U)
@@ -1615,7 +1617,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             sep->media_type = avdtp_subevent_signaling_sep_found_get_media_type(packet);
             sep->type       = avdtp_subevent_signaling_sep_found_get_sep_type(packet);
 
-            printf("AVDTP SEP: seid=%u type=%u in_use=%u media=%u\n",
+            ULOG_LITE("AVDTP SEP: seid=%u type=%u in_use=%u media=%u\n",
                    (unsigned)sep->seid, (unsigned)sep->type,
                    (unsigned)sep->in_use, (unsigned)sep->media_type);
             if (sep->type == AVDTP_SINK)
@@ -1635,7 +1637,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             }
             else
             {
-                printf("AVDTP: no SINK endpoint found\n");
+                ULOG_LITE("AVDTP: no SINK endpoint found\n");
             }
             break;
 
@@ -1667,7 +1669,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
         {
             const uint8_t seid = avdtp_subevent_signaling_media_codec_mpeg_aac_capability_get_remote_seid(packet);
             const int     index = find_remote_seid(seid);
-            printf("AVDTP AAC capability: seid=%u\n", (unsigned)seid);
+            ULOG_LITE("AVDTP AAC capability: seid=%u\n", (unsigned)seid);
             if (index >= 0)
             {
                 uint16_t copy = size;
@@ -1710,7 +1712,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 
             const uint8_t *info = avdtp_subevent_signaling_media_codec_other_capability_get_media_codec_information(packet);
             const uint16_t len  = avdtp_subevent_signaling_media_codec_other_capability_get_media_codec_information_len(packet);
-            printf("AVDTP OTHER capability: seid=%u len=%u\n", (unsigned)seid, (unsigned)len);
+            ULOG_LITE("AVDTP OTHER capability: seid=%u len=%u\n", (unsigned)seid, (unsigned)len);
             if (len >= 6U)
             {
                 const uint32_t vendor = get_vendor_id(info);
@@ -1722,7 +1724,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 {
                     s_remote_caps |= PAIR_CAPS_LDAC;
                     codec_ldac_note_capability(true, (len >= 7U) ? info[6] : 0U);
-                    printf("LDAC capability: remote seid %u, info %u bytes\n",
+                    ULOG_LITE("LDAC capability: remote seid %u, info %u bytes\n",
                            (unsigned)seid, (unsigned)len);
                     break;
                 }
@@ -1734,12 +1736,12 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                     {
                         s_remote_caps |= PAIR_CAPS_LHDC;
                         codec_lhdc_note_capability(true, info, seid);
-                        printf("LHDC capability: remote seid %u, info %u bytes\n",
+                        ULOG_LITE("LHDC capability: remote seid %u, info %u bytes\n",
                                (unsigned)seid, (unsigned)len);
                     }
                     else
                     {
-                        printf("LHDC capability too short (%u bytes) — ignored\n",
+                        ULOG_LITE("LHDC capability too short (%u bytes) — ignored\n",
                                (unsigned)len);
                     }
                     break;
@@ -1750,12 +1752,12 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 {
                     s_remote_caps |= PAIR_CAPS_AACELD;
                     codec_aaceld_note_capability(true);
-                    printf("AAC-ELD capability: remote seid %u, info %u bytes\n",
+                    ULOG_LITE("AAC-ELD capability: remote seid %u, info %u bytes\n",
                            (unsigned)seid, (unsigned)len);
                     break;
                 }
 #endif
-                printf("A2DP: OTHER capability vendor=0x%08lx codec=0x%04x (ignored)\n",
+                ULOG_LITE("A2DP: OTHER capability vendor=0x%08lx codec=0x%04x (ignored)\n",
                        (unsigned long)vendor, (unsigned)codec);
             }
             break;
@@ -1763,7 +1765,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 
         case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AUDIO_CONFIGURATION:
         case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_ATRAC_CONFIGURATION:
-            printf("A2DP: codec configuration ignored (V1 SBC/AAC/LDAC only)\n");
+            ULOG_LITE("A2DP: codec configuration ignored (V1 SBC/AAC/LDAC only)\n");
             break;
 
         case AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION:
@@ -1795,7 +1797,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                     break;
                 }
 #endif
-                printf("A2DP: OTHER configuration ignored (vendor 0x%08lx codec 0x%04x)\n",
+                ULOG_LITE("A2DP: OTHER configuration ignored (vendor 0x%08lx codec 0x%04x)\n",
                        (unsigned long)vendor, (unsigned)codec);
             }
             break;
@@ -1806,7 +1808,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             const uint8_t status = avdtp_subevent_streaming_connection_established_get_status(packet);
             if (status != 0U)
             {
-                printf("A2DP: media connection failed (%u)\n", status);
+                ULOG_LITE("A2DP: media connection failed (%u)\n", status);
                 break;
             }
 
@@ -1823,7 +1825,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             codec_ldac_on_media_open();
 #endif
 
-            printf("A2DP: media channel up, starting stream\n");
+            ULOG_LITE("A2DP: media channel up, starting stream\n");
             s_stream_start_pending  = true;
             s_last_start_attempt_ms = btstack_run_loop_get_time_ms();
             avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
@@ -1838,7 +1840,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             const uint8_t signal = avdtp_subevent_signaling_accept_get_signal_identifier(packet);
             if (signal == AVDTP_SI_START)
             {
-                printf("A2DP: stream started\n");
+                ULOG_LITE("A2DP: stream started\n");
                 s_stream_start_pending = false;
 #ifdef HAVE_AACELD
                 if (cur_codec == CODEC_ID_AACELD)
@@ -1880,7 +1882,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             }
             else if (signal == AVDTP_SI_SUSPEND)
             {
-                printf("A2DP: stream suspended\n");
+                ULOG_LITE("A2DP: stream suspended\n");
                 audio_pump_stop();
             }
             break;
@@ -1891,7 +1893,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             const uint8_t signal = avdtp_subevent_signaling_reject_get_signal_identifier(packet);
             if (signal == AVDTP_SI_START)
             {
-                printf("A2DP: start rejected\n");
+                ULOG_LITE("A2DP: start rejected\n");
                 s_stream_start_pending = false;
             }
             else if (signal == AVDTP_SI_SET_CONFIGURATION)
@@ -1900,7 +1902,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 /* AirPods may reject Apple ELD; fall back to AAC-LC. */
                 if (codec_aaceld_is_available())
                 {
-                    printf("A2DP: SET_CONFIGURATION rejected — disabling AAC-ELD, retrying AAC-LC\n");
+                    ULOG_LITE("A2DP: SET_CONFIGURATION rejected — disabling AAC-ELD, retrying AAC-LC\n");
                     codec_aaceld_note_capability(false);
                     set_next_capablity_and_start_stream();
                 }
@@ -2010,7 +2012,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             {
                 bd_addr_t local;
                 gap_local_bd_addr(local);
-                printf("BTstack ready at %s\n", bd_addr_to_str(local));
+                ULOG_LITE("BTstack ready at %s\n", bd_addr_to_str(local));
                 tx_power_apply();
                 /* Orca 未在 supported commands 中置位该命令，BTstack 初始化
                    阶段不会发；这里显式补发一次。 */
@@ -2032,7 +2034,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 if (boot_slot != 0U && pair_slots_get(boot_slot, &boot_ps))
                 {
                     memcpy(s_boot_peer, boot_ps.mac, sizeof(s_boot_peer));
-                    printf("direct reconnect to slot %u \"%s\" in 500 ms\n",
+                    ULOG_LITE("direct reconnect to slot %u \"%s\" in 500 ms\n",
                            (unsigned)boot_slot, boot_ps.name);
                     have_saved = true;
                 }
@@ -2050,7 +2052,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                         if (!zero && !ff)
                         {
                             memcpy(s_boot_peer, m, sizeof(s_boot_peer));
-                            printf("direct reconnect to saved \"%s\" in 500 ms\n",
+                            ULOG_LITE("direct reconnect to saved \"%s\" in 500 ms\n",
                                    settings()->saved[i].name);
                             have_saved = true;
                             break;
@@ -2139,7 +2141,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             {
                 /* 已经连上了（例如刚手动 pair）：不要再为同一只耳机
                    发起第二条 ACL，否则会把正在播放的流打断。 */
-                printf("already connected, ignoring inquiry complete\n");
+                ULOG_LITE("already connected, ignoring inquiry complete\n");
                 break;
             }
             if (s_scan_peer_valid)
@@ -2165,13 +2167,13 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             else
             {
                 /* 用户自主选择：扫描结束没有目标就停止，不反复扫描。 */
-                printf("no audio device\n");
+                ULOG_LITE("no audio device\n");
                 emit_event("EVT SCAN_END");
             }
             break;
 
         case GAP_EVENT_DEDICATED_BONDING_COMPLETED:
-            printf("dedicated bonding complete, waiting ACL teardown\n");
+            ULOG_LITE("dedicated bonding complete, waiting ACL teardown\n");
             /* dedicated bonding 完成后会主动断开 ACL；必须等断开事件，
                再在新的 ACL 上发起 AVDTP，否则 AVDTP 建在将死的链路上。 */
             s_bonding                     = false;
@@ -2185,7 +2187,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             {
                 if (s_boot_retry_active && s_boot_retries < 6U)
                 {
-                    printf("boot ACL failed 0x%02x, retry %u in 1 s\n",
+                    ULOG_LITE("boot ACL failed 0x%02x, retry %u in 1 s\n",
                            status, s_boot_retries + 1U);
                     btstack_run_loop_set_timer_handler(&s_boot_timer, boot_connect_handler);
                     btstack_run_loop_set_timer(&s_boot_timer, 1000);
@@ -2205,7 +2207,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 if (s_pending_slot != 0U && s_slot_reconnect_attempts < 3U)
                 {
                     ++s_slot_reconnect_attempts;
-                    printf("slot %u connect failed 0x%02x, retry %u/3\n",
+                    ULOG_LITE("slot %u connect failed 0x%02x, retry %u/3\n",
                            (unsigned)s_pending_slot, status,
                            (unsigned)s_slot_reconnect_attempts);
                     btstack_run_loop_remove_timer(&s_slot_timer);
@@ -2217,7 +2219,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 if (s_pending_slot != 0U)
                 {
                     /* 槽位/配对连接重试耗尽：停下，等用户操作。 */
-                    printf("slot connect failed, giving up\n");
+                    ULOG_LITE("slot connect failed, giving up\n");
                     if (s_pair_slot != 0U)
                     {
                         emit_event("EVT PAIR %u err", (unsigned)s_pair_slot);
@@ -2231,7 +2233,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 }
                 s_pending_slot            = 0U;
                 s_slot_reconnect_attempts = 0U;
-                printf("ACL connect failed: 0x%02x, idle\n", status);
+                ULOG_LITE("ACL connect failed: 0x%02x, idle\n", status);
                 emit_state("idle");
                 break;
             }
@@ -2255,14 +2257,14 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                避免它把正在播放的链路状态/槽位配置搅乱。 */
             if (!wanted)
             {
-                printf("reject unsolicited ACL from %s (slot %d, cur %u)\n",
+                ULOG_LITE("reject unsolicited ACL from %s (slot %d, cur %u)\n",
                        bd_addr_to_str(addr), new_slot, (unsigned)pair_slots_cur());
                 gap_disconnect(new_handle);
                 break;
             }
             if (s_con_handle != 0U && s_con_handle != new_handle)
             {
-                printf("ACL switch: drop old 0x%04x, accept 0x%04x\n",
+                ULOG_LITE("ACL switch: drop old 0x%04x, accept 0x%04x\n",
                        s_con_handle, new_handle);
                 gap_disconnect(s_con_handle);
             }
@@ -2272,7 +2274,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                否则会沿用上一副耳机的配置。 */
             apply_slot_audio_cfg(s_peer_addr);
             s_con_handle = new_handle;
-            printf("ACL connected: %s handle 0x%04x\n",
+            ULOG_LITE("ACL connected: %s handle 0x%04x\n",
                    bd_addr_to_str(s_peer_addr), s_con_handle);
             gap_inquiry_stop();
             /* 记住最后连接的设备，下次上电直接回连，不再扫描配对。 */
@@ -2390,7 +2392,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 /* 耳机进入配对模式后可能已经删掉它那侧的 link key，我们
                    还在用 NVS 里的旧 key，认证必然 0x05。删掉旧 key 后重连，
                    让控制器重新走 SSP 配对。 */
-                printf("auth failed 0x%02x, dropping stale link key and reconnecting\n",
+                ULOG_LITE("auth failed 0x%02x, dropping stale link key and reconnecting\n",
                        auth_status);
                 btstack_run_loop_remove_timer(&s_acl_settle_timer);
                 if (s_tlv_link_key_db != NULL &&
@@ -2431,13 +2433,13 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
         }
 
         case GAP_EVENT_RSSI_MEASUREMENT:
-            printf("RSSI: handle=0x%04x rssi=%d dBm\n",
+            ULOG_LITE("RSSI: handle=0x%04x rssi=%d dBm\n",
                    gap_event_rssi_measurement_get_con_handle(packet),
                    (int)gap_event_rssi_measurement_get_rssi(packet));
             break;
 
         case HCI_EVENT_CONNECTION_PACKET_TYPE_CHANGED:
-            printf("packet type: handle=0x%04x types=0x%04x status=%u\n",
+            ULOG_LITE("packet type: handle=0x%04x types=0x%04x status=%u\n",
                    hci_event_connection_packet_type_changed_get_handle(packet),
                    hci_event_connection_packet_type_changed_get_packet_types(packet),
                    hci_event_connection_packet_type_changed_get_status(packet));
@@ -2447,7 +2449,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
         {
             const uint16_t disc_handle =
                 hci_event_disconnection_complete_get_connection_handle(packet);
-            printf("ACL disconnected: handle 0x%04x reason 0x%02x (current 0x%04x)\n",
+            ULOG_LITE("ACL disconnected: handle 0x%04x reason 0x%02x (current 0x%04x)\n",
                    disc_handle,
                    hci_event_disconnection_complete_get_reason(packet),
                    s_con_handle);
@@ -2455,7 +2457,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                新耳机的 A2DP/编码状态。 */
             if (s_con_handle != 0U && disc_handle != s_con_handle)
             {
-                printf("ignore stale ACL disconnect 0x%04x\n", disc_handle);
+                ULOG_LITE("ignore stale ACL disconnect 0x%04x\n", disc_handle);
                 break;
             }
             btstack_run_loop_remove_timer(&s_acl_settle_timer);
@@ -2489,7 +2491,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             {
                 /* dedicated bonding 在完成前被对端断开（加密未成立）：
                    清掉状态并重新扫描，避免引擎卡死。 */
-                printf("bonding ACL lost before completion, rescanning\n");
+                ULOG_LITE("bonding ACL lost before completion, rescanning\n");
                 s_bonding                     = false;
                 s_pending_avdtp_after_bonding = false;
                 s_security_pending            = false;
@@ -2534,7 +2536,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             /* 槽位切换：目标已记录在 s_pending_slot，断开后 500 ms 连接。 */
             if (s_pending_slot != 0U)
             {
-                printf("slot switch: link down, dial slot %u in 500 ms\n",
+                ULOG_LITE("slot switch: link down, dial slot %u in 500 ms\n",
                        (unsigned)s_pending_slot);
                 btstack_run_loop_remove_timer(&s_slot_timer);
                 btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
@@ -2562,7 +2564,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 {
                     ++s_slot_reconnect_attempts;
                     s_pending_slot = cur;
-                    printf("headset lost, reconnect slot %u (%u/3)\n",
+                    ULOG_LITE("headset lost, reconnect slot %u (%u/3)\n",
                            (unsigned)cur, (unsigned)s_slot_reconnect_attempts);
                     btstack_run_loop_remove_timer(&s_slot_timer);
                     btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
@@ -2649,6 +2651,8 @@ static void avrcp_controller_handler(uint8_t packet_type, uint16_t channel, uint
             media_tracker.avrcp_cid = cid;
             s_avrcp_retries = 0U;
             set_bt_volume(media_tracker.volume);
+            (void)avrcp_controller_enable_notification(
+                cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
         }
         else
         {
@@ -2663,6 +2667,8 @@ static void avrcp_controller_handler(uint8_t packet_type, uint16_t channel, uint
     {
         media_tracker.volume = avrcp_subevent_notification_volume_changed_get_absolute_volume(packet);
         s_avrcp_volume_changed = true;
+        bt_volume_save(media_tracker.volume);
+        usb_audio_set_host_volume(media_tracker.volume);
     }
 }
 
@@ -2871,7 +2877,7 @@ static void slot_connect_handler(btstack_timer_source_t *ts)
         return;
     }
 
-    printf("slot %u: connecting to %s\n", (unsigned)slot, ps.name);
+    ULOG_LITE("slot %u: connecting to %s\n", (unsigned)slot, ps.name);
     s_user_disconnect = false;
     a2dp_source_connect_addr(ps.mac);
 }
@@ -3034,7 +3040,7 @@ static void rate_resync_handler(btstack_timer_source_t *ts)
         return;
     }
 
-    printf("USB rate change: reconnect slot %u for A2DP alignment\n", (unsigned)slot);
+    ULOG_LITE("USB rate change: reconnect slot %u for A2DP alignment\n", (unsigned)slot);
     s_pending_slot            = slot;
     s_user_disconnect         = false;
     s_slot_reconnect_attempts = 0U;
@@ -3045,6 +3051,13 @@ static void rate_resync_handler(btstack_timer_source_t *ts)
     btstack_run_loop_add_timer(&s_slot_timer);
 
     gap_disconnect(s_con_handle);
+}
+
+void usbpods_usb_volume_changed(uint8_t volume_0_127)
+{
+    if (volume_0_127 > 127U) volume_0_127 = 127U;
+    set_bt_volume((int16_t)volume_0_127);
+    bt_volume_save(volume_0_127);
 }
 
 void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)

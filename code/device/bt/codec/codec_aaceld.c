@@ -131,7 +131,7 @@ static uint8_t local_stream_endpoint_aaceld_media_codec_configuration[14];
 static uint8_t aaceld_configure(void){
     int aaceld_num = -1;
     if (num_remote_seps == 0){
-        printf("Remote Stream Endpoints not discovered yet\n");
+        ULOG_ERR("Remote Stream Endpoints not discovered yet\n");
         return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
     }
     for (int i = 0; i < num_remote_seps; i++){
@@ -143,14 +143,14 @@ static uint8_t aaceld_configure(void){
         }
     }
     if (aaceld_num < 0){
-        printf("not found Apple AAC-ELD\n");
+        ULOG_ERR("not found Apple AAC-ELD\n");
         return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
     }
 
     avdtp_media_codec_type_t codec_type =
         remote_seps[aaceld_num].sep.capabilities.media_codec.media_codec_type;
     if (codec_type != AVDTP_CODEC_NON_A2DP) {
-        printf("AAC-ELD codec type mismatch\n");
+        ULOG_ERR("AAC-ELD codec type mismatch\n");
         return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
     }
 
@@ -198,7 +198,7 @@ static uint8_t aaceld_configure(void){
     const uint8_t status = avdtp_source_set_configuration(
         media_tracker.avdtp_cid, media_tracker.local_seid, media_tracker.remote_seid,
         1 << AVDTP_MEDIA_CODEC, new_configuration);
-    printf("Set Apple AAC-ELD Connection Result is %u\n", (unsigned)status);
+    ULOG_LITE("Set Apple AAC-ELD Connection Result is %u\n", (unsigned)status);
     return status;
 }
 

@@ -12,6 +12,7 @@
  */
 
 #include "uac2.h"
+#include "service/log/usbpods_log.h"
 
 #include <string.h>
 
@@ -78,6 +79,12 @@ __attribute__((weak)) void usbpods_usb_format_changed(uint32_t rate, uint8_t bit
 {
     (void)rate;
     (void)bits;
+}
+
+/* 主机 UAC2 Feature Unit 音量变化，0..127（AVRCP 绝对音量刻度）。 */
+__attribute__((weak)) void usbpods_usb_volume_changed(uint8_t volume_0_127)
+{
+    (void)volume_0_127;
 }
 
 /* ------------------------------------------------------------------ */
@@ -212,6 +219,16 @@ bool usb_audio_request_format(uint32_t rate, uint8_t bits)
         usb_serial_write(line, (size_t)n);
     }
     return true;
+}
+
+void usb_audio_set_host_volume(uint8_t volume_0_127)
+{
+    if (volume_0_127 > 127U) volume_0_127 = 127U;
+    const int32_t db = -12800 + ((int32_t)volume_0_127 * 12800) / 127;
+    for (uint8_t ch = 0U; ch < CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1U; ++ch)
+    {
+        volume[ch] = (int16_t)db;
+    }
 }
 
 void usb_audio_clear_request(void)
@@ -382,7 +399,14 @@ static bool feature_unit_set_request(uint8_t rhport, audio_control_request_t con
     if (request->bControlSelector == AUDIO_FU_CTRL_VOLUME)
     {
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_2_t));
-        volume[request->bChannelNumber] = ((audio_control_cur_2_t const *)buf)->bCur;
+        {
+            const int16_t q8 = ((audio_control_cur_2_t const *)buf)->bCur;
+            volume[request->bChannelNumber] = q8;
+            int32_t db = q8;
+            if (db < -12800) db = -12800;
+            if (db > 0) db = 0;
+            usbpods_usb_volume_changed((uint8_t)(((db + 12800) * 127) / 12800));
+        }
         return true;
     }
 

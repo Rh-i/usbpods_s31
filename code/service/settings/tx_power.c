@@ -4,6 +4,7 @@
  */
 
 #include "tx_power.h"
+#include "service/log/usbpods_log.h"
 
 #include <string.h>
 
@@ -92,7 +93,7 @@ void tx_power_apply(void)
     int8_t chip_max = 0;
     if (esp_bredr_tx_power_range_get(&chip_min, &chip_max) != ESP_OK)
     {
-        printf("TX power: chip range query failed\n");
+        ULOG_LITE("TX power: chip range query failed\n");
         return;
     }
 
@@ -103,7 +104,7 @@ void tx_power_apply(void)
     const int8_t min = (s_cfg.mode == TX_POWER_MODE_AUTO) ? chip_min : dbm;
     const int8_t max = (s_cfg.mode == TX_POWER_MODE_AUTO) ? chip_max : dbm;
     const esp_err_t err = esp_bredr_acl_dft_tx_power_range_set(min, max);
-    printf("TX power: %s %d..%d dBm (%s)\n",
+    ULOG_LITE("TX power: %s %d..%d dBm (%s)\n",
            (s_cfg.mode == TX_POWER_MODE_AUTO) ? "AUTO" : "FIXED",
            min, max, esp_err_to_name(err));
 }

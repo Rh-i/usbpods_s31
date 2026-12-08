@@ -38,6 +38,7 @@
 #define BTSTACK_FILE__ "hci_transport_esp32_vhci.c"
 
 #include "sdkconfig.h"
+#include "../../service/log/usbpods_log.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -111,12 +112,12 @@ static btstack_context_callback_registration_t packet_receive_callback_context =
 // never supposed to happen, just panic if it does happen anyway
 static void panic_recv_called_from_isr(void) {
     btstack_assert(0);
-    printf("host_recv_pkt_cb called from ISR!\n");
+    ULOG_LITE("host_recv_pkt_cb called from ISR!\n");
 }
 
 static void panic_sent_called_from_isr(void) {
     btstack_assert(0);
-    printf("host_send_pkt_available_cb called from ISR!\n");
+    ULOG_LITE("host_send_pkt_available_cb called from ISR!\n");
 }
 
 // VHCI callbacks, run from VHCI Task "BT Controller"
@@ -269,12 +270,12 @@ static int transport_open(void){
         int8_t tx_max_dbm = 0;
         esp_err_t range_err = esp_bredr_tx_power_range_get(&tx_min_dbm, &tx_max_dbm);
         if (range_err == ESP_OK) {
-            printf("BR/EDR TX power range: %d..%d dBm\n", tx_min_dbm, tx_max_dbm);
+            ULOG_LITE("BR/EDR TX power range: %d..%d dBm\n", tx_min_dbm, tx_max_dbm);
             esp_err_t tx_err = esp_bredr_acl_dft_tx_power_range_set(tx_max_dbm, tx_max_dbm);
-            printf("BR/EDR ACL TX power forced to %d dBm: %s\n",
+            ULOG_LITE("BR/EDR ACL TX power forced to %d dBm: %s\n",
                    tx_max_dbm, esp_err_to_name(tx_err));
         } else {
-            printf("BR/EDR TX power range query failed: %s\n", esp_err_to_name(range_err));
+            ULOG_LITE("BR/EDR TX power range query failed: %s\n", esp_err_to_name(range_err));
         }
     }
 #endif

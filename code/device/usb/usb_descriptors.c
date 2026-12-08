@@ -8,6 +8,7 @@
  */
 
 #include <stdio.h>
+#include "service/log/usbpods_log.h"
 #include <string.h>
 
 #include "tusb.h"
