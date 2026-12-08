@@ -19,11 +19,10 @@ ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。电脑通过 USB 播�
 - **机器可读控制台事件**：`EVT SCAN` / `EVT SCAN_END` / `EVT STATE` / `EVT PAIR`。
 
 > 本 README 只声明已经实测的状态：SBC、AAC-LC 在 AirPods Pro 2 上已完成长期测试。
-> LDAC 已在 WF-1000XM4 上验证：96k/24 输入下 330/660/990 均可稳定；990 由 core0
-> 独立编码任务支撑，BTstack 在 core1 发送。远距离 330 最稳。
+> LDAC 已在 WF-1000XM4 上验证：96k/24 输入下 330/660/990 均可稳定；990 由 core1 独立编码任务支撑，BTstack/控制器在 core0 发送。远距离 330 最稳。
 > LHDC V5 已在 MOONDROP MIRAGE 上完成 192k/24 协商；900/1000 kbps 均稳定：
 > 1000 kbps 实测 200 包/s、`push_drops=0`（12 秒采样），CPU0≈51%、CPU1≈95%。
-> 编码在 core1，BTstack/控制器在 core0；近 1 m 时链路余量偏紧（见第 10 节）。
+> LDAC/LHDC/AAC-ELD/AAC-LC/SBC 编码都在 core1，BTstack/控制器/USB 在 core0；近 1 m 时链路余量偏紧（见第 10 节）。
 > aptX 尚未接入。Apple AAC-ELD 已在 AirPods Pro 2 上连续播放验证。
 
 ---
@@ -100,7 +99,7 @@ app_main
   pair_slots_init          NVS "usbpods"/"slots"（4 槽位表）
   board_init -> app_init -> system_start
         │
-        └─ btstack_task（core 1）
+        └─ btstack_task（core 0）
              HCI_STATE_WORKING
                pair_slots_cur() 有效 -> 500 ms 后直连槽位 MAC
                失败重试最多 6 次 -> emit EVT STATE idle（不扫描）
@@ -301,11 +300,11 @@ slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
 | `CMakeLists.txt` | ESP-IDF 工程入口 | 是 |
 | `main/` | 宿主入口、任务创建、板级配置 | 是 |
 | `code/` | 固件库源码（BSP/service/device/tasks/algorithm） | 是（部分文件） |
-| `components/` | IDF 组件：`btstack`、`btstack_config`、`fdk-aac` | 是 |
-| `third_party/` | 上游源码：BTstack、FDK-AAC、ldacBT、lhdcv5、补丁、RP2350 参考 | 部分（GLOB） |
+| `code/components/` | IDF 组件：`btstack`、`btstack_config`、`fdk-aac` | 是 |
+| `code/third_party/` | 上游源码：BTstack、FDK-AAC、ldacBT、lhdcv5、补丁、RP2350 参考 | 部分（GLOB） |
 | `managed_components/` | IDF 组件管理器下载的 TinyUSB、led_strip | 是（构建时自动管理） |
 | `docs/` | 移植方案、bring-up、调试记录、RP2350 原始文档 | 否 |
-| `experiments/` | Bluedroid 对照实验工程（独立） | 否 |
+| `code/experiments/` | Bluedroid 对照实验工程（独立） | 否 |
 | `tools/canary/` | USB UAC2 金丝雀工程（独立） | 否 |
 | `tools/usbpods_tui/` | Linux TUI | 否（主机侧） |
 | `partitions.csv` | 32 MB Flash 分区表 | 是 |
@@ -324,7 +323,7 @@ slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
 | 文件 | 作用 |
 | --- | --- |
 | `main/app_main.cpp` | 启动顺序：`system_init → settings_init → pair_slots_init → board_init → app_init → system_start` |
-| `main/app/app.cpp` | 创建 status_led / usb / btstack（core1）/ console / settings 任务 |
+| `main/app/app.cpp` | 创建 status_led / usb / btstack（core0）/ console / settings 任务 |
 | `main/board/board_cfg.hpp` | 板级实例（LED 等） |
 | `main/board/board_init.cpp` | 板级初始化 |
 | `main/CMakeLists.txt` | 显式 SRCS 列表（新增/删除源文件必须改这里） |
@@ -370,7 +369,7 @@ slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
 | `device/usb/tusb_config.h` | TinyUSB 配置（UAC2+CDC+HID） | 是 |
 | `device/usb/rp2350/` | RP2350 TinyUSB UAC 原实现 | 否 |
 | `device/usb/future/uac1_*` | UAC1 personality（未编译） | 否 |
-| `tasks/btstack_task.cpp` | BTstack run loop（core1，优先级 10） | 是 |
+| `tasks/btstack_task.cpp` | BTstack run loop（core0，优先级 10） | 是 |
 | `tasks/usb_task.cpp` | TinyUSB `tud_task_ext` 轮询 | 是 |
 | `tasks/console_task.c` | CDC RX 字符交给 console | 是 |
 | `tasks/settings_task.c` | 每 50 ms `settings_tick()` | 是 |
@@ -378,31 +377,31 @@ slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
 | `tasks/task.hpp` | 任务声明 | 是 |
 | `algorithm/legacy/resamp44.*` | 44.1 kHz 重采样（未编译） | 否 |
 
-### 5.4 `components/`
+### 5.4 `code/components/`
 
 | 目录 | 作用 |
 | --- | --- |
-| `components/btstack` | GLOB 编译 `third_party/btstack` 的 Classic 源；S31 VHCI 传输、ESP32 TLV、桩 |
-| `components/btstack_config` | `btstack_config.h`：HCI/AVDTP/L2CAP/AVRCP 连接池、链路密钥数 |
-| `components/fdk-aac` | GLOB 编译 FDK-AAC 编码器子集（`HAVE_AAC_FDK=1`） |
-| `components/ldac` | 编译 `third_party/ldacBT` 的 `ldaclib.c` + `ldacBT.c`（`HAVE_LDAC=1`） |
+| `code/components/btstack` | GLOB 编译 `code/third_party/btstack` 的 Classic 源；S31 VHCI 传输、ESP32 TLV、桩 |
+| `code/components/btstack_config` | `btstack_config.h`：HCI/AVDTP/L2CAP/AVRCP 连接池、链路密钥数 |
+| `code/components/fdk-aac` | GLOB 编译 FDK-AAC 编码器子集（`HAVE_AAC_FDK=1`） |
+| `code/components/ldac` | 编译 `code/third_party/ldacBT` 的 `ldaclib.c` + `ldacBT.c`（`HAVE_LDAC=1`） |
 
-### 5.5 `third_party/`
+### 5.5 `code/third_party/`
 
 | 目录 | 作用 | 许可 |
 | --- | --- | --- |
 | `btstack/` | BlueKitchen BTstack **v1.8.3**（git submodule，commit `51e11ce`） | 见 `btstack/LICENSE` |
 | `fdk-aac/` | Fraunhofer FDK AAC 编码器子集 | Fraunhofer FDK AAC License + `NOTICE` |
-| `ldacBT/` | Sony libldac + ldacBT（由 `components/ldac` 编译） | Apache-2.0 |
-| `lhdcv5/` | LHDC V5 Rust 编码器（由 `components/lhdc` 编译，`target/` 不入库） | Apache-2.0 |
+| `ldacBT/` | Sony libldac + ldacBT（由 `code/components/ldac` 编译） | Apache-2.0 |
+| `lhdcv5/` | LHDC V5 Rust 编码器（由 `code/components/lhdc` 编译，`target/` 不入库） | Apache-2.0 |
 | `patches/` | **RP2350 参考补丁**（flush/SSRC/L2CAP/HFP/AVDTP 诊断）；S31 工作树未应用 | 随上游 |
 | `rp2350-reference/` | RP2350 板级文件与旧 main（不参与构建） | 随上游 |
 
-### 5.6 `experiments/`、`tools/`、`docs/`
+### 5.6 `code/experiments/`、`tools/`、`docs/`
 
 | 路径 | 作用 |
 | --- | --- |
-| `experiments/bluedroid_a2dp_source/` | ESP-IDF 官方 Bluedroid A2DP Source 示例；用于 `docs/S31-BT-debug.md` 的对照实验，独立工程 |
+| `code/experiments/bluedroid_a2dp_source/` | ESP-IDF 官方 Bluedroid A2DP Source 示例；用于 `docs/S31-BT-debug.md` 的对照实验，独立工程 |
 | `tools/canary/usb_uac/` | M0 USB HS UAC2 金丝雀工程，独立构建 |
 | `tools/usbpods_tui/` | 本版本新增的 Linux TUI |
 | `docs/11-S31移植方案.md` | 4151 行完整移植方案（与 `docs/rp2350/11-S31移植方案.md` 重复） |
@@ -432,9 +431,11 @@ usbpods_usb_pcm_rx_s24()
 BTstack 任务 audio_pump
   ▼
 codec_registry（LDAC → LHDC → AAC-ELD → AAC-LC → SBC）
-  ├─ LDAC：core0 编码任务（S24、96k、128 samples/encode LSU、RTP timestamp += 256/帧）
-  │        编码包队列 → core1 BTstack 发送；ABR 可 990→660→492→396→330
-  ├─ SBC：BTstack SBC encoder → RTP timestamp += 128/帧，10 ms 泵
+  ├─ LDAC：core1 编码任务（S24、96k、128 samples/encode LSU、RTP timestamp += 256/帧）
+  │        编码包队列 → core0 BTstack 发送；ABR 可 990→660→492→396→330
+  ├─ SBC：core1 sbc_enc 编码任务 → RTP timestamp += 128/帧
+  ├─ AAC-LC：core1 aac_enc 编码任务 → 一 LATM AU/包
+  ├─ AAC-ELD：core1 eld_enc 编码任务 → 1 AU/包、毫秒 RTP 时钟
   └─ AAC：FDK-AAC CBR/LATM → RTP timestamp += 1024/帧，5 ms 泵
   ▼
 a2dp_source_stream_send_media_payload_rtp()
@@ -475,7 +476,7 @@ console/TUI 命令
 
 ## 8. git 分支
 
-仓库根目录已初始化 git；`third_party/btstack` 作为 submodule 保留上游历史。
+仓库根目录已初始化 git；`code/third_party/btstack` 作为 submodule 保留上游历史。
 
 | 分支 | 内容 | 状态 |
 | --- | --- | --- |
@@ -493,10 +494,10 @@ git submodule update --init --recursive
 
 工作副本说明：
 
-- `third_party/btstack` 是 detached HEAD，tag `v1.8.3`，commit
+- `code/third_party/btstack` 是 detached HEAD，tag `v1.8.3`，commit
   `51e11ce3692abfe31b4ee3d66cffdeb1ae1626f2`，remote
   `https://github.com/bluekitchen/btstack.git`；
-- `sdkconfig` / `build/` / `managed_components/` / `third_party/lhdcv5/target/` 不入库；
+- `sdkconfig` / `build/` / `managed_components/` / `code/third_party/lhdcv5/target/` 不入库；
 - 本工作副本沿用上游 USBPods 的 **GPL-3.0-only + 第 7 条链接例外**。上游根目录的
   `LICENSE.txt` / `LICENSE-EXCEPTIONS.md` 在早期整理中被删除，分发源码或二进制前请先从
   上游恢复完整许可证文本：<https://github.com/wasdwasd0105/USBPods-Pico2W>。
@@ -507,10 +508,10 @@ git submodule update --init --recursive
 
 | 组件 | 版本/来源 | 许可证 | 位置 |
 | --- | --- | --- | --- |
-| BlueKitchen BTstack | v1.8.3，commit `51e11ce`，`bluekitchen/btstack` | BlueKitchen 许可（见 LICENSE） | `third_party/btstack`（submodule） |
-| Fraunhofer FDK AAC | 随 RP2350 USBPods 引入 | Fraunhofer FDK AAC Codec Library for Android License | `third_party/fdk-aac/NOTICE` |
-| Sony libldac / ldacBT | 随 RP2350 USBPods 引入 | Apache-2.0 | `third_party/ldacBT/LICENSE`、`libldac/LICENSE` |
-| LHDC V5 encoder (Rust) | 随 RP2350 USBPods 引入 | Apache-2.0 | `third_party/lhdcv5/LICENSE` |
+| BlueKitchen BTstack | v1.8.3，commit `51e11ce`，`bluekitchen/btstack` | BlueKitchen 许可（见 LICENSE） | `code/third_party/btstack`（submodule） |
+| Fraunhofer FDK AAC | 随 RP2350 USBPods 引入 | Fraunhofer FDK AAC Codec Library for Android License | `code/third_party/fdk-aac/NOTICE` |
+| Sony libldac / ldacBT | 随 RP2350 USBPods 引入 | Apache-2.0 | `code/third_party/ldacBT/LICENSE`、`libldac/LICENSE` |
+| LHDC V5 encoder (Rust) | 随 RP2350 USBPods 引入 | Apache-2.0 | `code/third_party/lhdcv5/LICENSE` |
 | TinyUSB | 0.19.0~3（IDF 组件管理器） | MIT | `managed_components/`（不入库） |
 | led_strip | 3.1.1（IDF 组件管理器） | Apache-2.0 | `managed_components/`（不入库） |
 | USBPods S31 固件 | 本工程 | GPL-3.0-only + 第 7 条链接例外 | 见上节说明 |
@@ -528,8 +529,8 @@ git submodule update --init --recursive
    控制台/TUI 的 `vol` 仍可下发。
 4. **USB 关闭 alt 时无 flush 钩子**：S31 引擎没有提供 `usbpods_usb_stream_stop` 强符号。
 5. **AVDTP delay report 事件未处理**。
-6. **`third_party/patches/` 的 RP2350 补丁未应用到 S31 工作树**：当前 SSRC 仍是
-   `0x11223344`，flush/PB 补丁未生效。S31 的适配在 `components/btstack` 配置/VHCI 层。
+6. **`code/third_party/patches/` 的 RP2350 补丁未应用到 S31 工作树**：当前 SSRC 仍是
+   `0x11223344`，flush/PB 补丁未生效。S31 的适配在 `code/components/btstack` 配置/VHCI 层。
 7. **控制台任务直接调用 BTstack API**：与 `btstack_task.cpp` 的线程约定不完全一致；
    高频并发命令时建议改为 `btstack_run_loop_execute_on_main_thread()` 投递。
 8. **断开后 `status` 的 `codec` 字段可能保留上次值**（TUI 以 `connected` 为准）。
@@ -556,11 +557,11 @@ git submodule update --init --recursive
 
 ## 11. 编解码器状态与后续待办
 
-**已接入：LDAC（Sony）**。`codec_ldac.c` + `components/ldac` 编译 libldac/ldacBT 与
+**已接入：LDAC（Sony）**。`codec_ldac.c` + `code/components/ldac` 编译 libldac/ldacBT 与
 ABR，AVDTP vendor `0x012D` / codec `0x00AA`；输入为 UAC2 **96k/24（S24_3LE）**，
 LDAC 原生 96 kHz；330/660/990 可在运行中通过 EQMID 切换，`auto` 走 Sony ABR。
 
-为避免 990@96k 与 HCI 争抢 CPU，LDAC 编码在 **core0 独立任务**：编码结果进入
+为避免 990@96k 与 HCI 争抢 CPU，LDAC 编码在 **core1 独立任务**：编码结果进入
 包队列，BTstack 只负责 RTP/AVDTP/HCI 发送；PCM 池、多帧打包、发送后补编码。
 实测（WF-1000XM4）：
 
@@ -569,12 +570,12 @@ LDAC 原生 96 kHz；330/660/990 可在运行中通过 EQMID 切换，`auto` 走
 - 距离表现：660/330 在 3 m 以上仍比较稳定，990 对链路要求最高；日常建议 660，
   极限距离 330。
 
-**已接入：LHDC V5（Savitech）**。`codec_lhdc.c` + `components/lhdc` 把 Rust
-`third_party/lhdcv5` 交叉编译为 `riscv32imafc-unknown-none-elf` 静态库，AVDTP vendor
+**已接入：LHDC V5（Savitech）**。`codec_lhdc.c` + `code/components/lhdc` 把 Rust
+`code/third_party/lhdcv5` 交叉编译为 `riscv32imafc-unknown-none-elf` 静态库，AVDTP vendor
 `0x053A` / codec `0x4C35`；支持 44.1/48/96/192 kHz、S16/S24，5 ms 帧动态 240/480/960
 samples，码率 256/400/500/900/1000 kbps；192k/1000 实测 200 包/s、0 drops。实现要点：
 
-- 编码任务独占 **core1**；BTstack、控制器、USB 在 core0；
+- LDAC/LHDC/AAC-ELD/AAC-LC/SBC 编码任务都在 **core1**；BTstack、控制器、USB、业务在 core0；
 - **关闭 sniff**，否则链路被拉到 ~8-10 ms 才放一个 ACL 包，实测只有 120 包/s；
 - `CONFIG_BT_CTRL_BR_EDR_ACLU_TX_BUF_NB=10`，支撑 200 包/s；
 - Rust 编码器 O3+LTO、B 扩展、热循环去边界检查；192k/900 纯编码约 4.5 ms/帧；
@@ -602,7 +603,7 @@ samples，码率 256/400/500/900/1000 kbps；192k/1000 实测 200 包/s、0 drop
 | 编解码器 | 现有基础 | 难度 | 可实现性 | 前置条件 |
 | --- | --- | --- | --- | --- |
 | AAC-ELD（Apple） | 已接入并实测：`codec_aaceld.c`，FDK AOT 39，AVDTP OTHER + Apple 4 B AU 头；48k/16 | — | 已验证 | AirPods Pro 2 |
-| LHDC V5 | 已接入：`codec_lhdc.c` + `components/lhdc` + Rust `lhdcv5` | — | 已实现 | 192k/24、900 kbps；距离/链路余量见第 10 节 |
+| LHDC V5 | 已接入：`codec_lhdc.c` + `code/components/lhdc` + Rust `lhdcv5` | — | 已实现 | 192k/24、900 kbps；距离/链路余量见第 10 节 |
 | aptX / HD / Adaptive | 无开源编码器 | 高/受许可限制 | 只有 Qualcomm 授权 SDK 才能实现 | 授权 SDK + aptX 耳机 |
 
 接入顺序建议：AAC-ELD → LHDC → aptX（有授权才做）。详细步骤见
