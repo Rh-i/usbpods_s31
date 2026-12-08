@@ -147,6 +147,7 @@ static bd_addr_t         s_scan_peer;
 static bool              s_scan_peer_valid;
 static uint8_t           s_caps_index;
 static uint8_t           s_avrcp_retries;
+static bool              s_avrcp_pending;
 static uint32_t          s_last_avrcp_op_ms;
 
 static btstack_packet_callback_registration_t s_hci_cb;
@@ -860,8 +861,16 @@ static void boot_connect_handler(btstack_timer_source_t *ts)
 
 static void avrcp_retry_handler(btstack_timer_source_t *ts)
 {
-    if (!s_connected || media_tracker.avrcp_cid != 0U || s_avrcp_retries >= 6U)
+    if (!s_connected || s_avrcp_retries >= 6U)
     {
+        return;
+    }
+    if (media_tracker.avrcp_cid != 0U || s_avrcp_pending)
+    {
+        /* 上一次连接仍在协商：继续观察，等 CONNECTION_ESTABLISHED/失败事件。
+           不能在这里直接 return，否则协商失败后永远不会再重试。 */
+        btstack_run_loop_set_timer(ts, 1500);
+        btstack_run_loop_add_timer(ts);
         return;
     }
     s_avrcp_retries++;
@@ -869,11 +878,9 @@ static void avrcp_retry_handler(btstack_timer_source_t *ts)
     const int st = avrcp_connect(s_peer_addr, &cid);
     (void)st;
     media_tracker.avrcp_cid = cid;
-    if (media_tracker.avrcp_cid == 0U)
-    {
-        btstack_run_loop_set_timer(ts, 1500);
-        btstack_run_loop_add_timer(ts);
-    }
+    s_avrcp_pending = (cid != 0U);
+    btstack_run_loop_set_timer(ts, 1500);
+    btstack_run_loop_add_timer(ts);
 }
 
 static void avrcp_connect_start(void)
@@ -882,6 +889,7 @@ static void avrcp_connect_start(void)
     uint16_t cid = 0U;
     const int st = avrcp_connect(s_peer_addr, &cid);
     media_tracker.avrcp_cid = cid;
+    s_avrcp_pending = (cid != 0U);
     (void)st;
     btstack_run_loop_remove_timer(&s_avrcp_retry_timer);
     btstack_run_loop_set_timer_handler(&s_avrcp_retry_timer, avrcp_retry_handler);
@@ -2444,6 +2452,8 @@ static void avrcp_controller_handler(uint8_t packet_type, uint16_t channel, uint
         {
             media_tracker.avrcp_cid = cid;
             s_avrcp_retries = 0U;
+            s_avrcp_pending = false;
+            btstack_run_loop_remove_timer(&s_avrcp_retry_timer);
             set_bt_volume(media_tracker.volume);
             (void)avrcp_controller_enable_notification(
                 cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
@@ -2451,11 +2461,29 @@ static void avrcp_controller_handler(uint8_t packet_type, uint16_t channel, uint
         else
         {
             media_tracker.avrcp_cid = 0U;
+            s_avrcp_pending = false;
+            if (s_connected && s_avrcp_retries < 6U)
+            {
+                btstack_run_loop_remove_timer(&s_avrcp_retry_timer);
+                btstack_run_loop_set_timer_handler(&s_avrcp_retry_timer,
+                                                   avrcp_retry_handler);
+                btstack_run_loop_set_timer(&s_avrcp_retry_timer, 1500);
+                btstack_run_loop_add_timer(&s_avrcp_retry_timer);
+            }
         }
     }
     else if (packet[2] == AVRCP_SUBEVENT_CONNECTION_RELEASED)
     {
         media_tracker.avrcp_cid = 0U;
+        s_avrcp_pending = false;
+        if (s_connected && s_avrcp_retries < 6U)
+        {
+            btstack_run_loop_remove_timer(&s_avrcp_retry_timer);
+            btstack_run_loop_set_timer_handler(&s_avrcp_retry_timer,
+                                               avrcp_retry_handler);
+            btstack_run_loop_set_timer(&s_avrcp_retry_timer, 1500);
+            btstack_run_loop_add_timer(&s_avrcp_retry_timer);
+        }
     }
     else if (packet[2] == AVRCP_SUBEVENT_NOTIFICATION_VOLUME_CHANGED)
     {

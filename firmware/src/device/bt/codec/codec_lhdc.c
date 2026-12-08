@@ -62,18 +62,12 @@ static HANDLE_LHDC_BT handleLHDC;
 static avdtp_stream_endpoint_t *stream_endpoint_lhdc;
 static bool    have_lhdc;
 static uint8_t remote_caps[11];       /* sink's capability bytes (see layout) */
-static uint8_t lhdc_seq;              /* packet sequence for the media header */
 
 /* Negotiated stream shape, filled by lhdc_configure() and confirmed by
    codec_lhdc_on_configuration(). */
 static uint32_t lhdc_frame_samples = LHDC_DEFAULT_FRAME_SAMPLES;
 static uint32_t lhdc_rate_hz       = 48000U;
 static uint8_t  lhdc_slot_bytes    = 2U;   /* 2 = S16, 3 = S24 */
-
-static bool lhdc_high_mode(void)
-{
-    return bt_core_mode_is_high(bt_core_mode_load());
-}
 
 static uint8_t lhdc_pref_hz_code(void)
 {
@@ -133,33 +127,6 @@ static uint8_t lhdc_highest_bits_le(uint8_t cap)
 {
     return (cap >= 24U) ? 24U : 16U;
 }
-
-static uint32_t lhdc_expected_hz(void)
-{
-    uint32_t cap_rate;
-    uint8_t  cap_bits;
-    lhdc_host_cap(&cap_rate, &cap_bits);
-    const uint8_t pref = lhdc_pref_hz_code();
-    uint32_t hz = (pref != 0U) ? lhdc_hz_code_to_hz(pref) :
-                  (lhdc_high_mode() ? 192000U : 0U);
-    if (hz != 0U && hz > cap_rate) hz = lhdc_highest_rate_le(cap_rate);
-    if (hz == 0U && lhdc_high_mode()) hz = lhdc_highest_rate_le(cap_rate);
-    return hz;
-}
-
-static uint8_t lhdc_expected_bits(void)
-{
-    uint32_t cap_rate;
-    uint8_t  cap_bits;
-    lhdc_host_cap(&cap_rate, &cap_bits);
-    const uint8_t pref = lhdc_pref_bits_code();
-    uint8_t bits = (pref != 0U) ? lhdc_bits_code_to_bits(pref) :
-                   (lhdc_high_mode() ? 24U : 0U);
-    if (bits != 0U && bits > cap_bits) bits = lhdc_highest_bits_le(cap_bits);
-    if (bits == 0U && lhdc_high_mode()) bits = lhdc_highest_bits_le(cap_bits);
-    return bits;
-}
-
 
 /* ---- 独立编码任务 + 已编码包队列 --------------------------------------
  * LHDC 编码不放在 BTstack 任务里：192k 的码率控制/FFT 会饿死 HCI，USB
@@ -687,7 +654,6 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
     ULOG_LITE("LHDC init stack HWM: %u words\n",
            (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
-    lhdc_seq = 0;
     lhdc_pkt_reset();
 
     /* 调度分组（按协商后的实际格式自动选择，无需重启/模式）：
@@ -725,7 +691,24 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
         }
     }
     if (s_enc_task == NULL) {
-        ULOG_LITE("LHDC: encoder task create failed — synchronous fallback\n");
+        /* 不能退回 BTstack 同步编码：192k 的编码会把 CPU1 打满并饿死 HCI。
+           释放句柄，直接返回；engine 的 media-open 看门狗会断开重拨。 */
+        ULOG_ERR("LHDC: encoder task create failed — aborting setup\n");
+        if (s_lhdc_lock != NULL)
+        {
+            xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
+        }
+        if (handleLHDC != NULL)
+        {
+            lhdcv5BT_free_handle(handleLHDC);
+            handleLHDC = NULL;
+        }
+        if (s_lhdc_lock != NULL)
+        {
+            xSemaphoreGive(s_lhdc_lock);
+        }
+        s_enc_active = false;
+        return;
     }
 
     set_current_sample_rate((int)rate);
@@ -820,7 +803,6 @@ int codec_lhdc_live_kbps(void){
 /* ---- streaming ---------------------------------------------------------- */
 
 static int lhdc_fill(a2dp_media_sending_context_t *context) {
-    int total_samples_read = 0;
     if (handleLHDC == NULL) return 0;
 
     /* 编码任务已接管：BTstack 只从包队列取已编码包。 */
@@ -838,44 +820,10 @@ static int lhdc_fill(a2dp_media_sending_context_t *context) {
         context->codec_storage_count = len;
         context->codec_num_frames    = frames;
         context->rtp_timestamp       = ts;
-        return 0;
     }
-
-    /* one staged packet at a time: once the wrapper flushes a payload into
-       codec_storage (after the 2-byte header slot), stop encoding until it
-       has been sent — LDAC-style single-packet staging */
-    while (context->samples_ready >= lhdc_frame_samples &&
-           context->codec_storage_count == 0) {
-
-        uint8_t slot_idx;
-        if (!audio_slot_pop(&slot_idx)) break;
-
-        uint32_t out_bytes = 0, out_frames = 0;
-        const uint32_t pcm_bytes = lhdc_frame_samples * 2U * lhdc_slot_bytes;
-        int32_t rc = lhdcv5BT_encode(handleLHDC,
-                audio_slot_data_bytes(slot_idx),
-                pcm_bytes,
-                &context->codec_storage[LHDC_HDR_BYTES],
-                sizeof(context->codec_storage) - LHDC_HDR_BYTES,
-                &out_bytes, &out_frames);
-
-        audio_slot_release(slot_idx);
-
-        if (rc != LHDC_FRET_SUCCESS) {
-            ULOG_LITE("LHDC encode error %ld\n", (long) rc);
-            break;
-        }
-        total_samples_read       += (int)lhdc_frame_samples;
-        context->samples_ready   -= lhdc_frame_samples;
-
-        if (out_bytes > 0) {           /* wrapper flushed a full packet */
-            context->codec_storage[0] = (uint8_t)((out_frames << 2) | LHDC_LATENCY_BITS);
-            context->codec_storage[1] = lhdc_seq++;
-            context->codec_storage_count = (uint16_t)(out_bytes + LHDC_HDR_BYTES);
-            context->codec_num_frames    = (uint8_t) out_frames;
-        }
-    }
-    return total_samples_read;
+    /* 编码任务未运行（启动前/重建中/创建失败）：不要退回 BTstack 同步
+       编码，避免把 BTstack 所在核心打满。 */
+    return 0;
 }
 
 /* 流停止/重启：丢掉预编码包和暂存，恢复时从当前音频开始，不把
