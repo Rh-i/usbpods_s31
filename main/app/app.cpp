@@ -21,37 +21,45 @@ const char *TAG = "app";
 
 Status app_init(void)
 {
-  const BaseType_t created = xTaskCreate(status_led_task, "status_led", 4096, &bsp_led, 3, nullptr);
+  /* 双核基线（见 README/计划）：
+     - CPU0：BT 控制器 + BTstack + USB/I2S/串口业务 + 控制台/显示/LED/设置
+     - CPU1：LDAC/LHDC/AAC-ELD 独立编码任务，禁止业务任务漂入
+     这里所有业务任务必须显式 pin CPU0；BTstack/控制器保持 CPU0，
+     因为 LHDC 192k/1000 的编码已占 CPU1 约 95%。 */
+  const BaseType_t created = xTaskCreatePinnedToCore(
+      status_led_task, "status_led", 4096, &bsp_led, 2, nullptr, 0);
   if (created != pdPASS)
   {
     ESP_LOGE(TAG, "create status_led task failed");
     return Status::IO_ERROR;
   }
 
-  const BaseType_t usb_created = xTaskCreate(usb_task, "usb", 4096, nullptr, 6, nullptr);
+  const BaseType_t usb_created = xTaskCreatePinnedToCore(
+      usb_task, "usb", 4096, nullptr, 7, nullptr, 0);
   if (usb_created != pdPASS)
   {
     ESP_LOGE(TAG, "create usb task failed");
     return Status::IO_ERROR;
   }
 
-  /* BTstack run loop 固定在 core 1，优先级高于 USB/控制台 */
   const BaseType_t bt_created = xTaskCreatePinnedToCore(
-      btstack_task, "btstack", 16384, nullptr, 10, nullptr, 1);
+      btstack_task, "btstack", 32768, nullptr, 10, nullptr, 0);
   if (bt_created != pdPASS)
   {
     ESP_LOGE(TAG, "create btstack task failed");
     return Status::IO_ERROR;
   }
 
-  const BaseType_t console_created = xTaskCreate(console_task, "console", 4096, nullptr, 3, nullptr);
+  const BaseType_t console_created = xTaskCreatePinnedToCore(
+      console_task, "console", 4096, nullptr, 3, nullptr, 0);
   if (console_created != pdPASS)
   {
     ESP_LOGE(TAG, "create console task failed");
     return Status::IO_ERROR;
   }
 
-  const BaseType_t settings_created = xTaskCreate(settings_task, "settings", 4096, nullptr, 2, nullptr);
+  const BaseType_t settings_created = xTaskCreatePinnedToCore(
+      settings_task, "settings", 4096, nullptr, 2, nullptr, 0);
   if (settings_created != pdPASS)
   {
     ESP_LOGE(TAG, "create settings task failed");

@@ -40,6 +40,15 @@ void usb_audio_get_rx_stats(uint32_t *bytes, uint32_t *packets);
 /** @brief 当前 UAC2 输入格式（采样率 / 位深 / 声道） */
 void usb_audio_get_format(uint32_t *rate, uint8_t *bits, uint8_t *channels);
 
+/** @brief 最近一次由 codec 请求的目标格式（0 = 未请求） */
+void usb_audio_get_requested_format(uint32_t *rate, uint8_t *bits);
+
+/** @brief codec 请求 PC 切到指定 rate/bit；返回 false 表示不支持 */
+bool usb_audio_request_format(uint32_t rate, uint8_t bits);
+
+/** @brief 清除未完成的格式请求（ACL 断开/codec release） */
+void usb_audio_clear_request(void);
+
 #ifdef __cplusplus
 }
 #endif

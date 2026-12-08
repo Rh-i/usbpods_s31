@@ -14,8 +14,20 @@
 
 #define PAIR_SLOTS_NAMESPACE "usbpods"
 #define PAIR_SLOTS_KEY       "slots"
+#define PAIR_CAPS_KEY        "caps"
+#define PAIR_AUDIO_KEY       "audiocfg"
 #define PAIR_SLOTS_MAGIC     0x534C5453U /* 'SLTS' */
 #define PAIR_SLOTS_VERSION   1U
+#define PAIR_AUDIO_MAGIC     0x534C4155U /* 'SLUA' */
+#define PAIR_AUDIO_VERSION   1U
+
+typedef struct __attribute__((packed))
+{
+    uint32_t          magic;
+    uint8_t           version;
+    uint8_t           reserved[3];
+    pair_slot_audio_t slot[PAIR_SLOT_COUNT];
+} pair_audio_table_t;
 
 typedef struct __attribute__((packed))
 {
@@ -30,8 +42,10 @@ typedef struct __attribute__((packed))
 static const char *TAG = "pair_slots";
 
 static pair_slot_table_t s_table;
+static pair_audio_table_t s_audio;
 static nvs_handle_t      s_nvs;
 static bool              s_ready;
+static uint8_t           s_caps[PAIR_SLOT_COUNT];
 
 static bool mac_valid(const uint8_t mac[6])
 {
@@ -103,6 +117,79 @@ static bool load_from_nvs(void)
         return true;
     }
     return false;
+}
+
+static void load_caps(void)
+{
+    size_t len = sizeof(s_caps);
+    if (nvs_get_blob(s_nvs, PAIR_CAPS_KEY, s_caps, &len) != ESP_OK ||
+        len != sizeof(s_caps))
+    {
+        memset(s_caps, 0, sizeof(s_caps));
+    }
+}
+
+static bool save_caps(void)
+{
+    if (!s_ready)
+    {
+        return false;
+    }
+    if (nvs_set_blob(s_nvs, PAIR_CAPS_KEY, s_caps, sizeof(s_caps)) != ESP_OK)
+    {
+        return false;
+    }
+    return nvs_commit(s_nvs) == ESP_OK;
+}
+
+void pair_slots_audio_defaults(pair_slot_audio_t *out)
+{
+    if (out == NULL)
+    {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->ldac_quality = 2U;   /* 660 kbps */
+    out->lhdc_rate    = 0U;   /* auto: 400 @48k, 900 @96/192k */
+    out->tx_mode      = 1U;   /* fixed */
+    out->tx_dbm       = 18;
+}
+
+static void audio_set_defaults(void)
+{
+    memset(&s_audio, 0, sizeof(s_audio));
+    s_audio.magic   = PAIR_AUDIO_MAGIC;
+    s_audio.version = PAIR_AUDIO_VERSION;
+    for (uint8_t i = 0U; i < PAIR_SLOT_COUNT; ++i)
+    {
+        pair_slots_audio_defaults(&s_audio.slot[i]);
+    }
+}
+
+static bool save_audio(void)
+{
+    if (!s_ready)
+    {
+        return false;
+    }
+    if (nvs_set_blob(s_nvs, PAIR_AUDIO_KEY, &s_audio, sizeof(s_audio)) != ESP_OK)
+    {
+        return false;
+    }
+    return nvs_commit(s_nvs) == ESP_OK;
+}
+
+static void load_audio(void)
+{
+    size_t len = sizeof(s_audio);
+    if (nvs_get_blob(s_nvs, PAIR_AUDIO_KEY, &s_audio, &len) != ESP_OK ||
+        len != sizeof(s_audio) ||
+        s_audio.magic != PAIR_AUDIO_MAGIC ||
+        s_audio.version != PAIR_AUDIO_VERSION)
+    {
+        audio_set_defaults();
+        (void)save_audio();
+    }
 }
 
 static bool save_to_nvs(void)
@@ -178,6 +265,8 @@ void pair_slots_init(void)
         migrate_from_saved();
         (void)save_to_nvs();
     }
+    load_caps();
+    load_audio();
 
     ESP_LOGI(TAG, "slots ready: cur=%u used=%u", (unsigned)s_table.cur,
              (unsigned)s_table.count);
@@ -212,13 +301,22 @@ bool pair_slots_set(uint8_t slot, const uint8_t mac[6], const char *name)
 
     /* 同一 MAC 只保留一个槽位：配到新槽时自动搬移并清空旧槽。 */
     char old_name[PAIR_SLOT_NAME_LEN] = {0};
+    uint8_t moved_caps = 0U;
+    pair_slot_audio_t moved_audio;
+    pair_slots_audio_defaults(&moved_audio);
+    bool moved = false;
     for (uint8_t i = 0U; i < PAIR_SLOT_COUNT; ++i)
     {
         if (i != (uint8_t)(slot - 1U) && s_table.slot[i].used != 0U &&
             memcmp(s_table.slot[i].mac, mac, 6U) == 0)
         {
             copy_name(old_name, sizeof(old_name), s_table.slot[i].name);
+            moved_caps = s_caps[i];
+            moved_audio = s_audio.slot[i];
+            moved = true;
             memset(&s_table.slot[i], 0, sizeof(s_table.slot[i]));
+            s_caps[i] = 0U;
+            pair_slots_audio_defaults(&s_audio.slot[i]);
             if (s_table.cur == (uint8_t)(i + 1U))
             {
                 s_table.cur = slot;
@@ -227,11 +325,31 @@ bool pair_slots_set(uint8_t slot, const uint8_t mac[6], const char *name)
     }
 
     pair_slot_t *dst = &s_table.slot[slot - 1U];
+    const bool same_mac = dst->used != 0U && memcmp(dst->mac, mac, 6U) == 0;
+    const uint8_t keep_caps = same_mac ? s_caps[slot - 1U] : moved_caps;
+    const pair_slot_audio_t keep_audio =
+        same_mac ? s_audio.slot[slot - 1U] : moved_audio;
+    const bool keep_audio_valid = same_mac || moved;
+
     memset(dst, 0, sizeof(*dst));
     memcpy(dst->mac, mac, 6U);
     copy_name(dst->name, sizeof(dst->name),
               (name != NULL && name[0] != '\0') ? name : old_name);
     dst->used = 1U;
+
+    /* 同 MAC 重配/槽位搬移保留已有的编码能力与每槽配置；只有真正换成
+       另一副耳机时才回到默认值。 */
+    s_caps[slot - 1U] = keep_caps;
+    if (keep_audio_valid)
+    {
+        s_audio.slot[slot - 1U] = keep_audio;
+    }
+    else
+    {
+        pair_slots_audio_defaults(&s_audio.slot[slot - 1U]);
+    }
+    (void)save_caps();
+    (void)save_audio();
 
     (void)recount();
     return save_to_nvs();
@@ -245,6 +363,10 @@ bool pair_slots_clear(uint8_t slot)
     }
 
     memset(&s_table.slot[slot - 1U], 0, sizeof(s_table.slot[0]));
+    s_caps[slot - 1U] = 0U;
+    pair_slots_audio_defaults(&s_audio.slot[slot - 1U]);
+    (void)save_caps();
+    (void)save_audio();
     if (s_table.cur == slot)
     {
         s_table.cur = 0U;
@@ -297,6 +419,50 @@ int pair_slots_find_by_mac(const uint8_t mac[6])
         }
     }
     return 0;
+}
+
+uint8_t pair_slots_caps_get(uint8_t slot)
+{
+    return slot_valid(slot) ? s_caps[slot - 1U] : 0U;
+}
+
+void pair_slots_caps_set(uint8_t slot, uint8_t caps)
+{
+    if (!slot_valid(slot) || s_table.slot[slot - 1U].used == 0U)
+    {
+        return;
+    }
+    if (s_caps[slot - 1U] != caps)
+    {
+        s_caps[slot - 1U] = caps;
+        (void)save_caps();
+    }
+}
+
+void pair_slots_caps_clear(uint8_t slot)
+{
+    pair_slots_caps_set(slot, 0U);
+}
+
+bool pair_slots_audio_get(uint8_t slot, pair_slot_audio_t *out)
+{
+    if (!slot_valid(slot) || out == NULL)
+    {
+        return false;
+    }
+    *out = s_audio.slot[slot - 1U];
+    return true;
+}
+
+bool pair_slots_audio_set(uint8_t slot, const pair_slot_audio_t *cfg)
+{
+    if (!slot_valid(slot) || cfg == NULL ||
+        s_table.slot[slot - 1U].used == 0U)
+    {
+        return false;
+    }
+    s_audio.slot[slot - 1U] = *cfg;
+    return save_audio();
 }
 
 uint8_t pair_slots_count(void)

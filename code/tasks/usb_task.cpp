@@ -17,19 +17,12 @@
 #include "device/usb/uac2.h"
 #include "device/usb/usb_serial.h"
 
-namespace
-{
-
-const char *TAG = "usb_task";
-
-} // namespace
-
 extern "C" void usb_task(void *arg)
 {
     (void)arg;
 
-    uint32_t last_packets = 0;
-    TickType_t last_log   = 0;
+    ESP_LOGI("usb", "task start core=%d prio=%u",
+             (int)xPortGetCoreID(), (unsigned)uxTaskPriorityGet(nullptr));
 
     while (true)
     {
@@ -37,21 +30,7 @@ extern "C" void usb_task(void *arg)
         tud_task_ext(1, false);
         usb_serial_task();
         usb_hid_media_task();
-
-        /* 统计每秒最多一次；只在有变化时打印，避免空载刷屏 */
-        const TickType_t now = xTaskGetTickCount();
-        if ((now - last_log) >= pdMS_TO_TICKS(1000))
-        {
-            uint32_t bytes   = 0;
-            uint32_t packets = 0;
-            usb_audio_get_rx_stats(&bytes, &packets);
-            if (packets != last_packets)
-            {
-                ESP_LOGI(TAG, "uac rx %lu B / %lu pkts",
-                         (unsigned long)bytes, (unsigned long)packets);
-                last_packets = packets;
-            }
-            last_log = now;
-        }
+        /* 不在这里周期性 printf：192k 播放时每秒一次 CDC 日志会抢占
+           core0 并阻塞 USB 任务；需要统计时由控制台 metrics 主动查询。 */
     }
 }

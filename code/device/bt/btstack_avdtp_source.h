@@ -94,12 +94,16 @@ void a2dp_source_set_aac_enabled(bool enabled);
 
 /** @brief 启用/禁用 LDAC（下次连接生效；SBC 永远启用） */
 void a2dp_source_set_ldac_enabled(bool enabled);
+void a2dp_source_set_aaceld_enabled(bool enabled);
+void a2dp_source_set_lhdc_enabled(bool enabled);
+bool a2dp_source_set_lhdc_bitrate(uint16_t kbps);   /* 0=auto, 256/400/500/900 */
 
 /** @brief 设置 LDAC 码率 330/660/990；运行中的流由 pump tick 实时切换 */
 void a2dp_source_set_ldac_quality(uint16_t kbps);
 
 /** @brief 当前编码采样率（Hz） */
 int a2dp_source_current_sample_rate(void);
+uint8_t a2dp_source_current_bits(void);
 
 /** @brief 诊断计数器 */
 uint32_t a2dp_source_tx_packets(void);
@@ -110,6 +114,9 @@ uint32_t a2dp_source_send_failures(void);
 typedef void (*a2dp_source_scan_cb_t)(const uint8_t mac[6], const char *name,
                                       uint8_t cod_major);
 void a2dp_source_set_scan_callback(a2dp_source_scan_cb_t callback);
+void a2dp_source_read_rssi(void);   /* async: logs GAP_EVENT_RSSI_MEASUREMENT */
+void a2dp_source_force_2dh5(void);  /* LDAC/high-rate media packet type */
+void a2dp_source_force_3dh5(void);  /* LHDC 1000 on 192k */
 
 /** @brief 机器可读事件回调（EVT STATE / EVT PAIR / EVT SCAN_END） */
 typedef void (*a2dp_source_event_cb_t)(const char *line);

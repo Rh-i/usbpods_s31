@@ -1,118 +1,183 @@
 /*
- * codec_aaceld.c — Apple AAC-ELD (vendor 0x004C, codec 0x8001), the AirPods
- * lossless-latency codec and this firmware's flagship path.
+ * codec_aaceld.c — Apple AAC-ELD (vendor 0x004C, codec 0x8001).
  *
- * This file owns the codec IDENTITY: capability template, endpoint, remote
- * matching and SET_CONFIGURATION. The ELD engine core (FDK encoder init with
- * VBR/SBR policy, the shared fill, the send path with its RTP ms-clock, hole
- * accounting, txchk validator and recovery arming) is deliberately hosted in
- * the transport engine (btstack_avdtp_source.c): it is fused with the slot
- * queue, resampler, relay ladder and self-healing machinery that three days
- * of hardware campaigns tuned. The seams are codec_fdk.h + a2dp_engine.h;
- * the ops table below is the single point of dispatch either way.
+ * S31 port: minimal 48 kHz / 16-bit ELD path using FDK-AAC AOT 39, raw AUs
+ * with Apple's 4-byte AU header.  No resampling and no bit-depth conversion:
+ * the codec requests USB 48k/16 from the host and drops mismatched PCM.
  */
 
 #include <stdio.h>
 #include <string.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+
 #include "codec.h"
 #include "codec_fdk.h"
+#include "service/log/usbpods_log.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"
-#include "../../settings.h"
+#include "device/usb/uac2.h"
+#include "service/settings/settings.h"
 
 #define A2DP_CODEC_VENDOR_ID_APPLE 0x004C
 #define A2DP_APPLE_CODEC_AAC_ELD   0x8001
+#define ELD_GRANULE_SAMPLES        480U
+#define ELD_DEFAULT_BITRATE        256000U
+#define ELD_MAX_AUS_PER_PACKET     3U
 
 static avdtp_stream_endpoint_t *stream_endpoint_aaceld;
 static bool have_aaceld;
+static uint16_t s_eld_seq;
+static uint32_t s_eld_rtp_base_ms;
+static uint32_t s_eld_dbg_last_ms;
+static uint32_t s_eld_dbg_count;
+
+/* ELD VBR5+SBR 在 core0 的 BTstack 任务里只有 ~62 AU/s；改由 core1
+   独立编码任务产出单 AU 包，BTstack 只搬运/发送。单 AU/包符合
+   Apple “up to 3 frames per RTP”，也让 100 AU/s 的包率保持可控。 */
+#define ELD_PKT_QUEUE 8
+#define ELD_PKT_MAX   512
+typedef struct
+{
+    uint16_t len;
+    uint8_t  frames;
+    uint8_t  data[ELD_PKT_MAX];
+} eld_pkt_t;
+
+static eld_pkt_t        s_eld_pkts[ELD_PKT_QUEUE];
+static volatile uint8_t s_eld_head;
+static volatile uint8_t s_eld_tail;
+static volatile uint8_t s_eld_count;
+static portMUX_TYPE     s_eld_mux = portMUX_INITIALIZER_UNLOCKED;
+static TaskHandle_t     s_eld_task;
+static SemaphoreHandle_t s_eld_lock;
+static volatile bool    s_eld_active;
+
+static void eld_pkt_reset(void)
+{
+    taskENTER_CRITICAL(&s_eld_mux);
+    s_eld_head  = 0U;
+    s_eld_tail  = 0U;
+    s_eld_count = 0U;
+    taskEXIT_CRITICAL(&s_eld_mux);
+}
+
+static bool eld_pkt_pop(eld_pkt_t *out)
+{
+    bool ok = false;
+    taskENTER_CRITICAL(&s_eld_mux);
+    if (s_eld_count > 0U)
+    {
+        *out = s_eld_pkts[s_eld_tail];
+        s_eld_tail = (uint8_t)((s_eld_tail + 1U) % ELD_PKT_QUEUE);
+        --s_eld_count;
+        ok = true;
+    }
+    taskEXIT_CRITICAL(&s_eld_mux);
+    return ok;
+}
+
+static void eld_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
+{
+    taskENTER_CRITICAL(&s_eld_mux);
+    if (s_eld_count < ELD_PKT_QUEUE)
+    {
+        eld_pkt_t *pkt = &s_eld_pkts[s_eld_head];
+        pkt->len    = len;
+        pkt->frames = frames;
+        memcpy(pkt->data, data, len);
+        s_eld_head = (uint8_t)((s_eld_head + 1U) % ELD_PKT_QUEUE);
+        ++s_eld_count;
+    }
+    taskEXIT_CRITICAL(&s_eld_mux);
+}
+
+void codec_aaceld_reset_rtp_clock(void)
+{
+    s_eld_rtp_base_ms = 0U;
+    media_tracker.rtp_timestamp = 0U;
+}
 
 void codec_aaceld_note_capability(bool present){ have_aaceld = present; }
+bool codec_aaceld_is_available(void){ return have_aaceld; }
 static bool aaceld_available(void){ return have_aaceld; }
 
 bool codec_aaceld_matches(uint32_t vendor_id, uint16_t codec_id){
     return vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && codec_id == A2DP_APPLE_CODEC_AAC_ELD;
 }
 
-/* ---- caps template ---- */
-// Apple AAC-ELD vendor codec capabilities (vendor_id=0x004C, codec_id=0x8001)
-// Format: vendor_id(4 LE) + codec_id(2 LE) + obj_type(2) + freq+ch(2) + rsvd(1) + vbr+bitrate(3)
+/* vendor(4) + codec(2) + object(2) + freq/ch(2) + reserved(1) + vbr/bitrate(3) */
 static uint8_t media_aaceld_codec_capabilities[] = {
-        0x4C, 0x00, 0x00, 0x00,   // vendor_id = 0x004C (Apple)
-        0x01, 0x80,                // codec_id  = 0x8001
-        0x00, 0x80,                // object_type = 0x0080 (AAC-ELD)
-        0x00, 0x8C,                // freq bitmap 0x008 (48kHz) + channels 0xC (mono+stereo)
-        0x00,                      // reserved
-        0x83, 0xE8, 0x00           // VBR=1, bitrate=256000
+    0x4C, 0x00, 0x00, 0x00,
+    0x01, 0x80,
+    0x00, 0x80,                /* AAC-ELD */
+    0x00, 0x8C,                /* 48 kHz + stereo */
+    0x00,
+    0x83, 0xE8, 0x00           /* VBR bit + 256 kbps */
 };
 
-/* ---- local config buffer ---- */
 static uint8_t local_stream_endpoint_aaceld_media_codec_configuration[14];
 
-
-
-/* ---- configure ---- */
 static uint8_t aaceld_configure(void){
     int aaceld_num = -1;
     if (num_remote_seps == 0){
         printf("Remote Stream Endpoints not discovered yet\n");
-        return -1;
+        return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
     }
     for (int i = 0; i < num_remote_seps; i++){
-        if (remote_seps[i].vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && remote_seps[i].codec_id == A2DP_APPLE_CODEC_AAC_ELD){
-            PLOG("found Apple AAC-ELD!!! Remote Stream Endpoints ID is %d\n", i);
+        if (remote_seps[i].vendor_id == A2DP_CODEC_VENDOR_ID_APPLE &&
+            remote_seps[i].codec_id == A2DP_APPLE_CODEC_AAC_ELD){
             selected_remote_sep_index = i;
             aaceld_num = i;
             break;
         }
     }
-
     if (aaceld_num < 0){
-        printf("not found Apple AAC-ELD!!!\n");
-        return -1;
+        printf("not found Apple AAC-ELD\n");
+        return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
     }
 
-    avdtp_media_codec_type_t codec_type = remote_seps[aaceld_num].sep.capabilities.media_codec.media_codec_type;
+    avdtp_media_codec_type_t codec_type =
+        remote_seps[aaceld_num].sep.capabilities.media_codec.media_codec_type;
     if (codec_type != AVDTP_CODEC_NON_A2DP) {
-        printf("AAC-ELD codec type mismatch!!!\n");
-        return -1;
+        printf("AAC-ELD codec type mismatch\n");
+        return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
     }
 
-    // Create AAC-ELD stream endpoint (only once)
     if (stream_endpoint_aaceld == NULL) {
         stream_endpoint_aaceld = a2dp_source_create_stream_endpoint(
             AVDTP_AUDIO, AVDTP_CODEC_NON_A2DP,
-            (uint8_t *) media_aaceld_codec_capabilities, sizeof(media_aaceld_codec_capabilities),
-            (uint8_t*) local_stream_endpoint_aaceld_media_codec_configuration,
+            media_aaceld_codec_capabilities, sizeof(media_aaceld_codec_capabilities),
+            local_stream_endpoint_aaceld_media_codec_configuration,
             sizeof(local_stream_endpoint_aaceld_media_codec_configuration));
         btstack_assert(stream_endpoint_aaceld != NULL);
-        stream_endpoint_aaceld->media_codec_configuration_info = local_stream_endpoint_aaceld_media_codec_configuration;
-        stream_endpoint_aaceld->media_codec_configuration_len  = sizeof(local_stream_endpoint_aaceld_media_codec_configuration);
-        avdtp_source_register_delay_reporting_category(avdtp_local_seid(stream_endpoint_aaceld));
+        stream_endpoint_aaceld->media_codec_configuration_info =
+            local_stream_endpoint_aaceld_media_codec_configuration;
+        stream_endpoint_aaceld->media_codec_configuration_len =
+            sizeof(local_stream_endpoint_aaceld_media_codec_configuration);
+        avdtp_source_register_delay_reporting_category(
+            avdtp_local_seid(stream_endpoint_aaceld));
     }
 
     sc.local_stream_endpoint = stream_endpoint_aaceld;
-
     media_tracker.local_seid  = avdtp_local_seid(sc.local_stream_endpoint);
     media_tracker.remote_seid = remote_seps[aaceld_num].sep.seid;
 
-    sc.local_stream_endpoint->remote_configuration_bitmap = store_bit16(sc.local_stream_endpoint->remote_configuration_bitmap, AVDTP_MEDIA_CODEC, 1);
+    sc.local_stream_endpoint->remote_configuration_bitmap =
+        store_bit16(sc.local_stream_endpoint->remote_configuration_bitmap,
+                    AVDTP_MEDIA_CODEC, 1);
     sc.local_stream_endpoint->remote_configuration.media_codec.media_type = AVDTP_AUDIO;
     sc.local_stream_endpoint->remote_configuration.media_codec.media_codec_type = codec_type;
 
-    // Build config: vendor_id(4 LE) + codec_id(2 LE) + params(8)
-    media_codec_config_data[0]  = 0x4C;  // vendor_id LE
-    media_codec_config_data[1]  = 0x00;
-    media_codec_config_data[2]  = 0x00;
-    media_codec_config_data[3]  = 0x00;
-    media_codec_config_data[4]  = 0x01;  // codec_id LE
-    media_codec_config_data[5]  = 0x80;
-    media_codec_config_data[6]  = 0x00;  // object_type: AAC-ELD
+    memcpy(media_codec_config_data, media_aaceld_codec_capabilities, 6);
+    media_codec_config_data[6]  = 0x00;  /* object type AAC-ELD */
     media_codec_config_data[7]  = 0x80;
-    media_codec_config_data[8]  = 0x00;  // sampling_freq 48kHz (0x008) + channels stereo (0x4)
+    media_codec_config_data[8]  = 0x00;  /* 48 kHz + stereo */
     media_codec_config_data[9]  = 0x84;
-    media_codec_config_data[10] = 0x00;  // reserved
-    media_codec_config_data[11] = 0x83;  // VBR=1, bitrate=256000
+    media_codec_config_data[10] = 0x00;
+    media_codec_config_data[11] = 0x83;  /* VBR bit + 256 kbps */
     media_codec_config_data[12] = 0xE8;
     media_codec_config_data[13] = 0x00;
     media_codec_config_len = 14;
@@ -122,21 +187,293 @@ static uint8_t aaceld_configure(void){
     new_configuration.media_codec.media_codec_type = codec_type;
     new_configuration.media_codec.media_codec_information_len = media_codec_config_len;
     new_configuration.media_codec.media_codec_information = media_codec_config_data;
-    int status = avdtp_source_set_configuration(media_tracker.avdtp_cid, media_tracker.local_seid, media_tracker.remote_seid, 1 << AVDTP_MEDIA_CODEC, new_configuration);
-
-    if (status) printf("Set Apple AAC-ELD Connection FAILED: %d\n", status);
-    else        PLOG("Set Apple AAC-ELD Connection Result is 0\n");
+    const uint8_t status = avdtp_source_set_configuration(
+        media_tracker.avdtp_cid, media_tracker.local_seid, media_tracker.remote_seid,
+        1 << AVDTP_MEDIA_CODEC, new_configuration);
+    printf("Set Apple AAC-ELD Connection Result is %u\n", (unsigned)status);
     return status;
 }
 
-/* ---- ops ---------------------------------------------------------------- */
+static void aaceld_encoder_task(void *arg)
+{
+    (void)arg;
+    uint8_t out[ELD_PKT_MAX - 4];
+
+    for (;;)
+    {
+        if (!s_eld_active || handleAAC == NULL)
+        {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+        if (s_eld_count >= ELD_PKT_QUEUE)
+        {
+            vTaskDelay(1);
+            continue;
+        }
+
+        uint8_t slot_idx;
+        if (!audio_slot_pop(&slot_idx))
+        {
+            vTaskDelay(1);
+            continue;
+        }
+
+        if (s_eld_lock != NULL)
+        {
+            xSemaphoreTake(s_eld_lock, portMAX_DELAY);
+        }
+        if (!s_eld_active || handleAAC == NULL || aacinf.inputChannels == 0)
+        {
+            if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
+            audio_slot_release(slot_idx);
+            continue;
+        }
+
+        const unsigned samples = (aacinf.frameLength > 0)
+                                     ? (unsigned)aacinf.frameLength
+                                     : ELD_GRANULE_SAMPLES;
+        const unsigned required = samples * (unsigned)aacinf.inputChannels;
+        int out_size = (int)sizeof(out);
+        AACENC_BufDesc in_buf = {0}, out_buf = {0};
+        AACENC_InArgs in_args = {0};
+        AACENC_OutArgs out_args = {0};
+        int in_identifier = IN_AUDIO_DATA;
+        int in_size = (int)(required * sizeof(int16_t));
+        int in_elem_size = 2;
+        int out_identifier = OUT_BITSTREAM_DATA;
+        int out_elem_size = 1;
+        void *in_ptr = audio_slot_data(slot_idx);
+        void *out_ptr = out;
+
+        in_buf.numBufs = 1;
+        in_buf.bufs = &in_ptr;
+        in_buf.bufferIdentifiers = &in_identifier;
+        in_buf.bufSizes = &in_size;
+        in_buf.bufElSizes = &in_elem_size;
+        out_buf.numBufs = 1;
+        out_buf.bufs = &out_ptr;
+        out_buf.bufferIdentifiers = &out_identifier;
+        out_buf.bufSizes = &out_size;
+        out_buf.bufElSizes = &out_elem_size;
+        in_args.numInSamples = (INT)required;
+
+        const AACENC_ERROR err = aacEncEncode(handleAAC, &in_buf, &out_buf,
+                                              &in_args, &out_args);
+        audio_slot_release(slot_idx);
+
+        if (err != AACENC_OK || out_args.numOutBytes <= 0 ||
+            out_args.numOutBytes > (int)sizeof(out))
+        {
+            if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
+            if (err != AACENC_OK)
+            {
+                ULOG_ERR("AAC-ELD encode error %d\n", (int)err);
+            }
+            continue;
+        }
+
+        uint8_t pkt[ELD_PKT_MAX];
+        const unsigned au = (unsigned)out_args.numOutBytes;
+        const uint16_t seq = s_eld_seq & 0x0FFFU;
+        s_eld_seq = (uint16_t)((s_eld_seq + 1U) & 0x0FFFU);
+        pkt[0] = (uint8_t)(0xB0U | ((seq >> 8) & 0x0FU));
+        pkt[1] = (uint8_t)(seq & 0xFFU);
+        pkt[2] = (uint8_t)(0x10U | ((au >> 8) & 0x0FU));
+        pkt[3] = (uint8_t)(au & 0xFFU);
+        memcpy(&pkt[4], out, au);
+        eld_pkt_push(pkt, (uint16_t)(4U + au), 1U);
+        if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
+    }
+}
+
+static void aaceld_stop_task(void)
+{
+    s_eld_active = false;
+    if (s_eld_lock != NULL)
+    {
+        /* 等正在编码的一帧退出，再删任务/关闭 handle。 */
+        xSemaphoreTake(s_eld_lock, portMAX_DELAY);
+        xSemaphoreGive(s_eld_lock);
+    }
+    if (s_eld_task != NULL)
+    {
+        vTaskDelete(s_eld_task);
+        s_eld_task = NULL;
+    }
+    eld_pkt_reset();
+}
+
+static int aaceld_fill(a2dp_media_sending_context_t *context)
+{
+    if (!s_eld_active || context->codec_ready_to_send != 0U) {
+        return 0;
+    }
+    eld_pkt_t pkt;
+    if (!eld_pkt_pop(&pkt)) {
+        return 0;
+    }
+    if (pkt.len == 0U || pkt.len > sizeof(context->codec_storage)) {
+        return 0;
+    }
+    memcpy(context->codec_storage, pkt.data, pkt.len);
+    context->codec_storage_count = pkt.len;
+    context->codec_num_frames    = pkt.frames;
+    return 0;
+}
+
+static void aaceld_send(void)
+{
+    if (media_tracker.codec_num_frames == 0U ||
+        media_tracker.codec_storage_count == 0U) {
+        media_tracker.codec_storage_count = 0;
+        media_tracker.codec_ready_to_send = 0;
+        media_tracker.codec_num_frames = 0;
+        return;
+    }
+
+    const uint32_t now_ms = btstack_run_loop_get_time_ms();
+    const uint32_t gap_ms = (s_eld_dbg_last_ms != 0U)
+                                ? (now_ms - s_eld_dbg_last_ms) : 0U;
+    const uint16_t seq0 = (uint16_t)(((media_tracker.codec_storage[0] & 0x0FU) << 8) |
+                                     media_tracker.codec_storage[1]);
+    /* 与 RP2350 一致：时间戳表示本包音频的起点，发送后再按墙钟推进；
+       不用 AU 数累加。 */
+    const uint8_t rc = a2dp_source_stream_send_media_payload_rtp(
+        media_tracker.avdtp_cid, media_tracker.local_seid, 0,
+        media_tracker.rtp_timestamp, media_tracker.codec_storage,
+        media_tracker.codec_storage_count);
+    a2dp_source_note_send(rc);
+
+    if (s_eld_dbg_count < 5U || (s_eld_dbg_count % 128U) == 0U || gap_ms > 100U) {
+        ULOG_FULL("ELD TX #%lu t=%lu seq=%u n=%u len=%u ts=%lu gap=%lu\n",
+               (unsigned long)s_eld_dbg_count,
+               (unsigned long)now_ms,
+               (unsigned)seq0,
+               (unsigned)media_tracker.codec_num_frames,
+               (unsigned)media_tracker.codec_storage_count,
+               (unsigned long)media_tracker.rtp_timestamp,
+               (unsigned long)gap_ms);
+    }
+    s_eld_dbg_count++;
+    s_eld_dbg_last_ms = now_ms;
+
+    if (s_eld_rtp_base_ms == 0U) {
+        s_eld_rtp_base_ms = now_ms ? now_ms : 1U;
+    }
+    media_tracker.rtp_timestamp = now_ms - s_eld_rtp_base_ms;
+
+    media_tracker.codec_storage_count = 0;
+    media_tracker.codec_ready_to_send = 0;
+    media_tracker.codec_num_frames = 0;
+}
+
+void codec_aaceld_on_configuration(const uint8_t *packet)
+{
+    const uint8_t *info =
+        a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information(packet);
+    const uint16_t len =
+        a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information_len(packet);
+    if (info == NULL || len < 6U) {
+        ULOG_ERR("AAC-ELD: short configuration\n");
+        return;
+    }
+
+    if (s_eld_lock == NULL) {
+        s_eld_lock = xSemaphoreCreateMutex();
+    }
+    aaceld_stop_task();
+    if (handleAAC != NULL) {
+        aacEncClose(&handleAAC);
+        handleAAC = NULL;
+    }
+    if (aacEncOpen(&handleAAC, 0x03, 2) != AACENC_OK) {
+        ULOG_ERR("AAC-ELD: aacEncOpen failed\n");
+        return;
+    }
+
+    AACENC_ERROR err;
+    /* core1 独立任务编码：VBR5 是 AirPods 能持续解码的关键；
+       SBR 关闭（48k 下 SBR 太贵，而 VBR 已是 Apple 配置要求的形态）。
+       core0 单核 VBR 只有 ~62 AU/s；core1 + 5 ms 泵实测 100 AU/s。 */
+    if ((err = aacEncoder_SetParam(handleAAC, AACENC_AOT, 39)) != AACENC_OK ||
+        (err = aacEncoder_SetParam(handleAAC, AACENC_BITRATE, ELD_DEFAULT_BITRATE)) != AACENC_OK ||
+        (err = aacEncoder_SetParam(handleAAC, AACENC_SAMPLERATE, 48000)) != AACENC_OK ||
+        (err = aacEncoder_SetParam(handleAAC, AACENC_CHANNELMODE, 2)) != AACENC_OK ||
+        (err = aacEncoder_SetParam(handleAAC, AACENC_GRANULE_LENGTH, ELD_GRANULE_SAMPLES)) != AACENC_OK ||
+        (err = aacEncoder_SetParam(handleAAC, AACENC_SBR_MODE, 0)) != AACENC_OK ||
+        (err = aacEncoder_SetParam(handleAAC, AACENC_BITRATEMODE, 5)) != AACENC_OK ||
+        (err = aacEncoder_SetParam(handleAAC, AACENC_PEAK_BITRATE, ELD_DEFAULT_BITRATE)) != AACENC_OK ||
+        (err = aacEncoder_SetParam(handleAAC, AACENC_AFTERBURNER, 0)) != AACENC_OK ||
+        (err = aacEncoder_SetParam(handleAAC, AACENC_TRANSMUX, TT_MP4_RAW)) != AACENC_OK) {
+        ULOG_ERR("AAC-ELD: encoder param failed %d\n", (int)err);
+        aacEncClose(&handleAAC);
+        handleAAC = NULL;
+        return;
+    }
+    if (aacEncEncode(handleAAC, NULL, NULL, NULL, NULL) != AACENC_OK ||
+        aacEncInfo(handleAAC, &aacinf) != AACENC_OK) {
+        ULOG_ERR("AAC-ELD: encoder init failed\n");
+        aacEncClose(&handleAAC);
+        handleAAC = NULL;
+        return;
+    }
+
+    if (aacinf.frameLength != (INT)ELD_GRANULE_SAMPLES) {
+        ULOG_ERR("AAC-ELD: unexpected frameLength %d (want 480)\n", (int)aacinf.frameLength);
+        aacEncClose(&handleAAC);
+        handleAAC = NULL;
+        return;
+    }
+    acc_num_simples = (uint16_t)aacinf.frameLength;
+    rtp_samples_per_frame = acc_num_simples;
+    s_eld_seq = 1;   /* Apple starts at 1 */
+    s_eld_dbg_last_ms = 0U;
+    s_eld_dbg_count = 0U;
+    codec_aaceld_reset_rtp_clock();
+    set_current_sample_rate(48000);
+    usb_audio_request_format(48000U, 16U);
+    /* 10 ms ELD 帧：泵 10 ms；1 ms 泵会在任何停滞后把 3 个 AU 一次性
+       灌进 ACL，打乱 Apple 的发送节奏。 */
+    /* core1 每 10 ms 产出一个 AU；发送泵必须留出调度余量。
+       10 ms 泵实测只有约 83 包/s（120% 欠载），5 ms 泵可稳定 100 AU/s。 */
+    audio_timer_interval = 5;
+    audio_slot_queue_configure_with_count((uint16_t)acc_num_simples, AUDIO_SLOT_COUNT_ELD);
+    eld_pkt_reset();
+    s_eld_active = true;
+    if (xTaskCreatePinnedToCore(aaceld_encoder_task, "eld_enc", 20480, NULL, 6,
+                                &s_eld_task, 1) != pdPASS) {
+        ULOG_ERR("AAC-ELD: encoder task create failed\n");
+        s_eld_active = false;
+        s_eld_task = NULL;
+    }
+    cur_codec = CODEC_ID_AACELD;
+
+    ULOG_LITE("AAC-ELD setup: %u Hz / 16-bit / frame %u / %lu kbps / raw AU (core1)\n",
+           48000U, (unsigned)acc_num_simples,
+           (unsigned long)(ELD_DEFAULT_BITRATE / 1000U));
+
+    avdtp_source_open_stream(media_tracker.avdtp_cid, media_tracker.local_seid,
+                             media_tracker.remote_seid);
+}
+
+static void aaceld_release(void)
+{
+    aaceld_stop_task();
+    codec_fdk_release();
+}
+
+int codec_aaceld_live_kbps(void)
+{
+    return (handleAAC != NULL) ? (int)(ELD_DEFAULT_BITRATE / 1000U) : 0;
+}
 
 const codec_ops_t codec_aaceld_ops = {
     .id        = CODEC_ID_AACELD,
     .name      = "AAC-ELD",
     .available = aaceld_available,
     .configure = aaceld_configure,
-    .release   = codec_fdk_release,       /* shared FDK handle */
-    .fill      = codec_fdk_fill,          /* engine-hosted shared fill */
-    .send      = a2dp_source_eld_send,    /* engine-hosted (transport-fused) */
+    .release   = aaceld_release,
+    .fill      = aaceld_fill,
+    .send      = aaceld_send,
 };

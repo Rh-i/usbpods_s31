@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "esp_log.h"
 
 #include "bsp/bsp_led.hpp"
 
@@ -19,6 +20,9 @@ extern "C" void status_led_task(void *arg)
     vTaskDelete(nullptr);
     return;
   }
+
+  ESP_LOGI("status_led", "task start core=%d prio=%u",
+           (int)xPortGetCoreID(), (unsigned)uxTaskPriorityGet(nullptr));
 
   const TickType_t period = pdMS_TO_TICKS(CONFIG_USBPODS_LED_PERIOD_MS);
   uint32_t         phase  = 0U;

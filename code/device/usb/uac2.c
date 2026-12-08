@@ -20,6 +20,7 @@
 
 #include "esp_log.h"
 #include "esp_private/usb_phy.h"
+#include "device/usb/usb_serial.h"
 
 static const char *TAG = "uac2";
 
@@ -38,11 +39,18 @@ static int32_t spk_buf[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX / 4];
 static int8_t  mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
 static int16_t volume[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
 
-uint32_t sample_rates[] = {44100, 48000, 96000, 192000};
-uint32_t current_sample_rate = 96000;
+uint32_t current_sample_rate = 48000U;
 static volatile uint8_t current_bits = 24U;
 static volatile uint8_t current_bytes_per_sample = 3U;
-#define N_SAMPLE_RATES TU_ARRAY_SIZE(sample_rates)
+
+/* codec 希望 PC 使用的格式。0 = 还没请求，主机可自选。
+   不在这里断开 USB：通过 CDC 事件通知主机侧 TUI/助手去改 PipeWire，
+   固件只负责拒绝不匹配的 PCM，绝不做重采样。 */
+static volatile uint32_t s_req_rate;
+static volatile uint8_t  s_req_bits;
+
+static const uint32_t s_supported_rates[] = {16000U, 32000U, 44100U, 48000U, 88200U, 96000U, 176400U, 192000U};
+#define N_SUPPORTED_RATES (sizeof(s_supported_rates) / sizeof(s_supported_rates[0]))
 
 /* ------------------------------------------------------------------ */
 /* 弱钩子：M3 之后由 BT/A2DP 层提供强定义                              */
@@ -157,6 +165,62 @@ void usb_audio_get_format(uint32_t *rate, uint8_t *bits, uint8_t *channels)
     }
 }
 
+void usb_audio_get_requested_format(uint32_t *rate, uint8_t *bits)
+{
+    if (rate != NULL)
+    {
+        *rate = s_req_rate;
+    }
+    if (bits != NULL)
+    {
+        *bits = s_req_bits;
+    }
+}
+
+/* 由 codec 在协商完成后调用（BTstack 任务上下文）。登记请求，并向
+   主机侧 TUI/助手发一条 CDC 事件；由主机把 PipeWire 重采样到该格式。
+   设备不断开 USB——运行时 tusb_disconnect/connect 在 S31 上会让 CDC 卡死。 */
+bool usb_audio_request_format(uint32_t rate, uint8_t bits)
+{
+    bool rate_ok = false;
+    for (size_t i = 0U; i < N_SUPPORTED_RATES; ++i)
+    {
+        if (rate == s_supported_rates[i])
+        {
+            rate_ok = true;
+            break;
+        }
+    }
+    if (!rate_ok || (bits != 16U && bits != 24U) ||
+        (tud_speed_get() == TUSB_SPEED_FULL && (rate == 192000U || rate == 176400U)))
+    {
+        /* 无效/当前 USB 速度承载不了的请求：清掉旧请求，避免 TUI 继续
+           把主机锁在一个 codec 根本收不到的格式上。 */
+        s_req_rate = 0U;
+        s_req_bits = 0U;
+        return false;
+    }
+    s_req_rate = rate;
+    s_req_bits = bits;
+
+    char line[64];
+    const int n = snprintf(line, sizeof(line),
+                           "EVT USBREQ rate=%lu bits=%u\r\n",
+                           (unsigned long)rate, (unsigned)bits);
+    if (n > 0)
+    {
+        usb_serial_write(line, (size_t)n);
+    }
+    return true;
+}
+
+void usb_audio_clear_request(void)
+{
+    s_req_rate = 0U;
+    s_req_bits = 0U;
+}
+
+
 /* ------------------------------------------------------------------ */
 /* UAC2 Clock Source / Feature Unit                                   */
 /* ------------------------------------------------------------------ */
@@ -175,25 +239,39 @@ static bool clock_get_request(uint8_t rhport, audio_control_request_t const *req
         }
         if (request->bRequest == AUDIO_CS_REQ_RANGE)
         {
-            audio_control_range_4_n_t(N_SAMPLE_RATES) rangef;
+            /* codec 已请求时只暴露那一个 rate；PC 负责重采样。未请求时
+               暴露常用集合，让主机自选。 */
+            if (s_req_rate != 0U)
+            {
+                audio_control_range_4_n_t(1) rangef;
+                rangef.wNumSubRanges = tu_htole16(1);
+                rangef.subrange[0].bMin = (int32_t)s_req_rate;
+                rangef.subrange[0].bMax = (int32_t)s_req_rate;
+                rangef.subrange[0].bRes = 0;
+                return tud_audio_buffer_and_schedule_control_xfer(
+                    rhport, (tusb_control_request_t const *)request, &rangef,
+                    (uint16_t)(2U + sizeof(rangef.subrange[0])));
+            }
+
+            static const uint32_t defaults[] = {44100U, 48000U, 96000U, 192000U};
+            audio_control_range_4_n_t(4) rangef;
             const bool fs = (tud_speed_get() == TUSB_SPEED_FULL);
             uint8_t count = 0U;
-            for (uint8_t i = 0; i < N_SAMPLE_RATES; ++i)
+            for (uint8_t i = 0U; i < 4U; ++i)
             {
-                /* FS 无法承载 192k/24（1152 B/ms > 1023 B/ms）。 */
-                if (fs && sample_rates[i] == 192000U)
+                if (fs && defaults[i] == 192000U)
                 {
                     continue;
                 }
-                rangef.subrange[count].bMin = (int32_t)sample_rates[i];
-                rangef.subrange[count].bMax = (int32_t)sample_rates[i];
+                rangef.subrange[count].bMin = (int32_t)defaults[i];
+                rangef.subrange[count].bMax = (int32_t)defaults[i];
                 rangef.subrange[count].bRes = 0;
                 ++count;
             }
             rangef.wNumSubRanges = tu_htole16(count);
-            const uint16_t len = (uint16_t)(2U + count * sizeof(rangef.subrange[0]));
             return tud_audio_buffer_and_schedule_control_xfer(
-                rhport, (tusb_control_request_t const *)request, &rangef, len);
+                rhport, (tusb_control_request_t const *)request, &rangef,
+                (uint16_t)(2U + count * sizeof(rangef.subrange[0])));
         }
     }
     else if (request->bControlSelector == AUDIO_CS_CTRL_CLK_VALID &&
@@ -221,21 +299,27 @@ static bool clock_set_request(uint8_t rhport, audio_control_request_t const *req
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_4_t));
         const uint32_t requested = (uint32_t)((audio_control_cur_4_t const *)buf)->bCur;
         bool supported = false;
-        for (uint8_t i = 0; i < N_SAMPLE_RATES; ++i)
+        for (size_t i = 0U; i < N_SUPPORTED_RATES; ++i)
         {
-            if (requested == sample_rates[i])
+            if (requested == s_supported_rates[i])
             {
                 supported = true;
                 break;
             }
         }
-        if (supported && tud_speed_get() == TUSB_SPEED_FULL && requested == 192000U)
+        if (supported && tud_speed_get() == TUSB_SPEED_FULL &&
+            (requested == 192000U || requested == 176400U))
         {
             supported = false;
         }
+        if (s_req_rate != 0U && requested != s_req_rate)
+        {
+            supported = false;   /* codec 已请求别的 rate */
+        }
         if (!supported)
         {
-            ESP_LOGW(TAG, "reject sample rate %u", (unsigned)requested);
+            ESP_LOGW(TAG, "reject sample rate %u (requested %lu)",
+                     (unsigned)requested, (unsigned long)s_req_rate);
             return false;
         }
         current_sample_rate = requested;
@@ -348,22 +432,20 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
 
     if (itf == ITF_NUM_AUDIO_STREAMING_SPK)
     {
-        s_streaming = (alt != 0U);
-        if (alt == 2U)
+        if (alt == 0U)
         {
-            current_bits = 16U;
-            current_bytes_per_sample = 2U;
+            s_streaming = false;
+            return true;
         }
-        else if (alt == 1U)
-        {
-            current_bits = 24U;
-            current_bytes_per_sample = 3U;
-        }
+        /* alt1 = 24-bit，alt2 = 16-bit。主机选哪个就按哪个解析；格式请求
+           由主机侧 TUI 通过 PipeWire 完成，固件不拒绝 alt（拒绝会让
+           TinyUSB/CDC 在 S31 上卡死），也不做位深转换。 */
+        const uint8_t alt_bits = (alt == 2U) ? 16U : 24U;
+        current_bits = alt_bits;
+        current_bytes_per_sample = (current_bits == 24U) ? 3U : 2U;
+        s_streaming = true;
         ESP_LOGI(TAG, "AS alt=%u bits=%u", alt, (unsigned)current_bits);
-        if (alt != 0U)
-        {
-            usbpods_usb_format_changed(current_sample_rate, current_bits);
-        }
+        usbpods_usb_format_changed(current_sample_rate, current_bits);
     }
     return true;
 }
@@ -391,6 +473,7 @@ bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received,
     (void)rhport;
     (void)func_id;
     (void)ep_out;
+    (void)cur_alt_setting;
 
     if (n_bytes_received > sizeof(spk_buf))
     {
@@ -401,9 +484,8 @@ bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received,
     s_rx_bytes += n;
     s_rx_packets++;
 
-    /* alt 1 = 24-bit（6 B/帧），alt 2 = 16-bit（4 B/帧）。 */
-    const uint8_t bytes_per_sample =
-        (cur_alt_setting == 2U) ? 2U : current_bytes_per_sample;
+    /* 两个 alt 的位深都由当前描述符决定。 */
+    const uint8_t bytes_per_sample = current_bytes_per_sample;
     const uint8_t frame_bytes = (uint8_t)(bytes_per_sample * 2U);
     if (frame_bytes == 0U)
     {

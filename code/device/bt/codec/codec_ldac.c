@@ -19,6 +19,7 @@
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"   /* AUDIO_SLOT_COUNT_* */
 #include "device/usb/uac2.h"
+#include "service/log/usbpods_log.h"
 #include "service/settings/settings.h"
 
 #define A2DP_CODEC_VENDOR_ID_SONY 0x12d
@@ -37,6 +38,7 @@ static HANDLE_LDAC_BT handleLDAC;
 static HANDLE_LDAC_ABR handleABR;
 static avdtp_stream_endpoint_t *stream_endpoint_ldac;
 static bool have_ldac;
+static uint8_t ldac_sink_rates;
 static uint32_t s_abr_next_ms;
 
 /* ---- core0 独立编码任务 + 已编码包队列 -------------------------------- */
@@ -95,7 +97,11 @@ static avdtp_media_codec_configuration_ldac_t ldac_configuration;
 
 /* ---- capability scan ---------------------------------------------------- */
 
-void codec_ldac_note_capability(bool present){ have_ldac = present; }
+void codec_ldac_note_capability(bool present, uint8_t sink_rates)
+{
+    have_ldac = present;
+    ldac_sink_rates = present ? sink_rates : 0U;
+}
 static bool ldac_available(void){ return have_ldac; }
 
 bool codec_ldac_matches(uint32_t vendor_id, uint16_t codec_id){
@@ -164,12 +170,12 @@ void codec_ldac_tick(void){
         ldac_pending_quality = 0;
         if (handleLDAC != NULL) {
             if (ldacBT_set_eqmid(handleLDAC, ldac_eqmid()) == 0)
-                printf("LDAC quality: %s — applied live\n",
+                ULOG_LITE("LDAC quality: %s — applied live\n",
                        (codec_ldac_setting_kbps() == 0) ? "AUTO" :
                        (codec_ldac_setting_kbps() == 330) ? "330 kbps" :
                        (codec_ldac_setting_kbps() == 990) ? "990 kbps" : "660 kbps");
             else
-                printf("LDAC quality: live retune refused (%d) — applies at the next connection\n",
+                ULOG_LITE("LDAC quality: live retune refused (%d) — applies at the next connection\n",
                        ldacBT_get_error_code(handleLDAC));
         }
     }
@@ -198,7 +204,7 @@ static int convert_ldac_sampling_frequency(uint8_t frequency_bitmap) {
         case 0x08: return 88200;
         case 0x04: return 96000;
         default:
-            printf("invalid ldac sampling frequency %d\n", frequency_bitmap);
+            ULOG_LITE("invalid ldac sampling frequency %d\n", frequency_bitmap);
             return 0;
     }
 }
@@ -208,7 +214,7 @@ static int convert_ldac_sampling_frequency(uint8_t frequency_bitmap) {
 static uint8_t ldac_configure(void){
     int ladc_num = -1;
     if (num_remote_seps == 0){
-        printf("Remote Stream Endpoints not discovered yet, please discover stream endpoints first\n");
+        ULOG_LITE("Remote Stream Endpoints not discovered yet, please discover stream endpoints first\n");
         return 1;
     }
     for (int i = 0; i < num_remote_seps; i++){
@@ -220,13 +226,13 @@ static uint8_t ldac_configure(void){
         }
     }
     if (ladc_num < 0){
-        printf("not found LDAC!!!\n");
+        ULOG_LITE("not found LDAC!!!\n");
         return 1;
     }
 
     avdtp_media_codec_type_t codec_type = remote_seps[ladc_num].sep.capabilities.media_codec.media_codec_type;
     if (codec_type != AVDTP_CODEC_NON_A2DP) {
-        printf("LDAC codec unmatch!!!\n");
+        ULOG_LITE("LDAC codec unmatch!!!\n");
         return 1;
     }
 
@@ -254,23 +260,13 @@ static uint8_t ldac_configure(void){
     media_codec_config_data[3] = 0x0;  // A2DP_LDAC_VENDOR_ID 0x0000012D
     media_codec_config_data[4] = 0xAA;
     media_codec_config_data[5] = 0x0;  // A2DP_LDAC_CODEC_ID 0x00AA
-    /* UAC2 现为 96 kHz / 24 bit；LDAC 直接配置到 96 kHz。 */
-    {
-        uint32_t usb_rate = 0U;
-        uint8_t  usb_bits = 0U;
-        uint8_t  usb_ch = 0U;
-        usb_audio_get_format(&usb_rate, &usb_bits, &usb_ch);
-        (void)usb_bits;
-        (void)usb_ch;
-        switch (usb_rate)
-        {
-            case 44100U:
-            case 88200U:
-            case 176400U: media_codec_config_data[6] = 0x20; break; /* 44.1k */
-            case 96000U:  media_codec_config_data[6] = 0x04; break; /* 96k */
-            default:      media_codec_config_data[6] = 0x10; break; /* 48k */
-        }
-    }
+    /* LDAC 按耳机能力选最高可用采样率；随后固件请求 PC 切到该格式，
+       S31 不做任何重采样。 */
+    if (ldac_sink_rates & 0x04U)      media_codec_config_data[6] = 0x04; /* 96k */
+    else if (ldac_sink_rates & 0x08U) media_codec_config_data[6] = 0x08; /* 88.2k */
+    else if (ldac_sink_rates & 0x10U) media_codec_config_data[6] = 0x10; /* 48k */
+    else if (ldac_sink_rates & 0x20U) media_codec_config_data[6] = 0x20; /* 44.1k */
+    else                              media_codec_config_data[6] = 0x10; /* fallback 48k */
     media_codec_config_data[7] = 0x01; // A2DP_LDAC_CHANNEL_MODE_STEREO
     media_codec_config_len = 8;
 
@@ -281,7 +277,7 @@ static uint8_t ldac_configure(void){
     new_configuration.media_codec.media_codec_information = media_codec_config_data;
     int status = avdtp_source_set_configuration(media_tracker.avdtp_cid, media_tracker.local_seid, media_tracker.remote_seid, 1 << AVDTP_MEDIA_CODEC, new_configuration);
 
-    printf("Set LADC Connection Result is %d\n", status);
+    ULOG_LITE("Set LADC Connection Result is %d\n", status);
     return (uint8_t)status;
 }
 
@@ -295,15 +291,10 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     ldac_configuration.sampling_frequency = convert_ldac_sampling_frequency(codec_info[6]);
     ldac_configuration.channel_mode = codec_info[7];
     ldac_configuration.num_channels = 2;
-    {
-        uint32_t usb_rate = 0U;
-        uint8_t  usb_bits = 0U;
-        usb_audio_get_format(&usb_rate, &usb_bits, NULL);
-        (void)usb_rate;
-        ldac_configuration.pcm_bytes = (usb_bits >= 24U) ? 3U : 2U;
-    }
+    /* LDAC 走 S24；PC 负责把任意源格式重采样成 S24。 */
+    ldac_configuration.pcm_bytes = 3U;
 
-    printf("A2DP Source: Received LDAC configuration! Sampling frequency: %d, channel mode: %d channels: %d\n",
+    ULOG_LITE("A2DP Source: Received LDAC configuration! Sampling frequency: %d, channel mode: %d channels: %d\n",
             ldac_configuration.sampling_frequency, ldac_configuration.channel_mode, ldac_configuration.num_channels);
 
     s_enc_active = false;
@@ -324,13 +315,14 @@ void codec_ldac_on_configuration(const uint8_t *packet){
         xSemaphoreGive(s_ldac_lock);
     }
     if (handleLDAC == NULL) {
-        printf("Failed to get LDAC handle\n");
+        ULOG_LITE("Failed to get LDAC handle\n");
         return;
     }
 
     if (s_enc_task == NULL) {
+        /* BTstack/控制器/USB 在 core0；LDAC 990@96 同样需要独占编码核。 */
         (void)xTaskCreatePinnedToCore(ldac_encoder_task, "ldac_enc", 8192, NULL, 6,
-                                      &s_enc_task, 0);
+                                      &s_enc_task, 1);
     }
     taskENTER_CRITICAL(&s_pkt_mux);
     s_pkt_head = 0;
@@ -356,7 +348,7 @@ void codec_ldac_on_configuration(const uint8_t *packet){
         (ldac_configuration.pcm_bytes == 3U) ? LDACBT_SMPL_FMT_S24 : LDACBT_SMPL_FMT_S16;
     if (ldacBT_init_handle_encode(handleLDAC, mtu, ldac_eqmid(), ldac_configuration.channel_mode,
                 ldac_fmt, ldac_configuration.sampling_frequency) == -1) {
-        printf("Couldn't initialize LDAC encoder: %d\n", ldacBT_get_error_code(handleLDAC));
+        ULOG_LITE("Couldn't initialize LDAC encoder: %d\n", ldacBT_get_error_code(handleLDAC));
         return;
     }
     if (handleABR == NULL) {
@@ -372,7 +364,8 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     // MQ -> audio_timer_interval <= 10
     audio_timer_interval = 1;
     set_current_sample_rate(ldac_configuration.sampling_frequency);
-    printf("current LDAC sampling rate is %d \n", get_current_sample_rate());
+    usb_audio_request_format((uint32_t)ldac_configuration.sampling_frequency, 24U);
+    ULOG_LITE("current LDAC sampling rate is %d \n", get_current_sample_rate());
 
     /* 每 slot 128 sample/ch；位深跟随 USB 16/24-bit。 */
     audio_slot_queue_configure_bytes(LDACBT_ENC_LSU, AUDIO_SLOT_COUNT_LDAC,
@@ -603,7 +596,7 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
         frames  = 0;
         if (ldacBT_encode(handleLDAC, audio_slot_data_bytes(slot_idx), &consumed,
                           s_ldac_out, &encoded, &frames) != 0) {
-            printf("LDAC encoding error: %d\n", ldacBT_get_error_code(handleLDAC));
+            ULOG_LITE("LDAC encoding error: %d\n", ldacBT_get_error_code(handleLDAC));
             audio_slot_release(slot_idx);
             break;
         }
@@ -617,7 +610,7 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
             }
             if ((int)count + encoded > max_payload ||
                 (uint32_t)count + (uint32_t)encoded > sizeof(context->codec_storage)) {
-                printf("LDAC: payload overflow (%u + %d > %d)\n",
+                ULOG_LITE("LDAC: payload overflow (%u + %d > %d)\n",
                        (unsigned)count, encoded, max_payload);
                 audio_slot_release(slot_idx);
                 break;
@@ -667,13 +660,13 @@ static void ldac_send(void) {
 
     if (s_ldac_dbg_tx < 12U) {
         if (rc == 0) {
-            printf("LDAC tx frames=%u len=%u ts=%lu\n",
+            ULOG_FULL("LDAC tx frames=%u len=%u ts=%lu\n",
                    (unsigned)num_frames,
                    (unsigned)media_tracker.codec_storage_count,
                    (unsigned long)media_tracker.rtp_timestamp);
             ++s_ldac_dbg_tx;
         } else {
-            printf("LDAC send failed rc=%d len=%u\n", rc,
+            ULOG_ERR("LDAC send failed rc=%d len=%u\n", rc,
                    (unsigned)media_tracker.codec_storage_count);
             ++s_ldac_dbg_tx;
         }
@@ -707,10 +700,10 @@ void codec_ldac_on_media_open(void){
         if (ldacBT_init_handle_encode(handleLDAC, ldac_mtu_for_payload(payload), ldac_eqmid(),
                                       ldac_configuration.channel_mode, fmt,
                                       ldac_configuration.sampling_frequency) == -1) {
-            printf("LDAC: re-init for %d B payload failed (%d) — keeping the safe packing\n",
+            ULOG_LITE("LDAC: re-init for %d B payload failed (%d) — keeping the safe packing\n",
                    payload, ldacBT_get_error_code(handleLDAC));
         } else {
-            printf("LDAC: media MTU known — packing for %d B payload\n", payload);
+            ULOG_LITE("LDAC: media MTU known — packing for %d B payload\n", payload);
         }
     }
     if (s_ldac_lock != NULL) {

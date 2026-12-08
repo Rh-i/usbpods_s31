@@ -10,10 +10,14 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_log.h"
 
 void settings_task(void *arg)
 {
     (void)arg;
+
+    ESP_LOGI("settings", "task start core=%d prio=%u",
+             (int)xPortGetCoreID(), (unsigned)uxTaskPriorityGet(NULL));
 
     while (true)
     {

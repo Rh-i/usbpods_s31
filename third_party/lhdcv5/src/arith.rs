@@ -88,12 +88,18 @@ pub type Result<T> = core::result::Result<T, Error>;
 impl<'a> Encoder<'a> {
     fn symbol_frequency(&mut self, c: u32) {
         let i = self.base.ring.peek() as usize;
-        if self.base.arith.input[i] > 1 {
-            self.base.arith.input[i] -= 1;
-        }
-        self.base.arith.input[c as usize] += 1;
-        if self.base.arith.input[c as usize] >= self.base.arith.buf_3[c as usize] {
-            self.base.arith.calc()
+        let c = c as usize;
+        // Symbols are 0..4; these arrays are [u32; 5].  The original
+        // indexed form emitted bounds checks on every symbol.
+        unsafe {
+            let input = &mut self.base.arith.input;
+            if *input.get_unchecked(i) > 1 {
+                *input.get_unchecked_mut(i) -= 1;
+            }
+            *input.get_unchecked_mut(c) += 1;
+            if *input.get_unchecked(c) >= *self.base.arith.buf_3.get_unchecked(c) {
+                self.base.arith.calc()
+            }
         }
         self.base.ring.push(c as u8);
     }
@@ -142,17 +148,25 @@ impl<'a> Encoder<'a> {
         let len: u32 = self.base.valid_bits >> 15;
         // TODO(b/454096420) figure out why this multiplication is happening.
         // Not safety critical, but weird
-        let lower = len.wrapping_mul(self.base.arith.cdf[symbol as usize]);
+        let lower = len.wrapping_mul(unsafe {
+            *self.base.arith.cdf.get_unchecked(symbol as usize)
+        });
         self.add_with_overflow(lower);
-        self.base.valid_bits =
-            len.wrapping_mul(self.base.arith.cdf[(symbol + 1) as usize]).wrapping_sub(lower);
+        let upper = unsafe {
+            *self.base.arith.cdf.get_unchecked(symbol as usize + 1)
+        };
+        self.base.valid_bits = len.wrapping_mul(upper).wrapping_sub(lower);
         self.flush()
     }
 
     fn symbol_2(&mut self, symbol: u32) {
-        self.base.arith.input[symbol as usize] += 1;
-        if self.base.arith.buf_3[symbol as usize] <= self.base.arith.input[symbol as usize] {
-            self.base.arith.calc();
+        let c = symbol as usize;
+        unsafe {
+            let input = &mut self.base.arith.input;
+            *input.get_unchecked_mut(c) += 1;
+            if *self.base.arith.buf_3.get_unchecked(c) <= *input.get_unchecked(c) {
+                self.base.arith.calc();
+            }
         }
     }
 

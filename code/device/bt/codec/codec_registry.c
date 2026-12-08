@@ -7,10 +7,16 @@
 #include "codec.h"
 #include "service/settings/settings.h"
 
-/* 优先级：LDAC > AAC-LC > SBC。耳机不通告 LDAC 时自动回退。 */
+/* 优先级：LDAC > LHDC > AAC-LC > SBC。耳机不通告高码率编码时自动回退。 */
 const codec_ops_t * const codec_registry[] = {
 #ifdef HAVE_LDAC
     &codec_ldac_ops,
+#endif
+#ifdef HAVE_LHDC
+    &codec_lhdc_ops,
+#endif
+#ifdef HAVE_AACELD
+    &codec_aaceld_ops,
 #endif
 #ifdef HAVE_AAC_FDK
     &codec_aac_ops,

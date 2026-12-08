@@ -68,166 +68,178 @@ impl State {
 }
 
 fn kf_bfly2(f_out: &mut [Complex], fstride: usize, st: &mut State, mut m: i32) {
-    let mut tw1: &mut [Complex] = &mut st.twiddles;
-    let mut t: Complex = Complex { r: 0, i: 0 };
-    let (mut f_out, mut f_out_2) = f_out.split_at_mut(m as usize);
+    let tw = &mut st.twiddles;
+    let mm = m as usize;
+    let mut twi = 0usize;
+    let mut p = f_out.as_mut_ptr();
     loop {
-        let tw = tw1[0];
-        f_out[0].r >>= 1;
-        f_out[0].i >>= 1;
-        f_out_2[0].r >>= 1;
-        f_out_2[0].i >>= 1;
-        t.r = ((f_out_2[0].r as i64 * tw.r as i64 - f_out_2[0].i as i64 * tw.i as i64
-            + ((1) << (31 - 1)))
-            >> 31) as i32;
-        t.i = ((f_out_2[0].r as i64 * tw.i as i64
-            + f_out_2[0].i as i64 * tw.r as i64
-            + ((1) << (31 - 1)) as i64)
-            >> 31) as i32;
-        tw1 = &mut tw1[fstride..];
-        f_out_2[0].r = f_out[0].r - t.r;
-        f_out_2[0].i = f_out[0].i - t.i;
-        f_out[0].r += t.r;
-        f_out[0].i += t.i;
-        f_out_2 = &mut f_out_2[1..];
-        f_out = &mut f_out[1..];
+        let mut t: Complex = Complex { r: 0, i: 0 };
+        unsafe {
+            let o0 = &mut *p;
+            let o1 = &mut *p.add(mm);
+            let t_tw = *tw.get_unchecked(twi);
+            o0.r >>= 1;
+            o0.i >>= 1;
+            o1.r >>= 1;
+            o1.i >>= 1;
+            t.r = ((o1.r as i64 * t_tw.r as i64 - o1.i as i64 * t_tw.i as i64
+                + ((1) << (31 - 1)))
+                >> 31) as i32;
+            t.i = ((o1.r as i64 * t_tw.i as i64
+                + o1.i as i64 * t_tw.r as i64
+                + ((1) << (31 - 1)) as i64)
+                >> 31) as i32;
+            o1.r = o0.r - t.r;
+            o1.i = o0.i - t.i;
+            o0.r += t.r;
+            o0.i += t.i;
+        }
+        twi += fstride;
+        p = unsafe { p.add(1) };
         m -= 1;
         if m == 0 {
             break;
         }
     }
 }
-fn kf_bfly4(mut f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
+fn kf_bfly4(f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
     let mut scratch: [Complex; 6] = [Complex { r: 0, i: 0 }; 6];
-    let mut k: usize = m;
-    let m2: usize = 2usize.wrapping_mul(m);
-    let m3: usize = 3usize.wrapping_mul(m);
     let tw = &mut st.twiddles;
+    let (f0, rest) = f_out.split_at_mut(m);
+    let (f1, rest) = rest.split_at_mut(m);
+    let (f2, f3) = rest.split_at_mut(m);
     let mut twi1 = 0;
     let mut twi2 = 0;
     let mut twi3 = 0;
-    loop {
-        f_out[0].r >>= 2;
-        f_out[0].i >>= 2;
-        f_out[m].r >>= 2;
-        f_out[m].i >>= 2;
-        f_out[m2].r >>= 2;
-        f_out[m2].i >>= 2;
-        f_out[m3].r >>= 2;
-        f_out[m3].i >>= 2;
-        scratch[0].r = ((f_out[m].r as i64 * (tw[twi1]).r as i64
-            - f_out[m].i as i64 * (tw[twi1]).i as i64
+    for (((o0, o1), o2), o3) in f0
+        .iter_mut()
+        .zip(f1.iter_mut())
+        .zip(f2.iter_mut())
+        .zip(f3.iter_mut())
+    {
+        o0.r >>= 2;
+        o0.i >>= 2;
+        o1.r >>= 2;
+        o1.i >>= 2;
+        o2.r >>= 2;
+        o2.i >>= 2;
+        o3.r >>= 2;
+        o3.i >>= 2;
+        let t1 = unsafe { *tw.get_unchecked(twi1) };
+        let t2 = unsafe { *tw.get_unchecked(twi2) };
+        let t3 = unsafe { *tw.get_unchecked(twi3) };
+        scratch[0].r = ((o1.r as i64 * t1.r as i64 - o1.i as i64 * t1.i as i64
             + (1 << (31 - 1)) as i64)
             >> 31) as i32;
-        scratch[0].i = ((f_out[m].r as i64 * (tw[twi1]).i as i64
-            + f_out[m].i as i64 * (tw[twi1]).r as i64
+        scratch[0].i = ((o1.r as i64 * t1.i as i64 + o1.i as i64 * t1.r as i64
             + (1 << (31 - 1)) as i64)
             >> 31) as i32;
-        scratch[1].r = ((f_out[m2].r as i64 * (tw[twi2]).r as i64
-            - f_out[m2].i as i64 * (tw[twi2]).i as i64
+        scratch[1].r = ((o2.r as i64 * t2.r as i64 - o2.i as i64 * t2.i as i64
             + (1 << (31 - 1)) as i64)
             >> 31) as i32;
-        scratch[1].i = ((f_out[m2].r as i64 * (tw[twi2]).i as i64
-            + f_out[m2].i as i64 * (tw[twi2]).r as i64
+        scratch[1].i = ((o2.r as i64 * t2.i as i64 + o2.i as i64 * t2.r as i64
             + (1 << (31 - 1)) as i64)
             >> 31) as i32;
-        scratch[2].r = ((f_out[m3].r as i64 * (tw[twi3]).r as i64
-            - f_out[m3].i as i64 * (tw[twi3]).i as i64
+        scratch[2].r = ((o3.r as i64 * t3.r as i64 - o3.i as i64 * t3.i as i64
             + (1 << (31 - 1)) as i64)
             >> 31) as i32;
-        scratch[2].i = ((f_out[m3].r as i64 * (tw[twi3]).i as i64
-            + f_out[m3].i as i64 * (tw[twi3]).r as i64
+        scratch[2].i = ((o3.r as i64 * t3.i as i64 + o3.i as i64 * t3.r as i64
             + (1 << (31 - 1)) as i64)
             >> 31) as i32;
-        scratch[5].r = f_out[0].r - scratch[1].r;
-        scratch[5].i = f_out[0].i - scratch[1].i;
-        f_out[0].r += scratch[1].r;
-        f_out[0].i += scratch[1].i;
+        scratch[5].r = o0.r - scratch[1].r;
+        scratch[5].i = o0.i - scratch[1].i;
+        o0.r += scratch[1].r;
+        o0.i += scratch[1].i;
         scratch[3].r = scratch[0].r + scratch[2].r;
         scratch[3].i = scratch[0].i + scratch[2].i;
         scratch[4].r = scratch[0].r - scratch[2].r;
         scratch[4].i = scratch[0].i - scratch[2].i;
-        f_out[m2].r = f_out[0].r - scratch[3].r;
-        f_out[m2].i = f_out[0].i - scratch[3].i;
+        o2.r = o0.r - scratch[3].r;
+        o2.i = o0.i - scratch[3].i;
         twi1 += fstride;
         twi2 += fstride * 2;
         twi3 += fstride * 3;
-        f_out[0].r += scratch[3].r;
-        f_out[0].i += scratch[3].i;
+        o0.r += scratch[3].r;
+        o0.i += scratch[3].i;
         if st.inverse != 0 {
-            f_out[m].r = scratch[5].r - scratch[4].i;
-            f_out[m].i = scratch[5].i + scratch[4].r;
-            f_out[m3].r = scratch[5].r + scratch[4].i;
-            f_out[m3].i = scratch[5].i - scratch[4].r;
+            o1.r = scratch[5].r - scratch[4].i;
+            o1.i = scratch[5].i + scratch[4].r;
+            o3.r = scratch[5].r + scratch[4].i;
+            o3.i = scratch[5].i - scratch[4].r;
         } else {
-            f_out[m].r = scratch[5].r + scratch[4].i;
-            f_out[m].i = scratch[5].i - scratch[4].r;
-            f_out[m3].r = scratch[5].r - scratch[4].i;
-            f_out[m3].i = scratch[5].i + scratch[4].r;
-        }
-        f_out = &mut f_out[1_usize..];
-        k = k.wrapping_sub(1);
-        if k == 0 {
-            break;
+            o1.r = scratch[5].r + scratch[4].i;
+            o1.i = scratch[5].i - scratch[4].r;
+            o3.r = scratch[5].r - scratch[4].i;
+            o3.i = scratch[5].i + scratch[4].r;
         }
     }
 }
-fn kf_bfly3(mut f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
+fn kf_bfly3(f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
     let mut k = m;
     let m2 = 2 * m;
     let mut scratch: [Complex; 5] = [Complex { r: 0, i: 0 }; 5];
     let tw = &mut st.twiddles;
-    let epi3 = tw[fstride * m];
+    let epi3 = unsafe { *tw.get_unchecked(fstride * m) };
     let mut twi1 = 0;
     let mut twi2 = 0;
+    let mut p = f_out.as_mut_ptr();
     loop {
-        f_out[0].r =
-            ((f_out[0].r as i64 * (2147483647 / 3) as i64 + (1 << (31 - 1)) as i64) >> 31) as i32;
-        f_out[0].i =
-            ((f_out[0].i as i64 * (2147483647 / 3) as i64 + (1 << (31 - 1)) as i64) >> 31) as i32;
-        f_out[m].r =
-            ((f_out[m].r as i64 * (2147483647 / 3) as i64 + (1 << (31 - 1)) as i64) >> 31) as i32;
-        f_out[m].i =
-            ((f_out[m].i as i64 * (2147483647 / 3) as i64 + (1 << (31 - 1)) as i64) >> 31) as i32;
-        f_out[m2].r =
-            ((f_out[m2].r as i64 * (2147483647 / 3) as i64 + (1 << (31 - 1)) as i64) >> 31) as i32;
-        f_out[m2].i =
-            ((f_out[m2].i as i64 * (2147483647 / 3) as i64 + (1 << (31 - 1)) as i64) >> 31) as i32;
-        scratch[1].r = ((f_out[m].r as i64 * (tw[twi1]).r as i64
-            - f_out[m].i as i64 * (tw[twi1]).i as i64
-            + (1 << (31 - 1)) as i64)
-            >> 31) as i32;
-        scratch[1].i = ((f_out[m].r as i64 * (tw[twi1]).i as i64
-            + f_out[m].i as i64 * (tw[twi1]).r as i64
-            + (1 << (31 - 1)) as i64)
-            >> 31) as i32;
-        scratch[2].r = ((f_out[m2].r as i64 * (tw[twi2]).r as i64
-            - f_out[m2].i as i64 * (tw[twi2]).i as i64
-            + (1 << (31 - 1)) as i64)
-            >> 31) as i32;
-        scratch[2].i = ((f_out[m2].r as i64 * (tw[twi2]).i as i64
-            + f_out[m2].i as i64 * (tw[twi2]).r as i64
-            + (1 << (31 - 1)) as i64)
-            >> 31) as i32;
-        scratch[3].r = scratch[1].r + scratch[2].r;
-        scratch[3].i = scratch[1].i + scratch[2].i;
-        scratch[0].r = scratch[1].r - scratch[2].r;
-        scratch[0].i = scratch[1].i - scratch[2].i;
-        twi1 += fstride;
-        twi2 += fstride * 2;
-        f_out[m].r = f_out[0].r - (scratch[3].r >> 1);
-        f_out[m].i = f_out[0].i - (scratch[3].i >> 1);
-        scratch[0].r =
-            ((scratch[0].r as i64 * epi3.i as i64 + (1 << (31 - 1)) as i64) >> 31) as i32;
-        scratch[0].i =
-            ((scratch[0].i as i64 * epi3.i as i64 + (1 << (31 - 1)) as i64) >> 31) as i32;
-        f_out[0].r += scratch[3].r;
-        f_out[0].i += scratch[3].i;
-        f_out[m2].r = f_out[m].r + scratch[0].i;
-        f_out[m2].i = f_out[m].i - scratch[0].r;
-        f_out[m].r -= scratch[0].i;
-        f_out[m].i += scratch[0].r;
-        f_out = &mut f_out[1_usize..];
+        unsafe {
+            let o0 = &mut *p;
+            let o1 = &mut *p.add(m);
+            let o2 = &mut *p.add(m2);
+            let t1 = *tw.get_unchecked(twi1);
+            let t2 = *tw.get_unchecked(twi2);
+            o0.r = ((o0.r as i64 * (2147483647 / 3) as i64
+                + (1 << (31 - 1)) as i64)
+                >> 31) as i32;
+            o0.i = ((o0.i as i64 * (2147483647 / 3) as i64
+                + (1 << (31 - 1)) as i64)
+                >> 31) as i32;
+            o1.r = ((o1.r as i64 * (2147483647 / 3) as i64
+                + (1 << (31 - 1)) as i64)
+                >> 31) as i32;
+            o1.i = ((o1.i as i64 * (2147483647 / 3) as i64
+                + (1 << (31 - 1)) as i64)
+                >> 31) as i32;
+            o2.r = ((o2.r as i64 * (2147483647 / 3) as i64
+                + (1 << (31 - 1)) as i64)
+                >> 31) as i32;
+            o2.i = ((o2.i as i64 * (2147483647 / 3) as i64
+                + (1 << (31 - 1)) as i64)
+                >> 31) as i32;
+            scratch[1].r = ((o1.r as i64 * t1.r as i64 - o1.i as i64 * t1.i as i64
+                + (1 << (31 - 1)) as i64)
+                >> 31) as i32;
+            scratch[1].i = ((o1.r as i64 * t1.i as i64 + o1.i as i64 * t1.r as i64
+                + (1 << (31 - 1)) as i64)
+                >> 31) as i32;
+            scratch[2].r = ((o2.r as i64 * t2.r as i64 - o2.i as i64 * t2.i as i64
+                + (1 << (31 - 1)) as i64)
+                >> 31) as i32;
+            scratch[2].i = ((o2.r as i64 * t2.i as i64 + o2.i as i64 * t2.r as i64
+                + (1 << (31 - 1)) as i64)
+                >> 31) as i32;
+            scratch[3].r = scratch[1].r + scratch[2].r;
+            scratch[3].i = scratch[1].i + scratch[2].i;
+            scratch[0].r = scratch[1].r - scratch[2].r;
+            scratch[0].i = scratch[1].i - scratch[2].i;
+            twi1 += fstride;
+            twi2 += fstride * 2;
+            o1.r = o0.r - (scratch[3].r >> 1);
+            o1.i = o0.i - (scratch[3].i >> 1);
+            scratch[0].r =
+                ((scratch[0].r as i64 * epi3.i as i64 + (1 << (31 - 1)) as i64) >> 31) as i32;
+            scratch[0].i =
+                ((scratch[0].i as i64 * epi3.i as i64 + (1 << (31 - 1)) as i64) >> 31) as i32;
+            o0.r += scratch[3].r;
+            o0.i += scratch[3].i;
+            o2.r = o1.r + scratch[0].i;
+            o2.i = o1.i - scratch[0].r;
+            o1.r -= scratch[0].i;
+            o1.i += scratch[0].r;
+        }
+        p = unsafe { p.add(1) };
         k = k.wrapping_sub(1);
         if k == 0 {
             break;

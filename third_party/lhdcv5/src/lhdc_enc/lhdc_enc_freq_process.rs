@@ -202,54 +202,71 @@ pub fn lhdc_enc_lossy_frequency_operation(
     let num4 = frequency.num4 as usize;
     let freq_repeat = (frequency.frequency_process_ch_num).repeat_size_top();
     input.iter_mut().take(num1).for_each(|x| *x <<= scalar_shift);
-    for i in 0..num4 {
-        fft_iv[num3 + i] = -input[num1 - frequency.repeating as usize - 1 - i];
-        fft_iv[num2 + i] = -input[num4 - 1 - i];
-    }
-    for i in 0..num3 {
-        let fresh20 = input[num1 - num3 - 1 - i] as i64;
-        let fresh21 = frequency.freqency_win[num3 + i] as i64;
-        let fresh22 = input[num1 - num3 + i] as i64;
-        let fresh23 = frequency.freqency_win[num3 - 1 - i] as i64;
-        let fresh24 = &mut fft_iv[i];
-        *fresh24 = ((-fresh20 * fresh21 - fresh22 * fresh23) >> 31) as i32;
-        let fresh40 = freq_repeat[i] as i64;
-        let fresh41 = frequency.freqency_win[i] as i64;
-        let fresh42 = freq_repeat[frequency.repeating as usize - 1 - i] as i64;
-        let fresh43 = frequency.freqency_win[frequency.repeating as usize - 1 - i] as i64;
-        let fresh44 = &mut fft_iv[num2 + num4 + i];
-        *fresh44 = ((fresh40 * fresh41 - fresh42 * fresh43) >> 31) as i32;
-    }
-    for i in 0..frequency.repeating as usize {
-        freq_repeat[i] = input[num1 - frequency.repeating as usize + i];
+    let repeating = frequency.repeating as usize;
+    // The original index loops produced 68 bounds-check edges in this
+    // function; every index below is bounded by the FFT size (num1/num2/
+    // num3/num4 are derived from the same transform length).
+    unsafe {
+        for i in 0..num4 {
+            *fft_iv.get_unchecked_mut(num3 + i) =
+                -*input.get_unchecked(num1 - repeating - 1 - i);
+            *fft_iv.get_unchecked_mut(num2 + i) = -*input.get_unchecked(num4 - 1 - i);
+        }
+        for i in 0..num3 {
+            let fresh20 = *input.get_unchecked(num1 - num3 - 1 - i) as i64;
+            let fresh21 = *frequency.freqency_win.get_unchecked(num3 + i) as i64;
+            let fresh22 = *input.get_unchecked(num1 - num3 + i) as i64;
+            let fresh23 = *frequency.freqency_win.get_unchecked(num3 - 1 - i) as i64;
+            *fft_iv.get_unchecked_mut(i) =
+                ((-fresh20 * fresh21 - fresh22 * fresh23) >> 31) as i32;
+            let fresh40 = *freq_repeat.get_unchecked(i) as i64;
+            let fresh41 = *frequency.freqency_win.get_unchecked(i) as i64;
+            let fresh42 = *freq_repeat.get_unchecked(repeating - 1 - i) as i64;
+            let fresh43 = *frequency.freqency_win.get_unchecked(repeating - 1 - i) as i64;
+            *fft_iv.get_unchecked_mut(num2 + num4 + i) =
+                ((fresh40 * fresh41 - fresh42 * fresh43) >> 31) as i32;
+        }
+        for i in 0..repeating {
+            *freq_repeat.get_unchecked_mut(i) = *input.get_unchecked(num1 - repeating + i);
+        }
     }
 
     let fft_coef_in: &mut [Complex] = &mut (frequency.frequency_buffers).fft_coef_in;
-
-    for i in 0..num2 {
-        let pdr_tmp_0 = fft_iv[i * 2] as i64;
-        let pdi_tmp_0 = fft_iv[num1 - 1 - i * 2] as i64;
-        let freq_pre_twid_r_tmp_0 = frequency.pre_twid[i].r as i64;
-        let freq_pre_twid_i_tmp_0 = frequency.pre_twid[i].i as i64;
-        fft_coef_in[i].r =
-            ((pdr_tmp_0 * freq_pre_twid_r_tmp_0 - pdi_tmp_0 * freq_pre_twid_i_tmp_0) >> 31) as i32;
-        fft_coef_in[i].i =
-            ((pdi_tmp_0 * freq_pre_twid_r_tmp_0 + pdr_tmp_0 * freq_pre_twid_i_tmp_0) >> 31) as i32;
+    unsafe {
+        for i in 0..num2 {
+            let pdr_tmp_0 = *fft_iv.get_unchecked(i * 2) as i64;
+            let pdi_tmp_0 = *fft_iv.get_unchecked(num1 - 1 - i * 2) as i64;
+            let tw = frequency.pre_twid.get_unchecked(i);
+            let freq_pre_twid_r_tmp_0 = tw.r as i64;
+            let freq_pre_twid_i_tmp_0 = tw.i as i64;
+            let out = fft_coef_in.get_unchecked_mut(i);
+            out.r = ((pdr_tmp_0 * freq_pre_twid_r_tmp_0
+                - pdi_tmp_0 * freq_pre_twid_i_tmp_0)
+                >> 31) as i32;
+            out.i = ((pdi_tmp_0 * freq_pre_twid_r_tmp_0
+                + pdr_tmp_0 * freq_pre_twid_i_tmp_0)
+                >> 31) as i32;
+        }
     }
 
     lhdc_fft(&mut frequency.kiss_fft_cfg, fft_coef_in, fft_coef_out);
 
-    for i in 0..num2 {
-        let cout_r = fft_coef_out[i].r as i64;
-        let cout_i = fft_coef_out[i].i as i64;
-        let freq_pos_r = frequency.pos_twid[i].r as i64;
-        let freq_pos_i = frequency.pos_twid[i].i as i64;
-        output[2 * i] = ((((cout_r * freq_pos_r - cout_i * freq_pos_i) >> scalar_shift)
-            * num2 as i64)
-            >> pos_twid_scalar_shift) as i32;
-        output[num1 - 1 - 2 * i] =
-            ((((-(cout_i * freq_pos_r + cout_r * freq_pos_i)) >> scalar_shift) * num2 as i64)
-                >> pos_twid_scalar_shift) as i32;
+    unsafe {
+        for i in 0..num2 {
+            let cout_r = fft_coef_out.get_unchecked(i).r as i64;
+            let cout_i = fft_coef_out.get_unchecked(i).i as i64;
+            let tw = frequency.pos_twid.get_unchecked(i);
+            let freq_pos_r = tw.r as i64;
+            let freq_pos_i = tw.i as i64;
+            *output.get_unchecked_mut(2 * i) =
+                ((((cout_r * freq_pos_r - cout_i * freq_pos_i) >> scalar_shift)
+                    * num2 as i64)
+                    >> pos_twid_scalar_shift) as i32;
+            *output.get_unchecked_mut(num1 - 1 - 2 * i) =
+                ((((-(cout_i * freq_pos_r + cout_r * freq_pos_i)) >> scalar_shift)
+                    * num2 as i64)
+                    >> pos_twid_scalar_shift) as i32;
+        }
     }
 }
 pub fn lhdc_enc_lossy_frequency_overlap(repeating: core::ffi::c_int, win_hann: &mut [i32]) {

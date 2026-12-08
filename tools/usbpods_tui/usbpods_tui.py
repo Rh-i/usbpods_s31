@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """USBPods S31 终端界面（Python 3 标准库，零第三方依赖）。
 
-通过产品 USB CDC 串口（VID:PID cafe:7015）管理 4 个耳机配对槽位：
-扫描、配对、连接、切换、断开、忘记、重命名、查看状态与 NVS 占用。
+设计目标：一个主界面完成播放相关的全部操作，不再堆一排功能键。
+
+  左栏  4 个配对槽位：名称、MAC、该耳机上次协商到的编码
+  右栏  默认是“编码 / TX 功率”；按 Enter 选槽位后自动切到扫描结果
+  顶部  当前连接、USB/编码码率、CPU、RAM/PSRAM/NVS 用量百分比
+  底部  3 行日志 + 一行快捷键
 
 用法：
-  python3 tools/usbpods_tui/usbpods_tui.py            # 自动发现产品口
-  python3 tools/usbpods_tui/usbpods_tui.py --port /dev/ttyACM0
-  python3 tools/usbpods_tui/usbpods_tui.py --list     # 只列串口，不打开
+  python3 tools/usbpods_tui/usbpods_tui.py
+  python3 tools/usbpods_tui/usbpods_tui.py --port /dev/ttyACM1
+  python3 tools/usbpods_tui/usbpods_tui.py --list
 """
 
 from __future__ import annotations
@@ -16,11 +20,14 @@ import argparse
 import curses
 import fcntl
 import glob
+import json
 import locale
 import os
 import queue
 import select
+import shutil
 import struct
+import subprocess
 import sys
 import termios
 import threading
@@ -30,15 +37,20 @@ import unicodedata
 USB_VID = "cafe"
 USB_PID = "7015"
 SLOT_COUNT = 4
-LOG_LINES = 6
+LOG_LINES = 3
 
 STATE_LABELS = {
     "idle": "空闲",
     "connecting": "连接中",
     "connected": "已连接",
     "disconnecting": "断开中",
-    "offline": "离线",
+    "offline": "串口离线",
 }
+
+CODEC_ORDER = ("LDAC", "LHDC", "AAC-ELD", "AAC", "SBC")
+LDAC_MODES = ("auto", 330, 660, 990)
+LHDC_MODES = ("auto", 256, 400, 500, 900, 1000)
+TX_MODES = ("auto", 4, 8, 12, 14, 18)
 
 
 # --------------------------------------------------------------------------
@@ -46,7 +58,6 @@ STATE_LABELS = {
 # --------------------------------------------------------------------------
 
 def tty_usb_ids(tty: str) -> tuple[str, str] | None:
-    """从 sysfs 读取 tty 所属 USB 设备的 (idVendor, idProduct)。"""
     name = os.path.basename(tty)
     path = os.path.realpath(f"/sys/class/tty/{name}/device")
     for _ in range(10):
@@ -69,7 +80,6 @@ def tty_usb_ids(tty: str) -> tuple[str, str] | None:
 
 
 def list_ports() -> list[tuple[str, str, str]]:
-    """返回 [(tty, vid:pid, 描述)]，按设备名排序。"""
     result = []
     for tty in sorted(glob.glob("/dev/ttyACM*")):
         ids = tty_usb_ids(tty)
@@ -95,7 +105,7 @@ def discover_port() -> str | None:
 
 
 # --------------------------------------------------------------------------
-# 串口读写（termios + select，不依赖 pyserial）
+# 串口读写（termios + select）
 # --------------------------------------------------------------------------
 
 class SerialPort:
@@ -116,14 +126,14 @@ class SerialPort:
             return False
 
         attrs = termios.tcgetattr(fd)
-        attrs[0] = 0  # iflag
-        attrs[1] = 0  # oflag
+        attrs[0] = 0
+        attrs[1] = 0
         attrs[2] = termios.CLOCAL | termios.CREAD | termios.CS8
-        attrs[3] = 0  # lflag
+        attrs[3] = 0
         attrs[4] = termios.B115200
         attrs[5] = termios.B115200
         termios.tcsetattr(fd, termios.TCSANOW, attrs)
-        # 固件在 DTR 未拉高时会清空 CDC TX 环，必须显式置位。
+        # 固件在 DTR 未拉高时会清空 CDC TX 环。
         fcntl.ioctl(
             fd,
             termios.TIOCMBIS,
@@ -181,10 +191,9 @@ class SerialPort:
             buf += chunk
             while b"\n" in buf:
                 raw, buf = buf.split(b"\n", 1)
-                line = raw.rstrip(b"\r").decode("utf-8", "replace")
-                self.lines.put(line)
+                self.lines.put(raw.rstrip(b"\r").decode("utf-8", "replace"))
         self.running = False
-        self.lines.put(None)  # 通知主循环：端口断了
+        self.lines.put(None)
 
 
 # --------------------------------------------------------------------------
@@ -198,7 +207,6 @@ def char_width(ch: str) -> int:
 
 
 def fit(text: str, width: int) -> str:
-    """按显示宽度截断/补空格，避免中文把布局撑破。"""
     if width <= 0:
         return ""
     out: list[str] = []
@@ -214,8 +222,22 @@ def fit(text: str, width: int) -> str:
     return "".join(out)
 
 
+def fmt_bytes(n: int) -> str:
+    if n >= 1024 * 1024:
+        return f"{n / (1024 * 1024):.1f}M"
+    if n >= 1024:
+        return f"{n // 1024}K"
+    return str(n)
+
+
+def pct(used: int, total: int) -> str:
+    if total <= 0:
+        return "--"
+    return f"{used * 100 // total}%"
+
+
 # --------------------------------------------------------------------------
-# 应用状态与界面
+# 应用
 # --------------------------------------------------------------------------
 
 class App:
@@ -226,47 +248,58 @@ class App:
         self.running = True
         self.logs: list[str] = []
         self.slots: dict[int, dict] = {
-            n: {"used": False, "cur": False, "mac": "--", "name": ""}
+            n: {"used": False, "cur": False, "mac": "--", "name": "", "caps": set()}
             for n in range(1, SLOT_COUNT + 1)
         }
         self.scan: list[dict] = []
         self.scan_active = False
-        self.focus = 0          # 0=槽位, 1=扫描结果
+        self.scan_ts = 0.0
+        self.focus = "slots"          # slots | settings | scan
         self.slot_sel = 1
         self.scan_sel = 0
+        self.settings_sel = 0         # 0..3 codec, 4 TX
+        self.pair_target = 0
+        self.pending_confirm: str | None = None
+        self.pending_pair: tuple[int, str, str] | None = None
+
         self.connected = False
         self.cur_slot = 0
         self.mac = ""
         self.codec = "none"
         self.volume = 0
         self.stream = 0
-        self.ldac_kbps = 660
-        self.ldac_mode = 660
-        self.ldac_on = True
         self.kbps = 0
         self.usb_rate = 0
         self.usb_bits = 0
         self.usb_ch = 0
         self.codec_rate = 0
+        self.codec_bits = 0
+        self.req_rate = 0
+        self.req_bits = 0
         self.cpu0 = 0
         self.cpu1 = 0
-        self.tx_auto = True
-        self.tx_dbm = 18
-        self.store = ""
-        self.pending_confirm: str | None = None
-        self.pending_pair: tuple[int, str, str] | None = None
-        self.pair_target_slot = 0
         self.link_state = "idle"
         self.last_retry = 0.0
+        self.refresh_codecs_at = 0.0
+
+        self.tx_mode: str | int = "auto"   # current ACL power, from metrics
+        self.slot_cfg = {"codec_dis": 0, "ldac": 660, "lhdc": "auto", "tx": 18}
+        self.slot_cfg_slot = 0
+        self.mem = {"int_used": 0, "int_total": 0, "int_largest": 0,
+                    "ps_used": 0, "ps_total": 0}
+        self.nvs = {"used": 0, "free": 0, "total": 0}
+        self.last_usbreq: tuple[int, int] | None = None
+        self.last_usbreq_at = 0.0
 
     # ---- 串口 ----
     def connect(self) -> bool:
         if self.sp.open():
-            self.log(f"已连接串口 {self.port}")
+            self.log(f"串口 {self.port} 已连接")
             self.send("slots")
             self.send("status")
             self.send("metrics")
             self.send("store")
+            self.send("txpower")
             return True
         self.log(f"打开串口失败：{self.sp.error}")
         return False
@@ -278,65 +311,24 @@ class App:
 
     def disconnected(self) -> None:
         self.sp.close()
+        # 丢弃旧 reader 线程可能延迟投递的 None，避免它关掉新端口。
+        self.q = queue.Queue()
         self.link_state = "offline"
-        self.log("串口断开，正在重试…")
+        self.log("串口断开，自动重试…")
 
     def log(self, text: str) -> None:
         stamp = time.strftime("%H:%M:%S")
         self.logs.append(f"{stamp} {text}")
-        if len(self.logs) > 100:
-            self.logs = self.logs[-100:]
+        if len(self.logs) > 60:
+            self.logs = self.logs[-60:]
 
     def state_label(self) -> str:
         return STATE_LABELS.get(self.link_state, self.link_state)
 
     def codec_label(self) -> str:
-        if self.codec in ("SBC", "AAC", "LDAC"):
-            return self.codec
-        return "无"
+        return self.codec if self.codec in ("SBC", "AAC", "LDAC", "LHDC", "AAC-ELD") else "无"
 
     # ---- 协议解析 ----
-    def handle_line(self, line: str) -> None:
-        if not line:
-            return
-        if line.startswith("EVT SCAN "):
-            self._parse_scan(line[9:])
-            return
-        if line == "EVT SCAN_BEGIN":
-            self.scan_active = True
-            self.scan.clear()
-            self.log("开始扫描")
-            return
-        if line == "EVT SCAN_END":
-            self.scan_active = False
-            self.log(f"扫描完成，共 {len(self.scan)} 个设备")
-            self.send("slots")
-            return
-        if line.startswith("EVT STATE "):
-            self._parse_state(line[10:])
-            return
-        if line.startswith("EVT PAIR "):
-            self._parse_pair(line[9:])
-            return
-        if line.startswith("SLOT "):
-            self._parse_slot(line[5:])
-            return
-        if line.startswith("STORE "):
-            self._parse_store(line[6:])
-            return
-        if line.startswith("metrics: "):
-            self._parse_metrics(line[9:])
-            return
-        if line.startswith("status: "):
-            self._parse_status(line[8:])
-            return
-        if line.startswith("OK ") or line == "OK":
-            self.log(f"命令成功：{line}")
-            return
-        if line.startswith("ERR"):
-            self.log(f"命令失败：{line}")
-            return
-
     @staticmethod
     def _kv(text: str) -> dict[str, str]:
         result: dict[str, str] = {}
@@ -346,8 +338,45 @@ class App:
                 result[key] = value
         return result
 
+    def handle_line(self, line: str) -> None:
+        if not line:
+            return
+        if line.startswith("EVT SCAN "):
+            self._parse_scan(line[9:])
+        elif line == "EVT SCAN_BEGIN":
+            self.scan_active = True
+            self.scan_ts = time.time()
+            self.scan.clear()
+            self.scan_sel = 0
+            self.log("扫描中…请让耳机进入配对模式")
+        elif line == "EVT SCAN_END":
+            self.scan_active = False
+            self.log(f"扫描完成：{len(self.scan)} 个设备")
+        elif line.startswith("EVT USBREQ "):
+            self._parse_usbreq(line[11:])
+        elif line.startswith("EVT STATE "):
+            self._parse_state(line[10:])
+        elif line.startswith("EVT PAIR "):
+            self._parse_pair(line[9:])
+        elif line.startswith("SLOT "):
+            self._parse_slot(line[5:])
+        elif line.startswith("SLOTCFG "):
+            self._parse_slotcfg(line[8:])
+        elif line.startswith("TXPOWER "):
+            self._parse_txpower(line[8:])
+        elif line.startswith("metrics: "):
+            self._parse_metrics(line[9:])
+        elif line.startswith("MEM "):
+            self._parse_mem(line[4:])
+        elif line.startswith("status: "):
+            self._parse_status(line[8:])
+        elif line.startswith("STORE "):
+            self._parse_store(line[6:])
+        elif line.startswith("ERR"):
+            self.log(f"命令失败：{line}")
+        # OK / NOTE 不写日志，避免每条命令刷屏
+
     def _parse_scan(self, text: str) -> None:
-        # EVT SCAN <mac> major=<n> [name...]
         parts = text.split(" ", 2)
         if len(parts) < 2:
             return
@@ -359,7 +388,7 @@ class App:
             major = 0
         for item in self.scan:
             if item["mac"] == mac:
-                item["name"] = name
+                item["name"] = name or item["name"]
                 item["major"] = major
                 return
         self.scan.append({"mac": mac, "name": name, "major": major})
@@ -368,42 +397,51 @@ class App:
 
     def _parse_state(self, text: str) -> None:
         kv = self._kv(text)
-        self.link_state = kv.get("state", self.link_state)
-        self.connected = self.link_state == "connected"
+        new_state = kv.get("state", self.link_state)
+        self.link_state = new_state
+        self.connected = new_state == "connected"
         try:
             self.cur_slot = int(kv.get("slot", "0"))
         except ValueError:
             self.cur_slot = 0
         self.mac = kv.get("mac", "")
-        self.codec = kv.get("codec", self.codec)
+        if "codec" in kv:
+            self.codec = kv["codec"]
         try:
             self.volume = int(kv.get("vol", str(self.volume)))
         except ValueError:
             pass
         for n, slot in self.slots.items():
             slot["cur"] = n == self.cur_slot
-        if self.link_state in ("connected", "idle", "disconnecting"):
-            self.log(
-                f"状态：{self.state_label()}；槽位 {self.cur_slot or '-'}；"
-                f"编码 {self.codec_label()}"
-            )
+        if new_state in ("connected", "idle", "disconnecting"):
+            self.log(f"{self.state_label()}  槽位 {self.cur_slot or '-'}  "
+                     f"{self.codec_label()}")
+        if new_state == "connected":
+            self.send("slots")
+            target = self.slot_sel if self.focus == "settings" else (self.cur_slot or self.slot_sel)
+            if 1 <= target <= SLOT_COUNT:
+                self.send(f"slotcfg {target}")
 
     def _parse_pair(self, text: str) -> None:
         parts = text.split()
         if not parts:
             return
-        slot = parts[0]
-        result = parts[1] if len(parts) > 1 else ""
+        slot, result = parts[0], (parts[1] if len(parts) > 1 else "")
         if result == "ok":
-            self.log(f"配对到槽位 {slot} 成功")
+            self.log(f"槽位 {slot} 配对成功")
+            self.pair_target = 0
+            self.focus = "slots"
             self.send("slots")
+            try:
+                self.send(f"slotcfg {int(slot)}")
+            except ValueError:
+                pass
         elif result == "err":
-            self.log(f"配对到槽位 {slot} 失败")
+            self.log(f"槽位 {slot} 配对失败")
         else:
             self.log(f"槽位 {slot} 配对中…")
 
     def _parse_slot(self, text: str) -> None:
-        # SLOT <n> used=.. cur=.. mac=.. name=<rest>
         parts = text.split(" ", 1)
         if len(parts) != 2:
             return
@@ -418,12 +456,51 @@ class App:
         if "name=" in body:
             body, name = body.split("name=", 1)
         kv = self._kv(body)
+        caps_s = kv.get("caps", "--")
+        caps = set() if caps_s in ("--", "") else set(caps_s.split(","))
         self.slots[n] = {
             "used": kv.get("used", "0") == "1",
             "cur": kv.get("cur", "0") == "1",
             "mac": kv.get("mac", "--"),
             "name": name,
+            "caps": caps,
         }
+
+    def _parse_slotcfg(self, text: str) -> None:
+        parts = text.split(" ", 1)
+        if len(parts) != 2:
+            return
+        try:
+            slot = int(parts[0])
+        except ValueError:
+            return
+        if slot != self.slot_sel:
+            return
+        self.slot_cfg_slot = slot
+        kv = self._kv(parts[1])
+        try:
+            self.slot_cfg["codec_dis"] = int(kv.get("codec_dis", "0"))
+        except ValueError:
+            pass
+        for key in ("ldac", "lhdc", "tx"):
+            raw = kv.get(key, "")
+            if raw == "auto":
+                self.slot_cfg[key] = "auto"
+            elif raw:
+                try:
+                    self.slot_cfg[key] = int(raw)
+                except ValueError:
+                    pass
+
+    def _parse_txpower(self, text: str) -> None:
+        value = text.split()[0] if text.split() else ""
+        if value == "auto":
+            self.tx_mode = "auto"
+        else:
+            try:
+                self.tx_mode = int(value)
+            except ValueError:
+                pass
 
     def _parse_metrics(self, text: str) -> None:
         kv = self._kv(text)
@@ -434,31 +511,106 @@ class App:
             self.usb_bits = int(kv.get("usb_bits", "0"))
             self.usb_ch = int(kv.get("usb_ch", "0"))
             self.codec_rate = int(kv.get("codec_rate", "0"))
+            self.codec_bits = int(kv.get("codec_bits", "0"))
             self.kbps = int(kv.get("kbps", "0"))
-            self.ldac_mode = int(kv.get("ldac_mode", str(self.ldac_mode)))
+            self.req_rate = int(kv.get("req_rate", "0"))
+            self.req_bits = int(kv.get("req_bits", "0"))
+            if (self.req_rate and self.codec_rate == self.req_rate and
+                    (self.codec_bits == self.req_bits or self.codec_bits == 0) and
+                    (self.usb_rate != self.req_rate or
+                     self.usb_bits != self.req_bits)):
+                self._apply_host_rate(self.req_rate, self.req_bits)
         except ValueError:
             pass
-        txpwr = kv.get("txpwr", "")
-        if txpwr == "auto":
-            self.tx_auto = True
-        else:
+
+    @staticmethod
+    def _usbpods_node_id() -> int | None:
+        try:
+            out = subprocess.run(["pw-dump"], timeout=3, check=False,
+                                 capture_output=True, text=True)
+            data = json.loads(out.stdout or "[]")
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            return None
+        for obj in data:
+            if obj.get("type") != "PipeWire:Interface:Node":
+                continue
+            props = obj.get("info", {}).get("props", {})
+            if ("USBPods" in str(props.get("node.name", "")) or
+                    "USBPods" in str(props.get("node.description", ""))):
+                if str(props.get("media.class", "")).startswith("Audio/Sink"):
+                    return int(obj["id"])
+        return None
+
+    def _apply_host_rate(self, rate: int, bits: int) -> None:
+        now = time.time()
+        if rate <= 0:
+            return
+        if self.last_usbreq == (rate, bits) and now - self.last_usbreq_at < 10.0:
+            return
+        self.last_usbreq = (rate, bits)
+        self.last_usbreq_at = now
+        self.log(f"耳机需要 USB {rate // 1000}k/{bits}bit，请求电脑重采样")
+        # S31 不转换；主机 PipeWire 负责重采样和位深选择。
+        # PW 的 adapter 节点支持 node.param.Props: audio.format/audio.rate。
+        fmt = "S16LE" if bits == 16 else "S24LE"
+        node = self._usbpods_node_id()
+        if node is not None and shutil.which("pw-cli"):
+            payload = ('{ "params": [ "audio.format", "%s", "audio.rate", %d ] }'
+                       % (fmt, rate))
             try:
-                self.tx_dbm = int(txpwr)
-                self.tx_auto = False
-            except ValueError:
-                pass
+                subprocess.run(["pw-cli", "set-param", str(node), "Props", payload],
+                               timeout=2, check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.log(f"PipeWire 节点 {node} 已请求 {fmt}/{rate // 1000}k")
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.log(f"pw-cli 设置失败：{exc}")
+        if shutil.which("pw-metadata"):
+            allowed = "[ 44100 48000 88200 96000 176400 192000 ]"
+            try:
+                subprocess.run(["pw-metadata", "-n", "settings", "0",
+                                "clock.allowed-rates", allowed],
+                               timeout=2, check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(["pw-metadata", "-n", "settings", "0",
+                                "clock.force-rate", str(rate)],
+                               timeout=2, check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.log(f"PipeWire 已切到 {rate // 1000}k（主机重采样）")
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.log(f"PipeWire 切换失败：{exc}")
+
+    def _parse_usbreq(self, text: str) -> None:
+        kv = self._kv(text)
+        try:
+            rate = int(kv.get("rate", "0"))
+            bits = int(kv.get("bits", "0"))
+        except ValueError:
+            return
+        if rate <= 0:
+            return
+        self.req_rate = rate
+        self.req_bits = bits
+        self._apply_host_rate(rate, bits)
+
+    def _parse_mem(self, text: str) -> None:
+        kv = self._kv(text)
+        try:
+            self.mem["int_used"] = int(kv.get("ram_used", "0"))
+            self.mem["int_total"] = int(kv.get("ram_total", "0"))
+            self.mem["int_largest"] = int(kv.get("ram_largest", "0"))
+            self.mem["ps_used"] = int(kv.get("ps_used", "0"))
+            self.mem["ps_total"] = int(kv.get("ps_total", "0"))
+        except ValueError:
+            pass
 
     def _parse_store(self, text: str) -> None:
         kv = self._kv(text)
-        used = kv.get("nvs_used", "?")
-        free = kv.get("nvs_free", "?")
-        total = kv.get("nvs_total", "?")
-        slots = kv.get("slots", "?")
-        linkkeys = kv.get("linkkeys_est", "?")
-        self.store = (
-            f"存储：NVS 已用 {used}/{total} 条，空闲 {free}；"
-            f"槽位表 {slots} B；链路密钥约 {linkkeys} B"
-        )
+        try:
+            self.nvs["used"] = int(kv.get("nvs_used", "0"))
+            self.nvs["free"] = int(kv.get("nvs_free", "0"))
+            self.nvs["total"] = int(kv.get("nvs_total", "0"))
+        except ValueError:
+            pass
 
     def _parse_status(self, text: str) -> None:
         kv = self._kv(text)
@@ -469,106 +621,83 @@ class App:
             self.cur_slot = 0
         self.mac = kv.get("mac", "")
         codec_id = kv.get("codec", "0")
-        self.codec = {"1": "SBC", "2": "AAC", "3": "LDAC"}.get(codec_id, "none")
+        self.codec = {"1": "SBC", "2": "AAC", "3": "LDAC", "4": "AAC-ELD", "5": "LHDC"}.get(codec_id, "none")
         try:
             self.volume = int(kv.get("vol", "0"))
-        except ValueError:
-            self.volume = 0
-        try:
             self.stream = int(kv.get("stream", "0"))
-        except ValueError:
-            self.stream = 0
-        try:
-            self.ldac_kbps = int(kv.get("ldac", str(self.ldac_kbps)))
-        except ValueError:
-            pass
-        try:
-            self.ldac_mode = int(kv.get("ldac_mode", str(self.ldac_mode)))
         except ValueError:
             pass
         self.link_state = "connected" if self.connected else "idle"
         for n, slot in self.slots.items():
             slot["cur"] = n == self.cur_slot
 
-    # ---- 操作 ----
-    def refresh(self) -> None:
-        self.send("slots")
-        self.send("status")
-        self.send("store")
+    # ---- 槽位/扫描/配对 ----
+    def selected_slot(self) -> dict:
+        return self.slots[self.slot_sel]
+
+    def begin_pair(self) -> None:
+        self.pair_target = self.slot_sel
+        self.focus = "scan"
+        slot = self.selected_slot()
+        if slot["used"]:
+            self.log(f"目标槽位 {self.pair_target}（已有 {slot['name'] or slot['mac']}）")
+        else:
+            self.log(f"目标槽位 {self.pair_target}（空）")
+        if not self.scan or time.time() - self.scan_ts > 45.0:
+            self.send("scan")
+            self.log("开始扫描；选中设备后按 Enter 配对")
+        else:
+            self.log("在右侧选择设备，Enter 配对（s 重新扫描）")
+
+    def pair_scan(self) -> None:
+        if not self.pair_target:
+            self.log("请先在左侧选槽位并按 Enter")
+            self.focus = "slots"
+            return
+        if not self.scan:
+            self.log("扫描列表为空，按 s 扫描")
+            return
+        self.scan_sel = min(self.scan_sel, len(self.scan) - 1)
+        item = self.scan[self.scan_sel]
+        slot = self.pair_target
+        existing = self.slots.get(slot)
+        if existing and existing["used"] and existing["mac"] != item["mac"]:
+            self.pending_confirm = "pair"
+            self.pending_pair = (slot, item["mac"], item["name"])
+            self.log(f"槽位 {slot} 已有耳机：按 y 覆盖，其他键取消")
+            return
+        self.send_pair(slot, item["mac"], item["name"])
+
+    def send_pair(self, slot: int, mac: str, name: str) -> None:
+        self.send(f"pair {slot} {mac}")
+        self.log(f"配对 {name or mac} → 槽位 {slot}")
+        self.pending_confirm = None
+        self.pending_pair = None
+        self.pair_target = 0
+        self.focus = "slots"
 
     def connect_slot(self) -> None:
-        slot = self.slots.get(self.slot_sel)
-        if slot is None or not slot["used"]:
+        slot = self.selected_slot()
+        if not slot["used"]:
             self.log(f"槽位 {self.slot_sel} 为空")
             return
         self.send(f"connect {self.slot_sel}")
         self.log(f"正在连接槽位 {self.slot_sel}")
 
-    def begin_pair(self) -> None:
-        """在槽位面板按 Enter：选定配对槽位，焦点跳到扫描结果。"""
-        slot = self.slots.get(self.slot_sel)
-        if slot and slot["used"]:
-            name = slot["name"] or slot["mac"]
-            self.log(f"槽位 {self.slot_sel} 已有 {name}；配对成功将覆盖")
-        self.pair_target_slot = self.slot_sel
-        self.focus = 1
-        if not self.scan:
-            self.log(f"已选择槽位 {self.slot_sel}；按 s 扫描，再在右侧选择设备")
-        else:
-            self.log(f"已选择槽位 {self.slot_sel}；在右侧选择设备后按 Enter 配对")
-
-    def send_pair(self, slot: int, mac: str, name: str) -> None:
-        self.send(f"pair {slot} {mac}")
-        self.log(f"配对 {name or mac} 到槽位 {slot}")
-        self.pair_target_slot = 0
-        self.pending_pair = None
-        self.pending_confirm = None
-        self.focus = 0
-
-    def pair_scan(self) -> None:
-        """把扫描选中设备配对到已选槽位（Enter/p 共用）。"""
-        if not self.scan:
-            self.log("扫描列表为空，请先按 s 扫描")
-            return
-        if self.scan_sel >= len(self.scan):
-            self.scan_sel = 0
-        slot = self.pair_target_slot or self.slot_sel
-        item = self.scan[self.scan_sel]
-        existing = self.slots.get(slot)
-        if existing and existing["used"] and existing["mac"] != item["mac"]:
-            self.pending_confirm = "pair"
-            self.pending_pair = (slot, item["mac"], item["name"])
-            self.log(f"槽位 {slot} 已有耳机；按 y 确认覆盖，其他取消")
-            return
-        self.send_pair(slot, item["mac"], item["name"])
-
-    def do_pair_from_scan(self) -> None:
-        if self.pair_target_slot == 0:
-            self.log("请先在左侧选择槽位并按 Enter，再选择扫描设备")
-            self.focus = 0
-            return
-        self.pair_scan()
-
-    def quick_pair(self) -> None:
-        if self.pair_target_slot == 0:
-            self.pair_target_slot = self.slot_sel
-            self.focus = 1
-        self.pair_scan()
-
     def forget(self) -> None:
-        slot = self.slots.get(self.slot_sel)
-        if slot is None or not slot["used"]:
+        slot = self.selected_slot()
+        if not slot["used"]:
             self.log(f"槽位 {self.slot_sel} 为空")
             return
         self.pending_confirm = "forget"
-        self.log(f"按 y 确认忘记槽位 {self.slot_sel}（会删除链路密钥）")
+        self.log(f"按 y 确认忘记槽位 {self.slot_sel}")
 
     def rename(self, stdscr) -> None:
-        slot = self.slots.get(self.slot_sel)
-        if slot is None or not slot["used"]:
+        slot = self.selected_slot()
+        if not slot["used"]:
             self.log(f"槽位 {self.slot_sel} 为空")
             return
-        name = self.prompt(stdscr, f"重命名槽位 {self.slot_sel}：")
+        name = self.prompt(stdscr, f"槽位 {self.slot_sel} 新名称：")
         if name:
             self.send(f"rename {self.slot_sel} {name}")
             self.log(f"槽位 {self.slot_sel} 改名为 {name}")
@@ -589,52 +718,104 @@ class App:
             stdscr.timeout(100)
         return text.strip()
 
-    def codec_toggle(self) -> None:
-        if self.codec == "AAC":
-            self.send("codec aac off")
-            self.log("已关闭 AAC（下次连接生效）")
-        else:
-            self.send("codec aac on")
-            self.log("已开启 AAC（下次连接生效）")
+    # ---- 编码 / 功率 ----
+    def open_settings(self) -> None:
+        if not self.selected_slot().get("used"):
+            self.log(f"槽位 {self.slot_sel} 为空，先配对耳机")
+            self.focus = "slots"
+            return
+        self.pair_target = 0
+        self.focus = "settings"
+        self.settings_sel = 0
+        self.slot_cfg_slot = 0
+        self.send(f"slotcfg {self.slot_sel}")
 
-    def ldac_cycle(self) -> None:
-        order = [0, 330, 660, 990]
-        try:
-            idx = order.index(self.ldac_mode)
-        except ValueError:
-            idx = 2
-        nxt = order[(idx + 1) % len(order)]
-        self.ldac_mode = nxt
-        if nxt == 0:
-            self.send("ldac auto")
-            self.log("LDAC 码率切换为 自动（ABR，运行中生效）")
-        else:
-            self.send(f"ldac {nxt}")
-            self.log(f"LDAC 码率切换为 {nxt} kbps（运行中生效）")
+    def slot_caps(self) -> set[str]:
+        return set(self.slots[self.slot_sel].get("caps", set()))
 
-    def tx_cycle(self) -> None:
-        order = ["auto", 18, 12, 8, 4]
-        current = "auto" if self.tx_auto else self.tx_dbm
+    def codec_supported(self, name: str) -> bool:
+        if name == "SBC":
+            return True
+        caps = self.slot_caps()
+        return not caps or name in caps
+
+    CODEC_BITS = {"SBC": 1, "AAC": 2, "LDAC": 3, "AAC-ELD": 4, "LHDC": 5}
+
+    def slot_codec_on(self, name: str) -> bool:
+        return (self.slot_cfg["codec_dis"] & (1 << self.CODEC_BITS[name])) == 0
+
+    def toggle_codec(self) -> None:
+        if self.slot_cfg_slot != self.slot_sel:
+            self.log(f"正在读取槽位 {self.slot_sel} 配置…")
+            self.send(f"slotcfg {self.slot_sel}")
+            return
+        if self.settings_sel >= 5:
+            self.cycle_tx()
+            return
+        name = CODEC_ORDER[self.settings_sel]
+        if name == "SBC":
+            self.log("SBC 是强制基线，不能关闭")
+            return
+        if not self.codec_supported(name):
+            self.log(f"槽位 {self.slot_sel} 不支持 {name}")
+            return
+        enable = not self.slot_codec_on(name)
+        bit = 1 << self.CODEC_BITS[name]
+        if enable:
+            self.slot_cfg["codec_dis"] &= ~bit
+        else:
+            self.slot_cfg["codec_dis"] |= bit
+        self.send(f"slotcfg {self.slot_sel} codec {name.lower()} "
+                  f"{'on' if enable else 'off'}")
+        self.refresh_codecs_at = time.time() + 0.4
+        self.log(f"槽位 {self.slot_sel} {name} "
+                 f"{'开启' if enable else '关闭'}（下次连接生效）")
+
+    def cycle_codec_mode(self, step: int) -> None:
+        if self.slot_cfg_slot != self.slot_sel:
+            self.log(f"正在读取槽位 {self.slot_sel} 配置…")
+            self.send(f"slotcfg {self.slot_sel}")
+            return
+        if self.settings_sel >= 5:
+            self.cycle_tx(step)
+            return
+        name = CODEC_ORDER[self.settings_sel]
+        if name == "LDAC":
+            modes = LDAC_MODES
+            key = "ldac"
+        elif name == "LHDC":
+            modes = LHDC_MODES
+            key = "lhdc"
+        else:
+            return
+        current = self.slot_cfg.get(key, "auto")
         try:
-            idx = order.index(current)
+            idx = modes.index(current)
         except ValueError:
             idx = 0
-        nxt = order[(idx + 1) % len(order)]
-        if nxt == "auto":
-            self.tx_auto = True
-            self.send("txpower auto")
-            self.log("TX 功率切换为 自动（下次连接生效）")
-        else:
-            self.tx_auto = False
-            self.tx_dbm = int(nxt)
-            self.send(f"txpower {nxt}")
-            self.log(f"TX 功率切换为 {nxt} dBm（下次连接生效）")
+        mode = modes[(idx + step) % len(modes)]
+        self.slot_cfg[key] = mode
+        arg = "auto" if mode == "auto" else str(mode)
+        self.send(f"slotcfg {self.slot_sel} {key} {arg}")
+        self.refresh_codecs_at = time.time() + 0.4
+        self.log(f"槽位 {self.slot_sel} {name} 码率 "
+                 f"{'自动' if mode == 'auto' else str(mode) + ' kbps'}（运行中生效）")
 
-    def ldac_toggle(self) -> None:
-        self.ldac_on = not self.ldac_on
-        self.send("codec ldac on" if self.ldac_on else "codec ldac off")
-        self.log("已开启 LDAC（下次连接生效）" if self.ldac_on
-                 else "已关闭 LDAC（下次连接生效）")
+    def cycle_tx(self, step: int = 1) -> None:
+        if self.slot_cfg_slot != self.slot_sel:
+            self.log(f"正在读取槽位 {self.slot_sel} 配置…")
+            self.send(f"slotcfg {self.slot_sel}")
+            return
+        try:
+            idx = TX_MODES.index(self.slot_cfg.get("tx", "auto"))
+        except ValueError:
+            idx = 0
+        mode = TX_MODES[(idx + step) % len(TX_MODES)]
+        self.slot_cfg["tx"] = mode
+        arg = "auto" if mode == "auto" else str(mode)
+        self.send(f"slotcfg {self.slot_sel} tx {arg}")
+        self.log(f"槽位 {self.slot_sel} TX 功率："
+                 f"{'自动' if mode == 'auto' else str(mode) + ' dBm'}（下次连接生效）")
 
     # ---- 帮助 ----
     def show_help(self, stdscr) -> None:
@@ -642,30 +823,20 @@ class App:
         lines = [
             "USBPods S31 使用说明",
             "",
-            "1-4        选择槽位",
-            "↑ / ↓      移动选择；Tab 在槽位/扫描结果之间切换",
-            "Enter      在槽位：选定配对槽位，焦点跳到扫描结果",
-            "           在扫描结果：把选中设备配对到已选槽位",
-            "g          连接当前槽位（切换已配对耳机）",
-            "p          快捷配对：当前槽位 + 选中的扫描设备",
-            "Esc        取消配对选择",
-            "s          扫描约 13 秒，结果出现在右侧",
-            "d          断开当前耳机（不会自动重连）",
-            "f          忘记当前槽位（按 y 确认，会删链路密钥）",
-            "r          重命名当前槽位",
-            "c          切换 AAC 开/关（下次连接生效）",
-            "l          切换 LDAC 码率 自动/330/660/990（运行中生效）",
-            "k          开关 LDAC（下次连接生效）",
-            "t          切换 TX 功率 自动/18/12/8/4 dBm（下次连接生效）",
-            "i          立即刷新",
-            "h          显示本帮助",
-            "q          退出",
+            "配对：耳机进入配对模式 → ↑↓ 选槽位 → Enter（自动扫描）",
+            "      → 右侧 ↑↓ 选设备 → Enter；占用槽位按 y 覆盖",
+            "切换：↑↓ 选槽位 → g；固件会先断开旧耳机再连新的",
+            "断开：d；忘记：f（y 确认，会删链路密钥）；改名：r",
             "",
-            "首次配对：耳机进入配对模式 → s 扫描 → 1-4 选槽位 → Enter",
-            "          → 右侧 ↑/↓ 选设备 → Enter 配对（已占用槽位需 y 确认）",
-            "切换耳机：1-4 选目标槽位 → g；固件会先断开旧耳机再连新的",
-            "LDAC：耳机需在 Sony App 开启“声音质量优先/LDAC”，",
-            "      连接后按 l 循环 330/660/990；状态栏显示实际协商结果",
+            "编码：Tab 进入右侧“编码/功率”面板",
+            "      ↑↓ 选行；Enter/空格 开关；←→ 改 LDAC/LHDC 码率",
+            "      SBC 固定；编码开关下次连接生效，码率运行中生效",
+            "      每个槽位的编码设置独立保存，切耳机自动加载",
+            "TX：面板最后一行，←→ 切换 自动/4/8/12/14/18 dBm",
+            "    TX 功率只影响新连接，改完需要重新连接；按槽位保存",
+            "",
+            "顶部内存：RAM/PSRAM 已用百分比；NVS 为配对/设置存储",
+            "         “最大块”是内部 RAM 最大连续空闲块",
             "",
             "按任意键返回",
         ]
@@ -686,102 +857,182 @@ class App:
     def draw(self, stdscr) -> None:
         stdscr.erase()
         h, w = stdscr.getmaxyx()
-        if h < 16 or w < 60:
-            stdscr.addstr(0, 0, fit("终端太小（至少需要 60×16）", w - 1))
+        if h < 20 or w < 72:
+            stdscr.addstr(0, 0, fit("终端太小（至少 72×20）", w - 1))
             stdscr.refresh()
             return
 
-        left_w = max(40, w // 2)
-        right_w = w - left_w - 1
-
         # 顶部状态
-        head = f"USBPods S31  {self.port}  [{self.state_label()}]"
-        stdscr.addstr(0, 0, fit(head, w - 1), curses.A_BOLD)
-        ldac_mode = "自动" if self.ldac_mode == 0 else f"{self.ldac_mode}"
-        line2 = (
-            f"槽位 {self.cur_slot or '-'}  MAC {self.mac or '--'}  "
-            f"编码 {self.codec_label()}  LDAC {ldac_mode}  "
-            f"音量 {self.volume}  码流 {self.stream}"
-        )
-        stdscr.addstr(1, 0, fit(line2, w - 1))
+        title = f"USBPods S31  [{self.state_label()}]  {self.port}"
+        stdscr.addstr(0, 0, fit(title, w - 1), curses.A_BOLD | curses.A_REVERSE)
+
+        slot = self.slots.get(self.cur_slot) if self.cur_slot else None
+        peer = slot["name"] if slot and slot["name"] else (self.mac or "--")
+        line1 = (f"槽位 {self.cur_slot or '-'}  {peer}  "
+                 f"编码 {self.codec_label()}  音量 {self.volume}  "
+                 f"{'播放' if self.stream else '待机'}")
+        stdscr.addstr(1, 0, fit(line1, w - 1), curses.A_BOLD)
 
         usb = ("--" if self.usb_rate == 0
                else f"{self.usb_rate // 1000}k/{self.usb_bits}bit/{self.usb_ch}ch")
-        codec_rate = "--" if self.codec_rate == 0 else f"{self.codec_rate // 1000}k"
-        limit = 990 if self.codec == "LDAC" else 0
-        line3 = (
-            f"USB {usb}  编码 {codec_rate}  流 {self.kbps}kbps"
-            + (f" / 上限 {limit}" if limit else "")
-            + f"  CPU0 {self.cpu0}%  CPU1 {self.cpu1}%  "
-            + (f"TX 自动" if self.tx_auto else f"TX {self.tx_dbm}dBm")
-        )
-        stdscr.addstr(2, 0, fit(line3, w - 1), curses.A_DIM)
+        cr = ("--" if self.codec_rate == 0
+              else f"{self.codec_rate // 1000}k/{self.codec_bits or '?'}bit")
+        tx = "自动" if self.tx_mode == "auto" else f"{self.tx_mode}dBm"
+        wait = ""
+        if self.req_rate and (self.usb_rate != self.req_rate or
+                              self.usb_bits != self.req_bits):
+            wait = f"  等PC {self.req_rate // 1000}k/{self.req_bits}bit"
+        line2 = (f"USB {usb} → 编码 {cr}  流 {self.kbps}kbps  "
+                 f"CPU0 {self.cpu0}%  CPU1 {self.cpu1}%  TX {tx}{wait}")
+        stdscr.addstr(2, 0, fit(line2, w - 1), curses.A_DIM)
 
-        top = 4
-        bottom = h - LOG_LINES - 3
+        mem = self.mem
+        ram = (f"RAM {pct(mem['int_used'], mem['int_total'])} "
+               f"{fmt_bytes(mem['int_used'])}/{fmt_bytes(mem['int_total'])}"
+               f"(块{fmt_bytes(mem['int_largest'])})")
+        ps = (f"PSRAM {pct(mem['ps_used'], mem['ps_total'])} "
+              f"{fmt_bytes(mem['ps_used'])}/{fmt_bytes(mem['ps_total'])}")
+        nvs_pct = (f"{self.nvs['used'] * 100 // self.nvs['total']}%"
+                   if self.nvs["total"] else "--")
+        nvs = f"NVS {nvs_pct}"
+        stdscr.addstr(3, 0, fit(f"内存  {ram}  {ps}  {nvs}", w - 1), curses.A_DIM)
 
-        # 槽位面板
+        top = 5
+        bottom = h - LOG_LINES - 2
+        left_w = max(38, w * 46 // 100)
+        right_w = w - left_w - 1
+        sx = left_w + 1
+
+        # 左侧槽位（每槽两行：名称 + MAC/能力）
         title = "配对槽位"
-        if self.pair_target_slot:
-            title = f"配对槽位（目标 {self.pair_target_slot}）"
-        elif self.focus == 0:
-            title += "（焦点）"
+        if self.pair_target:
+            title += f"（配对目标 {self.pair_target}）"
         stdscr.addstr(top, 0, fit(title, left_w), curses.A_BOLD)
-        for idx, n in enumerate(range(1, SLOT_COUNT + 1)):
-            row = top + 1 + idx
-            if row >= bottom:
+        row = top + 1
+        for n in range(1, SLOT_COUNT + 1):
+            if row + 1 >= bottom:
                 break
             slot = self.slots[n]
-            mark = ">" if (self.focus == 0 and n == self.slot_sel) else " "
-            cur = "*" if slot["cur"] else " "
+            selected = self.focus == "slots" and n == self.slot_sel
+            target = self.pair_target == n
             name = slot["name"] or ("（空）" if not slot["used"] else "（未命名）")
-            text = f"{mark} {n} {cur} " + fit(name, 14) + " " + slot["mac"]
-            attr = curses.A_REVERSE if (self.focus == 0 and n == self.slot_sel) else curses.A_NORMAL
+            mark = ">" if selected else ("→" if target else " ")
+            star = "*" if slot["cur"] else " "
+            text = f"{mark} {n} {star} " + fit(name, left_w - 7)
+            attr = curses.A_REVERSE if selected else (curses.A_BOLD if target else curses.A_NORMAL)
             stdscr.addstr(row, 0, fit(text, left_w), attr)
+            if slot["used"]:
+                caps = ",".join(c for c in CODEC_ORDER if c in slot["caps"]) or "--"
+                sub = f"    {slot['mac']}  支持 {caps}"
+            else:
+                sub = "    --"
+            stdscr.addstr(row + 1, 0, fit(sub, left_w), curses.A_DIM)
+            row += 2
 
-        # 扫描面板
-        sx = left_w + 1
-        if self.pair_target_slot:
-            scan_title = f"槽位 {self.pair_target_slot} 选设备（Enter 配对）"
+        # 右侧：扫描 / 编码功率
+        if self.focus == "scan" or self.pair_target:
+            self._draw_scan(stdscr, top, sx, right_w, bottom, h, w)
         else:
-            scan_title = "扫描结果"
-        if self.scan_active:
-            scan_title += "（扫描中…）"
-        stdscr.addstr(top, sx, fit(scan_title, right_w), curses.A_BOLD)
-        if not self.scan:
-            stdscr.addstr(top + 1, sx, fit("（按 s 开始扫描）", right_w), curses.A_DIM)
-        for idx, item in enumerate(self.scan):
-            row = top + 1 + idx
-            if row >= bottom:
-                break
-            selected = self.focus == 1 and idx == self.scan_sel
-            name = item["name"] or item["mac"]
-            text = f"{'>' if selected else ' '} " + fit(name, 12) + " " + item["mac"]
-            attr = curses.A_REVERSE if selected else curses.A_NORMAL
-            stdscr.addstr(row, sx, fit(text, right_w), attr)
-
-        # 存储行
-        if self.store:
-            stdscr.addstr(bottom, 0, fit(self.store, w - 1), curses.A_DIM)
+            self._draw_settings(stdscr, top, sx, right_w, bottom, h, w)
 
         # 日志
-        log_top = bottom + 1
+        log_top = h - LOG_LINES - 2
         stdscr.addstr(log_top, 0, fit("日志", w - 1), curses.A_BOLD)
         for i, text in enumerate(self.logs[-LOG_LINES:]):
-            row = log_top + 1 + i
-            if row >= h - 1:
+            r = log_top + 1 + i
+            if r >= h - 1:
                 break
-            stdscr.addstr(row, 0, fit(text, w - 1))
+            stdscr.addstr(r, 0, fit(text, w - 1), curses.A_DIM)
+        if self.pending_confirm:
+            stdscr.addstr(h - 2, 0,
+                          fit("按 y 确认，其他键取消", w - 1),
+                          curses.A_REVERSE | curses.A_BOLD)
 
-        # 帮助行
-        help_text = (
-            "[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]选槽/配对 [g]连接 "
-            "[d]断开 [f]忘记 [r]改名 [c]AAC [l]LDAC码率 [k]LDAC开关 [t]TX功率 [s]扫描 [h]帮助 [q]退出"
-        )
+        help_text = ("↑↓选择  Tab编码/功率  Enter配对  g连接  s扫描  "
+                     "d断开  f忘记  r改名  h帮助  q退出")
         stdscr.addstr(h - 1, 0, fit(help_text, w - 1), curses.A_REVERSE)
         stdscr.refresh()
 
-    # ---- 主循环 ----
+    def _draw_settings(self, stdscr, top: int, sx: int, width: int,
+                       bottom: int, h: int, w: int) -> None:
+        slot = self.slots[self.slot_sel]
+        caps = ",".join(c for c in CODEC_ORDER if c in slot["caps"]) or "--"
+        title = f"编码 / TX 功率（槽位 {self.slot_sel} 支持 {caps}）"
+        stdscr.addstr(top, sx, fit(title, width), curses.A_BOLD)
+        row = top + 1
+        if not slot["used"]:
+            stdscr.addstr(row, sx, fit("（空槽位，先配对）", width), curses.A_DIM)
+            row += 1
+        elif self.slot_cfg_slot != self.slot_sel:
+            stdscr.addstr(row, sx, fit("读取槽位配置…", width), curses.A_DIM)
+            return
+        codec_rows = 5
+        for i, name in enumerate(CODEC_ORDER):
+            r = row + i
+            if r >= bottom:
+                break
+            supported = self.codec_supported(name)
+            selected = self.focus == "settings" and self.settings_sel == i
+            on = self.slot_codec_on(name) if slot["used"] else True
+            check = "[x]" if on else "[ ]"
+            if not supported:
+                check = "[-]"
+            if name == "LDAC":
+                mode = self.slot_cfg.get("ldac", 660)
+                mode = "自动" if mode == "auto" else f"{mode} kbps"
+                text = f"{check} {name:<4} {mode}"
+            elif name == "LHDC":
+                mode = self.slot_cfg.get("lhdc", "auto")
+                mode = "自动" if mode == "auto" else f"{mode} kbps"
+                text = f"{check} {name:<4} {mode}"
+            elif name == "SBC":
+                text = f"{check} {name:<4} 固定"
+            else:
+                text = f"{check} {name:<4}"
+            attr = curses.A_REVERSE if selected else (curses.A_NORMAL if supported else curses.A_DIM)
+            stdscr.addstr(r, sx, fit(text, width), attr)
+        # TX 行
+        r = row + codec_rows
+        if r < bottom:
+            selected = self.focus == "settings" and self.settings_sel == 5
+            txv = self.slot_cfg.get("tx", 18)
+            tx = "自动" if txv == "auto" else f"{txv} dBm"
+            text = f"TX 功率  {tx}"
+            attr = curses.A_REVERSE if selected else curses.A_NORMAL
+            stdscr.addstr(r, sx, fit(text, width), attr)
+            r += 1
+        if r < bottom:
+            stdscr.addstr(r, sx, fit("Enter/空格 开关  ←/→ 码率/功率", width),
+                          curses.A_DIM)
+            r += 1
+        if r < bottom:
+            stdscr.addstr(r, sx, fit("编码开关下次连接生效；码率运行中生效；TX 需新 ACL",
+                                     width), curses.A_DIM)
+
+    def _draw_scan(self, stdscr, top: int, sx: int, width: int,
+                   bottom: int, h: int, w: int) -> None:
+        if self.pair_target:
+            title = f"槽位 {self.pair_target} 选设备（Enter 配对，Esc 取消）"
+        else:
+            title = "扫描结果"
+        if self.scan_active:
+            title += "（扫描中）"
+        stdscr.addstr(top, sx, fit(title, width), curses.A_BOLD)
+        if not self.scan:
+            msg = "扫描中…让耳机进入配对模式" if self.scan_active else "按 s 扫描"
+            stdscr.addstr(top + 1, sx, fit(msg, width), curses.A_DIM)
+            return
+        for idx, item in enumerate(self.scan):
+            r = top + 1 + idx
+            if r >= bottom:
+                break
+            selected = self.focus == "scan" and idx == self.scan_sel
+            name = item["name"] or item["mac"]
+            text = f"{'>' if selected else ' '} {fit(name, 14)} {item['mac']}"
+            attr = curses.A_REVERSE if selected else curses.A_NORMAL
+            stdscr.addstr(r, sx, fit(text, width), attr)
+
+    # ---- 键盘 ----
     def on_key(self, ch, stdscr) -> None:
         if self.pending_confirm:
             if isinstance(ch, str) and ch.lower() == "y":
@@ -793,81 +1044,107 @@ class App:
                     self.send_pair(slot, mac, name)
             else:
                 self.log("已取消")
-                self.pair_target_slot = 0
+                self.pair_target = 0
                 self.pending_pair = None
-                self.focus = 0
+                self.focus = "slots"
             self.pending_confirm = None
             return
 
         if isinstance(ch, int):
             if ch == curses.KEY_UP:
-                if self.focus == 0:
-                    self.slot_sel = max(1, self.slot_sel - 1)
-                else:
-                    self.scan_sel = max(0, self.scan_sel - 1)
+                self._move(-1)
             elif ch == curses.KEY_DOWN:
-                if self.focus == 0:
-                    self.slot_sel = min(SLOT_COUNT, self.slot_sel + 1)
-                elif self.scan:
-                    self.scan_sel = min(len(self.scan) - 1, self.scan_sel + 1)
+                self._move(1)
+            elif ch == curses.KEY_LEFT:
+                if self.focus == "settings":
+                    self.cycle_codec_mode(-1)
+            elif ch == curses.KEY_RIGHT:
+                if self.focus == "settings":
+                    self.cycle_codec_mode(1)
             elif ch == 27:  # Esc
-                if self.pair_target_slot:
-                    self.log("已取消配对选择")
-                    self.pair_target_slot = 0
-                    self.pending_pair = None
-                    self.focus = 0
+                if self.focus in ("scan", "settings"):
+                    self.pair_target = 0
+                    self.focus = "slots"
+                    self.log("已返回槽位")
             return
 
+        if ch == "\x1b":
+            if self.focus in ("scan", "settings"):
+                self.pair_target = 0
+                self.focus = "slots"
+                self.log("已返回槽位")
+            return
         if ch in ("\n", "\r"):
-            if self.focus == 1:
-                self.do_pair_from_scan()
+            if self.focus == "scan":
+                self.pair_scan()
+            elif self.focus == "settings":
+                if self.settings_sel >= 5:
+                    self.cycle_tx(1)
+                else:
+                    self.toggle_codec()
             else:
                 self.begin_pair()
         elif ch == "\t":
-            self.focus = 1 - self.focus
+            if self.focus == "scan":
+                self.focus = "slots"
+            elif self.focus == "settings":
+                self.focus = "slots"
+            else:
+                self.open_settings()
         elif ch in "1234":
             self.slot_sel = int(ch)
-            if self.pair_target_slot:
-                self.pair_target_slot = int(ch)
-            else:
-                self.focus = 0
-        elif ch == "s":
-            self.send("scan")
-            self.log("请求扫描")
+            if self.pair_target:
+                self.pair_target = int(ch)
+            if self.focus != "settings":
+                self.focus = "slots"
+            self.slot_cfg_slot = 0
+            self.send(f"slotcfg {self.slot_sel}")
+        elif ch == " " and self.focus == "settings":
+            self.toggle_codec()
         elif ch == "g":
             self.connect_slot()
-        elif ch == "p":
-            self.quick_pair()
+        elif ch == "s":
+            self.focus = "scan"
+            self.send("scan")
+            self.scan_ts = time.time()
+            self.log("请求扫描")
         elif ch == "d":
             self.send("disconnect")
-            self.log("断开")
+            self.log("断开当前耳机")
         elif ch == "f":
             self.forget()
         elif ch == "r":
             self.rename(stdscr)
         elif ch == "c":
-            self.codec_toggle()
-        elif ch == "l":
-            self.ldac_cycle()
-        elif ch == "k":
-            self.ldac_toggle()
+            self.open_settings()
         elif ch == "t":
-            self.tx_cycle()
-        elif ch == "i":
-            self.refresh()
+            self.open_settings()
+            self.settings_sel = 5
+            self.cycle_tx(1)
         elif ch == "h":
             self.show_help(stdscr)
         elif ch == "q":
             self.running = False
 
+    def _move(self, step: int) -> None:
+        if self.focus == "slots":
+            self.slot_sel = min(SLOT_COUNT, max(1, self.slot_sel + step))
+            self.slot_cfg_slot = 0
+            self.send(f"slotcfg {self.slot_sel}")
+        elif self.focus == "settings":
+            self.settings_sel = min(5, max(0, self.settings_sel + step))
+        elif self.focus == "scan" and self.scan:
+            self.scan_sel = min(len(self.scan) - 1, max(0, self.scan_sel + step))
+
+    # ---- 主循环 ----
     def run(self, stdscr) -> None:
         curses.curs_set(0)
         stdscr.nodelay(True)
         stdscr.timeout(100)
         self.connect()
-        last_poll = time.time()
-        last_slots = time.time()
-        last_metrics = time.time()
+        last_status = 0.0
+        last_slots = 0.0
+        last_metrics = 0.0
         while self.running:
             try:
                 ch = stdscr.get_wch()
@@ -888,25 +1165,26 @@ class App:
                 else:
                     self.handle_line(line)
 
-            if self.link_state == "offline" and time.time() - self.last_retry > 2.0:
-                self.last_retry = time.time()
-                port = discover_port() or self.port
-                self.port = port
-                self.sp = SerialPort(port, self.q)
+            now = time.time()
+            if self.link_state == "offline" and now - self.last_retry > 2.0:
+                self.last_retry = now
+                self.port = discover_port() or self.port
+                self.sp = SerialPort(self.port, self.q)
                 self.connect()
 
-            if time.time() - last_metrics > 1.0:
+            if now - last_metrics > 2.0:
                 self.send("metrics")
-                last_metrics = time.time()
-
-            if time.time() - last_poll > 5.0:
+                last_metrics = now
+            if now - last_status > 5.0:
                 self.send("status")
-                last_poll = time.time()
-
-            if time.time() - last_slots > 10.0:
+                last_status = now
+            if now - last_slots > 15.0:
                 self.send("slots")
                 self.send("store")
-                last_slots = time.time()
+                last_slots = now
+            if self.refresh_codecs_at and now >= self.refresh_codecs_at:
+                self.refresh_codecs_at = 0.0
+                self.send(f"slotcfg {self.slot_sel}")
 
             self.draw(stdscr)
 

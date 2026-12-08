@@ -87,16 +87,21 @@ void codec_ldac_on_media_open(void);   /* real MTU known — re-derive packing *
 void codec_ldac_tick(void);           /* pump tick: apply a requested quality to the
                                          running encoder (no replug needed) */
 bool codec_aaceld_matches(uint32_t vendor_id, uint16_t codec_id);
-void codec_ldac_note_capability(bool present);
+void codec_ldac_note_capability(bool present, uint8_t sink_rates);
 void codec_aaceld_note_capability(bool present);
+bool codec_aaceld_is_available(void);
+int  codec_aaceld_live_kbps(void);
+void codec_aaceld_reset_rtp_clock(void);
 
 /* ---- LHDC V5 (Savitech vendor codec; Rust encoder in 3rd-party/lhdcv5) -- */
 bool codec_lhdc_matches(uint32_t vendor_id, uint16_t codec_id);
 void codec_lhdc_note_capability(bool present, const uint8_t *caps11, uint8_t remote_seid);
 void codec_lhdc_on_configuration(const uint8_t *packet);
 int  codec_lhdc_live_kbps(void);      /* encoder's current rate, 0 = not running */
-int  codec_lhdc_setting_kbps(void);   /* persisted choice: 256 / 400 / 500 */
+int  codec_lhdc_setting_kbps(void);   /* effective persisted choice */
+int  codec_lhdc_setting_mode_kbps(void); /* 0 = auto, else 256/400/500/900 */
 void codec_lhdc_request_rate(uint8_t r);  /* 1/2/3 = 256/400/500 — live via tick */
 void codec_lhdc_tick(void);           /* pump tick: apply a requested bitrate */
+void codec_lhdc_bench(uint32_t rate, uint8_t bits, uint8_t bitrate_inx);
 
 #endif /* USBPODS_CODEC_H */

@@ -15,4 +15,3 @@ export PATH=/home/rh/.espressif/tools/cmake/4.0.3/bin:/home/rh/.espressif/tools/
 idf.py() {
     python "$IDF_PATH/tools/idf.py" "$@"
 }
-

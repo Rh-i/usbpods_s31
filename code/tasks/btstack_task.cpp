@@ -1,6 +1,6 @@
 /**
  * @file btstack_task.cpp
- * @brief BTstack run loop 任务 — core 1
+ * @brief BTstack run loop 任务 — core 0（与控制器/USB 同核）
  *
  * 所有 BTstack API 必须在这个任务里调用。M2 先完成 HCI up；M3 再挂
  * AVDTP/A2DP/AVRCP 事件和 5 ms 发送泵。
@@ -27,7 +27,8 @@ extern "C" void btstack_task(void *arg)
 {
     (void)arg;
 
-    ESP_LOGI(TAG, "task start");
+    ESP_LOGI(TAG, "task start core=%d prio=%u",
+             (int)xPortGetCoreID(), (unsigned)uxTaskPriorityGet(nullptr));
 
     if (usbpods_btstack_init() != 0U)
     {

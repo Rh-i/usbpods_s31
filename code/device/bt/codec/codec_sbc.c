@@ -8,10 +8,15 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+
 #include "codec.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"   /* AUDIO_SLOT_COUNT_* */
 #include "device/usb/uac2.h"
+#include "service/log/usbpods_log.h"
 #include "service/settings/settings.h"
 
 static avdtp_stream_endpoint_t *stream_endpoint_sbc;
@@ -57,24 +62,174 @@ static uint8_t local_stream_endpoint_sbc_media_codec_configuration[4];
 
 #define SBC_PAYLOAD_HDR 1   /* A2DP SBC media payload header: frame count */
 
+/* SBC 编码从 BTstack 同步路径迁到 CPU1：编码任务只写包队列，
+   BTstack 的 fill 只取已编码包。 */
+#define SBC_PKT_QUEUE 8
+#define SBC_PKT_MAX   1200
+typedef struct
+{
+    uint16_t len;
+    uint8_t  frames;
+    uint8_t  data[SBC_PKT_MAX];
+} sbc_pkt_t;
+
+static sbc_pkt_t         s_sbc_q[SBC_PKT_QUEUE];
+static volatile uint8_t  s_sbc_head;
+static volatile uint8_t  s_sbc_tail;
+static volatile uint8_t  s_sbc_count;
+static portMUX_TYPE      s_sbc_mux = portMUX_INITIALIZER_UNLOCKED;
+static TaskHandle_t      s_sbc_task;
+static SemaphoreHandle_t s_sbc_lock;
+static volatile bool     s_sbc_active;
+
+static void sbc_pkt_reset(void)
+{
+    taskENTER_CRITICAL(&s_sbc_mux);
+    s_sbc_head = s_sbc_tail = s_sbc_count = 0U;
+    taskEXIT_CRITICAL(&s_sbc_mux);
+}
+
+static bool sbc_pkt_pop(sbc_pkt_t *out)
+{
+    bool ok = false;
+    taskENTER_CRITICAL(&s_sbc_mux);
+    if (s_sbc_count > 0U)
+    {
+        *out = s_sbc_q[s_sbc_tail];
+        s_sbc_tail = (uint8_t)((s_sbc_tail + 1U) % SBC_PKT_QUEUE);
+        --s_sbc_count;
+        ok = true;
+    }
+    taskEXIT_CRITICAL(&s_sbc_mux);
+    return ok;
+}
+
+static bool sbc_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
+{
+    bool ok = false;
+    taskENTER_CRITICAL(&s_sbc_mux);
+    if (s_sbc_count < SBC_PKT_QUEUE)
+    {
+        sbc_pkt_t *pkt = &s_sbc_q[s_sbc_head];
+        pkt->len = len;
+        pkt->frames = frames;
+        memcpy(pkt->data, data, len);
+        s_sbc_head = (uint8_t)((s_sbc_head + 1U) % SBC_PKT_QUEUE);
+        ++s_sbc_count;
+        ok = true;
+    }
+    taskEXIT_CRITICAL(&s_sbc_mux);
+    return ok;
+}
+
+static void sbc_encoder_task(void *arg)
+{
+    (void)arg;
+    uint8_t pkt[SBC_PKT_MAX];
+
+    for (;;)
+    {
+        if (!s_sbc_active || s_sbc_count >= SBC_PKT_QUEUE)
+        {
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+        }
+
+        uint8_t frames = 0U;
+        uint16_t bytes = 0U;
+        int max_payload = (media_tracker.max_media_payload_size > 0)
+                              ? media_tracker.max_media_payload_size : 1000;
+        if (max_payload > SBC_PKT_MAX) max_payload = SBC_PKT_MAX;
+        const int payload_limit = max_payload - SBC_PAYLOAD_HDR;
+
+        if (s_sbc_lock != NULL) xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
+        if (!s_sbc_active)
+        {
+            if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
+            vTaskDelay(1);
+            continue;
+        }
+
+        while (frames < 8U)
+        {
+            uint8_t slot_idx;
+            if (!audio_slot_pop(&slot_idx)) break;
+
+            btstack_sbc_encoder_process_data(audio_slot_data(slot_idx));
+            const uint16_t frame_size = btstack_sbc_encoder_sbc_buffer_length();
+            if (frame_size == 0U ||
+                (int)bytes + (int)frame_size > payload_limit)
+            {
+                audio_slot_release(slot_idx);
+                break;
+            }
+            memcpy(&pkt[bytes], btstack_sbc_encoder_sbc_buffer(), frame_size);
+            bytes = (uint16_t)(bytes + frame_size);
+            ++frames;
+            audio_slot_release(slot_idx);
+        }
+        if (frames == 0U)
+        {
+            if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
+            vTaskDelay(1);
+            continue;
+        }
+        if (!sbc_pkt_push(pkt, bytes, frames))
+        {
+            /* 队列满：丢这一包，保持实时 */
+        }
+        if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
+    }
+}
+
+static void sbc_stop_task(void)
+{
+    s_sbc_active = false;
+    if (s_sbc_lock != NULL)
+    {
+        xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
+        xSemaphoreGive(s_sbc_lock);
+    }
+    if (s_sbc_task != NULL)
+    {
+        vTaskDelete(s_sbc_task);
+        s_sbc_task = NULL;
+    }
+    sbc_pkt_reset();
+}
+
 /* ---- send ---- */
 static void a2dp_demo_send_media_packet_sbc(void){
-    int num_bytes_in_frame = btstack_sbc_encoder_sbc_buffer_length();
+    const unsigned int num_audio_samples_per_sbc_buffer =
+        btstack_sbc_encoder_num_audio_frames();
+
+    if (s_sbc_active)
+    {
+        const uint8_t frames = media_tracker.codec_num_frames;
+        src_tx_pkts++;
+        a2dp_source_stream_send_media_payload_rtp(
+            media_tracker.avdtp_cid, media_tracker.local_seid, 0,
+            media_tracker.rtp_timestamp, media_tracker.codec_storage,
+            media_tracker.codec_storage_count);
+        media_tracker.rtp_timestamp +=
+            (uint32_t)frames * num_audio_samples_per_sbc_buffer;
+        media_tracker.codec_storage_count = 0;
+        media_tracker.codec_ready_to_send = 0;
+        media_tracker.codec_num_frames = 0;
+        return;
+    }
+
     int bytes_in_storage = media_tracker.codec_storage_count;
-    uint8_t num_sbc_frames = bytes_in_storage / num_bytes_in_frame;
-    // Prepend SBC Header
-    media_tracker.codec_storage[0] = num_sbc_frames;  // (fragmentation << 7) | (starting_packet << 6) | (last_packet << 5) | num_frames;
-    src_tx_pkts++; a2dp_source_stream_send_media_payload_rtp(media_tracker.avdtp_cid, media_tracker.local_seid, 0,
-                               media_tracker.rtp_timestamp,
-                               media_tracker.codec_storage, bytes_in_storage + 1);
-
-
-
-    // update rtp_timestamp
-    unsigned int num_audio_samples_per_sbc_buffer = btstack_sbc_encoder_num_audio_frames();
-
-    media_tracker.rtp_timestamp += num_sbc_frames * num_audio_samples_per_sbc_buffer;
-
+    uint8_t num_sbc_frames =
+        (uint8_t)(bytes_in_storage / btstack_sbc_encoder_sbc_buffer_length());
+    media_tracker.codec_storage[0] = num_sbc_frames;
+    src_tx_pkts++;
+    a2dp_source_stream_send_media_payload_rtp(
+        media_tracker.avdtp_cid, media_tracker.local_seid, 0,
+        media_tracker.rtp_timestamp, media_tracker.codec_storage,
+        bytes_in_storage + 1);
+    media_tracker.rtp_timestamp +=
+        (uint32_t)num_sbc_frames * num_audio_samples_per_sbc_buffer;
     media_tracker.codec_storage_count = 0;
     media_tracker.codec_ready_to_send = 0;
 }
@@ -83,6 +238,19 @@ static void a2dp_demo_send_media_packet_sbc(void){
 static int fill_sbc_audio_buffer(a2dp_media_sending_context_t * context){
     int total_num_bytes_read = 0;
     unsigned int num_audio_samples_per_sbc_buffer = btstack_sbc_encoder_num_audio_frames();
+
+    if (s_sbc_active)
+    {
+        if (context->codec_ready_to_send != 0U) return 0;
+        sbc_pkt_t pkt;
+        if (!sbc_pkt_pop(&pkt)) return 0;
+        if (pkt.len + 1U > sizeof(context->codec_storage)) return 0;
+        context->codec_storage[0] = pkt.frames;
+        memcpy(&context->codec_storage[1], pkt.data, pkt.len);
+        context->codec_storage_count = (uint16_t)(pkt.len + 1U);
+        context->codec_num_frames = pkt.frames;
+        return (int)pkt.frames * (int)num_audio_samples_per_sbc_buffer;
+    }
 
     /* RESERVE THE HEADER BYTE. Frames are staged at codec_storage[1 + count]
        and the send ships count + 1 bytes (the A2DP SBC payload header carries
@@ -156,7 +324,7 @@ void codec_sbc_on_capability(const uint8_t *packet){
 
 /* configuration accepted (AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION) */
 void codec_sbc_on_configuration(const uint8_t *packet){
-    printf("Set configuration and init encoder\n");
+    ULOG_LITE("Set configuration and init encoder\n");
     avdtp_media_codec_configuration_sbc_t sbc_configuration;
     sbc_configuration.reconfigure = avdtp_subevent_signaling_media_codec_sbc_configuration_get_reconfigure(packet);
     sbc_configuration.num_channels = avdtp_subevent_signaling_media_codec_sbc_configuration_get_num_channels(packet);
@@ -194,8 +362,15 @@ void codec_sbc_on_configuration(const uint8_t *packet){
     }
     dump_sbc_configuration(sbc_configuration);
 
+    if (s_sbc_lock == NULL)
+    {
+        s_sbc_lock = xSemaphoreCreateMutex();
+    }
+    sbc_stop_task();
+
     configure_sample_rate(sbc_configuration.sampling_frequency);
-    btstack_sbc_encoder_init(&sbc_encoder_state, SBC_MODE_STANDARD, 
+    usb_audio_request_format((uint32_t)sbc_configuration.sampling_frequency, 16U);
+    btstack_sbc_encoder_init(&sbc_encoder_state, SBC_MODE_STANDARD,
         sbc_configuration.block_length, sbc_configuration.subbands, 
         sbc_configuration.allocation_method, sbc_configuration.sampling_frequency, 
         sbc_configuration.max_bitpool_value,
@@ -204,6 +379,16 @@ void codec_sbc_on_configuration(const uint8_t *packet){
     audio_timer_interval = 10;
 
     audio_slot_queue_configure_with_count(btstack_sbc_encoder_num_audio_frames(), AUDIO_SLOT_COUNT_SBC);
+
+    sbc_pkt_reset();
+    s_sbc_active = true;
+    if (xTaskCreatePinnedToCore(sbc_encoder_task, "sbc_enc", 8192, NULL, 6,
+                                &s_sbc_task, 1) != pdPASS)
+    {
+        ULOG_ERR("SBC: encoder task create failed — synchronous fallback\n");
+        s_sbc_active = false;
+        s_sbc_task = NULL;
+    }
 
     cur_codec = CODEC_ID_SBC;
 
@@ -232,10 +417,12 @@ static uint8_t sbc_configure(void){
     }
     avdtp_source_register_delay_reporting_category(avdtp_local_seid(stream_endpoint_sbc));
     {
-        uint32_t usb_rate = 0U;
-        usb_audio_get_format(&usb_rate, NULL, NULL);
-        const uint32_t preferred =
-            (usb_rate == 44100U || usb_rate == 88200U || usb_rate == 176400U) ? 44100U : 48000U;
+        /* SBC 固定 16-bit；优先 48k，耳机只支持 44.1k 时用 44.1k。
+           随后请求 PC 切到该格式，S31 不做重采样。 */
+        const uint8_t sink_freq = avdtp_subevent_signaling_media_codec_sbc_capability_get_sampling_frequency_bitmap(
+            remote_seps[sbc_num].media_codec_event);
+        const uint32_t preferred = (sink_freq & 0x10U) ? 48000U :
+                                   ((sink_freq & 0x20U) ? 44100U : 48000U);
         avdtp_set_preferred_sampling_frequency(stream_endpoint_sbc, preferred);
     }
     /* JOINT stereo, not plain stereo: at the same bitpool it codes the
@@ -290,7 +477,8 @@ static bool sbc_available(void){
 }
 
 static void sbc_release(void){
-    /* BTstack's SBC encoder is static state — nothing to free */
+    /* BTstack's SBC encoder is static state — nothing to free. */
+    sbc_stop_task();
 }
 
 const codec_ops_t codec_sbc_ops = {

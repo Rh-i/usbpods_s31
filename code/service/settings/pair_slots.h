@@ -22,12 +22,29 @@ extern "C"
 #define PAIR_SLOT_COUNT     4U
 #define PAIR_SLOT_NAME_LEN  32U
 
+/* Last-seen A2DP source codec capabilities, cached per slot. */
+#define PAIR_CAPS_SBC   0x01U
+#define PAIR_CAPS_AAC   0x02U
+#define PAIR_CAPS_LDAC  0x04U
+#define PAIR_CAPS_LHDC  0x08U
+#define PAIR_CAPS_AACELD 0x10U   /* Apple AAC-ELD (vendor 0x004C/0x8001) */
+
 typedef struct __attribute__((packed))
 {
     uint8_t mac[6];
     char    name[PAIR_SLOT_NAME_LEN]; /* NUL-terminated UTF-8 */
     uint8_t used;                     /* 1 = slot occupied */
 } pair_slot_t;
+
+/* Per-headset audio preferences, persisted with the slot. */
+typedef struct __attribute__((packed))
+{
+    uint8_t codec_dis;      /* CODEC_ID_* disable mask (same as settings) */
+    uint8_t ldac_quality;   /* 0/2=660, 1=330, 3=990, 4=auto */
+    uint8_t lhdc_rate;      /* 0/2=auto/400, 1=256, 3=500, 4=900 */
+    uint8_t tx_mode;        /* 0=auto, 1=fixed */
+    int8_t  tx_dbm;         /* fixed value */
+} pair_slot_audio_t;
 
 /* Load the table; if absent, import up to 4 entries from settings()->saved[]
    so an existing AirPods pairing becomes slot 1 without re-pairing. */
@@ -42,6 +59,14 @@ void    pair_slots_mark_used(uint8_t slot);
 int     pair_slots_find_by_mac(const uint8_t mac[6]);    /* 1..4, 0 = none */
 uint8_t pair_slots_count(void);                     /* occupied slots */
 uint32_t pair_slots_blob_size(void);                /* for the store command */
+uint8_t pair_slots_caps_get(uint8_t slot);          /* PAIR_CAPS_* bits, 0 = unknown */
+void    pair_slots_caps_set(uint8_t slot, uint8_t caps);
+void    pair_slots_caps_clear(uint8_t slot);
+
+/* Per-slot codec/TX preferences (persisted independently of global settings). */
+bool pair_slots_audio_get(uint8_t slot, pair_slot_audio_t *out);
+bool pair_slots_audio_set(uint8_t slot, const pair_slot_audio_t *cfg);
+void pair_slots_audio_defaults(pair_slot_audio_t *out);
 
 #ifdef __cplusplus
 }

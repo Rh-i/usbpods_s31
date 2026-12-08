@@ -83,12 +83,12 @@ fn lhdc_enc_symbol_generation_step_1(
     let size = queue1.len();
     codeing_step_0 = if codeing_step_0 as usize > size { size as i32 } else { codeing_step_0 };
     let idx_max = size - codeing_step_0 as usize;
-    for i in 0..size {
-        if queue1[i] > 1 && data2_idx <= idx_max {
+    for (i, (&q1, q2)) in queue1.iter().zip(queue2.iter_mut()).enumerate() {
+        if q1 > 1 && data2_idx <= idx_max {
             data2_idx = i;
-            queue2[i] = (1 << 2) - 1 - 1;
+            *q2 = (1 << 2) - 1 - 1;
         } else {
-            queue2[i] = (queue1[i] & 1) as u8;
+            *q2 = (q1 & 1) as u8;
         }
     }
     *idx = data2_idx as i32;
@@ -125,11 +125,11 @@ fn lhdc_enc_symbol_generation_step_2(
                         break;
                     }
                     stop += 1;
-                    queue2[size2] = (1 << 2) - 1 - 1;
+                    unsafe { *queue2.get_unchecked_mut(size2) = (1 << 2) - 1 - 1; }
                     size2 += 1;
-                    queue2[size2] = ((tmp >> 1) & 1) as u8;
+                    unsafe { *queue2.get_unchecked_mut(size2) = ((tmp >> 1) & 1) as u8; }
                     size2 += 1;
-                    queue2[size2] = (tmp & 1) as u8;
+                    unsafe { *queue2.get_unchecked_mut(size2) = (tmp & 1) as u8; }
                     size2 += 1;
                     tmp >>= 2;
                 }
@@ -140,21 +140,21 @@ fn lhdc_enc_symbol_generation_step_2(
                 if tmp != 0 {
                     match tmp {
                         1 => {
-                            queue2[size2] = 1;
+                            unsafe { *queue2.get_unchecked_mut(size2) = 1; }
                             size2 += 1;
                         }
                         2 => {
-                            queue2[size2] = 1;
+                            unsafe { *queue2.get_unchecked_mut(size2) = 1; }
                             size2 += 1;
-                            queue2[size2] = 1;
+                            unsafe { *queue2.get_unchecked_mut(size2) = 1; }
                             size2 += 1;
                         }
                         _ => {
-                            queue2[size2] = 1;
+                            unsafe { *queue2.get_unchecked_mut(size2) = 1; }
                             size2 += 1;
-                            queue2[size2] = 1;
+                            unsafe { *queue2.get_unchecked_mut(size2) = 1; }
                             size2 += 1;
-                            queue2[size2] = 1;
+                            unsafe { *queue2.get_unchecked_mut(size2) = 1; }
                             size2 += 1;
                         }
                     }
@@ -164,7 +164,7 @@ fn lhdc_enc_symbol_generation_step_2(
                 return -1;
             }
             if tmp <= 2 {
-                queue2[size2] = 0;
+                unsafe { *queue2.get_unchecked_mut(size2) = 0; }
                 size2 += 1;
             }
         }
@@ -190,22 +190,38 @@ fn coef_calc(level: &mut fdata_buffer_struct, init_bn: i32, enc_pixel_size_byte:
     coef3[0] = init_bn;
     coef7[0] = init_bn;
     bits_num[0] = init_bn;
-    let mut diff3 = 0;
-    let mut diff7 = 0;
-    if enc_pixel_size_byte < 200 {
-        for i in 1..level.valid as usize {
-            coef3[i] = (coef3[i - 1] * 3 + bits_num[i] * 5) >> 3;
-            let diff_3_bits = coef3[i] - bits_num[i + 1];
-            diff3 += diff_3_bits ^ (diff_3_bits >> 31);
-            coef7[i] = (coef7[i - 1] * 7 + bits_num[i]) >> 3;
-            let diff_7_bits = coef7[i] - bits_num[i + 1];
-            diff7 += diff_7_bits ^ (diff_7_bits >> 31);
+    let mut diff3 = 0i32;
+    let mut diff7 = 0i32;
+    let valid = level.valid as usize;
+    if valid > 1 {
+        let bits = &bits_num[..valid + 1];
+        let c3 = &mut coef3[..valid];
+        let c7 = &mut coef7[..valid];
+        let mut prev3 = init_bn;
+        let mut prev7 = init_bn;
+        if enc_pixel_size_byte < 200 {
+            for i in 1..valid {
+                let v3 = (prev3 * 3 + bits[i] * 5) >> 3;
+                c3[i] = v3;
+                let diff_3_bits = v3 - bits[i + 1];
+                diff3 += diff_3_bits ^ (diff_3_bits >> 31);
+                let v7 = (prev7 * 7 + bits[i]) >> 3;
+                c7[i] = v7;
+                let diff_7_bits = v7 - bits[i + 1];
+                diff7 += diff_7_bits ^ (diff_7_bits >> 31);
+                prev3 = v3;
+                prev7 = v7;
+            }
+            level.symbol_flag = (diff7 <= diff3) as core::ffi::c_int;
+        } else {
+            for i in 1..valid {
+                let v7 = (prev7 * 7 + bits[i]) >> 3;
+                c7[i] = v7;
+                prev7 = v7;
+            }
+            level.symbol_flag = 1;
         }
-        level.symbol_flag = (diff7 <= diff3) as core::ffi::c_int;
     } else {
-        for i in 1..level.valid as usize {
-            coef7[i] = (coef7[i - 1] * 7 + bits_num[i]) >> 3;
-        }
         level.symbol_flag = 1;
     }
 }
@@ -250,8 +266,9 @@ fn lhdc_enc_nbyte_out(
     enc_arith.program(&enc_text.init_fq_tbl_02, enc_text.segment_setting.arith_init_1);
     let size = (enc_text.fdata_enc_buffer.level.fdata_q_size
         - enc_text.fdata_enc_buffer.level.valid) as usize;
-    for i in 0..size {
-        enc_arith.symbol_3(lossy_uc[enc_text.fdata_enc_buffer.level.valid as usize + i] as u32)?;
+    let start = enc_text.fdata_enc_buffer.level.valid as usize;
+    for &uc in &lossy_uc[start..start + size] {
+        enc_arith.symbol_3(uc as u32)?;
     }
     let i = enc_arith.clear(bit_outputter)?;
     enc_text.fdata_enc_buffer.level.fdata_q_true_len = i << 3_i32;
@@ -262,9 +279,11 @@ fn lhdc_enc_nbyte_esti(enc_text: &mut fdata_all_buffer_struct) -> i32 {
     let real_data: &[u32] =
         &<[u32]>::ref_from_bytes(enc_text.fdata_enc_buffer.level.fdata_q_quant.as_bytes()).unwrap()
             [enc_text.pixel_num as usize - enc_text.fdata_enc_buffer.level.valid as usize..];
-    for i in 0..enc_text.fdata_enc_buffer.level.valid as usize {
-        bits_num[i + 1] = (log_2(real_data[i]) as i32) << 7_i32;
+    let valid = enc_text.fdata_enc_buffer.level.valid as usize;
+    for (dst, &src) in bits_num[1..=valid].iter_mut().zip(real_data.iter()) {
+        *dst = (log_2(src) as i32) << 7_i32;
     }
+
     let ibn = init_bn(enc_text);
     let level = &mut enc_text.fdata_enc_buffer.level;
     coef_calc(level, ibn, enc_text.enc_pixel_size_byte as _);
@@ -272,27 +291,33 @@ fn lhdc_enc_nbyte_esti(enc_text: &mut fdata_all_buffer_struct) -> i32 {
         [enc_text.pixel_num as usize - level.valid as usize..];
 
     let mut total: u32 = 0;
+    let valid = level.valid as usize;
     if level.symbol_flag == 1 {
         // coef7, doesn't alias rb, but does alias queue1
         let coef = <[i32]>::mut_from_bytes(level.fdata_q_quant_2_symbol.as_mut_bytes()).unwrap();
         let rb = &mut level.fdata_q_quant_rem;
-        for i in 0..level.valid as usize {
+        for ((c, r), &d) in coef[..valid].iter_mut()
+            .zip(rb[..valid].iter_mut())
+            .zip(real_data[..valid].iter())
+        {
             let reserved_bits =
-                (coef[i] + (1_i32 << 7 as core::ffi::c_int >> 1 as core::ffi::c_int)) >> 7_i32;
-            // TODO(b/454096420) is this cast an issue?
-            coef[i] = (real_data[i] >> reserved_bits) as _;
-            rb[i] = reserved_bits;
+                (*c + (1_i32 << 7 as core::ffi::c_int >> 1 as core::ffi::c_int)) >> 7_i32;
+            *c = (d >> reserved_bits) as _;
+            *r = reserved_bits;
             total = total.wrapping_add(reserved_bits as u32);
         }
     } else {
         // coef3, it aliases rb, but doesn't alias queue1
         let coef = &mut level.fdata_q_quant_rem;
-        for i in 0..level.valid as usize {
-            let queue_1 = &mut level.fdata_q_quant_2_symbol;
+        let queue_1 = &mut level.fdata_q_quant_2_symbol;
+        for ((c, q), &d) in coef[..valid].iter_mut()
+            .zip(queue_1[..valid].iter_mut())
+            .zip(real_data[..valid].iter())
+        {
             let reserved_bits =
-                (coef[i] + (1_i32 << 7 as core::ffi::c_int >> 1 as core::ffi::c_int)) >> 7_i32;
-            queue_1[i] = real_data[i] >> reserved_bits;
-            coef[i] = reserved_bits;
+                (*c + (1_i32 << 7 as core::ffi::c_int >> 1 as core::ffi::c_int)) >> 7_i32;
+            *q = d >> reserved_bits;
+            *c = reserved_bits;
             total = total.wrapping_add(reserved_bits as u32);
         }
     }
@@ -875,36 +900,36 @@ fn lhdc_enc_lossy_freq_level(fdata_all_buffer: &mut fdata_all_buffer_struct, lev
     let out = &mut fdata_all_buffer.fdata_enc_buffer.level.fdata_q_quant;
     let fdata_q_len = &mut fdata_all_buffer.fdata_enc_buffer.level.fdata_q_len;
 
-    let mut index: i32;
     let level_ = (level * (1_i32 << 30 as core::ffi::c_int) as f32) as core::ffi::c_int;
     let n_level_ = -level_;
     let out05_multiply_2 = (2.0f32 * 0.5f32 / level) as core::ffi::c_longlong;
     let n_out05_multiply_2 = -out05_multiply_2;
     let mut sernum = 0_i32;
-    let out_tmp = &mut out[(fdata_all_buffer.pixel_num - cutoff) as usize..];
-
-    for i in 0..(cutoff as usize) {
-        let in_ = in_0[cutoff as usize - 1 - i] as i64;
+    let cutoff = cutoff as usize;
+    let pixel_num = fdata_all_buffer.pixel_num as usize;
+    let out_start = pixel_num - cutoff;
+    // Iterators let LLVM prove the bounds: the original index loop emitted
+    // five panic_bounds_check edges in the per-coefficient path.
+    let out_tmp = &mut out[out_start..pixel_num];
+    for (out_i, &in_) in out_tmp.iter_mut().zip(in_0[..cutoff].iter().rev()) {
+        let in_ = in_ as i64;
         let in_multiply_2_0 = in_ << 1;
         if in_multiply_2_0 >= out05_multiply_2 {
-            out_tmp[i] = ((in_ * level_ as i64 + (1i64 << (30 - 1))) >> 30) as i32;
+            *out_i = ((in_ * level_ as i64 + (1i64 << (30 - 1))) >> 30) as i32;
             sernum += 1;
         } else if in_multiply_2_0 <= n_out05_multiply_2 {
-            out_tmp[i] = ((in_ * n_level_ as i64 + (1i64 << (30 - 1))) >> 30) as i32;
+            *out_i = ((in_ * n_level_ as i64 + (1i64 << (30 - 1))) >> 30) as i32;
             sernum += 1;
         } else {
-            out_tmp[i] = 0;
+            *out_i = 0;
         }
     }
     *fdata_q_len = sernum;
-    index = fdata_all_buffer.pixel_num - cutoff;
-    while index < fdata_all_buffer.pixel_num && out[index as usize] == 0_i32 {
-        index += 1;
-    }
-    if index == fdata_all_buffer.pixel_num {
-        return 0_i32;
-    }
-    fdata_all_buffer.pixel_num - index + (index & 1_i32)
+    let index = match out[out_start..pixel_num].iter().position(|&x| x != 0_i32) {
+        Some(p) => out_start + p,
+        None => return 0_i32,
+    };
+    pixel_num as i32 - index as i32 + (index as i32 & 1_i32)
 }
 fn fast_calc_step(
     jump: f32,

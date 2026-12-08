@@ -1,23 +1,30 @@
 # USBPods S31
 
-ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。电脑通过 USB 播放 **96 kHz / 24 bit**
-立体声 PCM：LDAC 路径原样使用 96k/24；SBC/AAC 路径在固件里降采样到 48k/16。
+ESP32-S31（WROOM-3 N32R16）单芯片 USB 蓝牙声卡。电脑通过 USB 播放
+**44.1/48/96/192 kHz、16/24 bit** 立体声 PCM：LDAC 原样使用 ≤96k/24；LHDC V5
+使用 192k/24（900 kbps）；SBC/AAC 路径在固件里降采样到 48k/16。
 编码后由经典蓝牙 A2DP Source 送到耳机；耳机 AVRCP 按键回传为 USB HID 消费类媒体键。
 
 当前版本在原有 SBC/AAC 基础上增加了：
 
 - **4 个固定耳机配对槽位**：保存 4 副耳机的 MAC、名称和链路密钥，界面里自主选择配对/连接；
   同一时间只连接 1 副耳机；
-- **Linux Python3 TUI**：扫描、配对、切换槽位、断开、忘记、重命名、查看状态与 NVS 占用；
+- **Linux Python3 TUI**：扫描/配对/切换/断开/忘记/重命名，单面板调整编码与 TX 功率，
+  显示每个槽位耳机上次协商到的编码，以及 RAM/PSRAM/NVS 用量百分比；
 - **Sony LDAC**：96k/24 S24 输入，330/660/990 kbps、支持 AUTO/ABR 自动码率；
-- **实时遥测**：USB 格式、编码采样率/码率、是否达到 990 上限、CPU0/CPU1 占用、TX 功率；
+- **Savitech LHDC V5**：192k/24 S24 输入，256/400/500/900/1000 kbps；1000 kbps 需要专用
+  编码任务和高包率链路；
+- **实时遥测**：USB 格式、编码采样率/码率、CPU0/CPU1 占用、TX 功率、内存用量；
 - **TX 功率可配**：固定 4/8/12/18 dBm 或自动（芯片范围 -18..+18 dBm）；
 - **机器可读控制台事件**：`EVT SCAN` / `EVT SCAN_END` / `EVT STATE` / `EVT PAIR`。
 
 > 本 README 只声明已经实测的状态：SBC、AAC-LC 在 AirPods Pro 2 上已完成长期测试。
 > LDAC 已在 WF-1000XM4 上验证：96k/24 输入下 330/660/990 均可稳定；990 由 core0
-> 独立编码任务支撑（CPU0 约 67%），BTstack 只在 core1 发送。远距离 330 最稳。
-> LHDC / aptX / Apple AAC-ELD 尚未接入，见文末“后续待办”。
+> 独立编码任务支撑，BTstack 在 core1 发送。远距离 330 最稳。
+> LHDC V5 已在 MOONDROP MIRAGE 上完成 192k/24 协商；900/1000 kbps 均稳定：
+> 1000 kbps 实测 200 包/s、`push_drops=0`（12 秒采样），CPU0≈51%、CPU1≈95%。
+> 编码在 core1，BTstack/控制器在 core0；近 1 m 时链路余量偏紧（见第 10 节）。
+> aptX 尚未接入。Apple AAC-ELD 已在 AirPods Pro 2 上连续播放验证。
 
 ---
 
@@ -174,29 +181,29 @@ python3 tools/usbpods_tui/usbpods_tui.py
 界面（全中文）：
 
 ```text
-USBPods S31  /dev/ttyACM0  [已连接]
-槽位 2  MAC AC:80:0A:32:37:A7  编码 LDAC  LDAC 660  音量 100  码流 1
-USB 96k/24bit/2ch  编码 96k  流 660kbps / 上限 990  CPU0 30%  CPU1 48%  TX 12dBm
-配对槽位（焦点）              扫描结果
-> 1   AirPods Pro 2 ...        （按 s 开始扫描）
-  2 * WF-1000XM4 ...
-  3   （空）
-  4   （空）
-存储：NVS 已用 110/2016 条，空闲 1906；槽位表 164 B；链路密钥约 134 B
+USBPods S31  [已连接]  /dev/ttyACM1
+槽位 3  MOONDROP MIRAGE  编码 LHDC  音量 100  播放
+USB 192k/24bit/2ch  编码 192k  流 900kbps  CPU0 52%  CPU1 96%  TX 18dBm
+内存  RAM 42% 141/334K(块120K)  PSRAM 0% 2K/16M  NVS 18%
+配对槽位（配对目标 3）          编码 / TX 功率（槽位 3 支持 LDAC,LHDC,AAC,SBC）
+> 3 * MOONDROP MIRAGE          [x] LDAC  990 kbps
+    7D:DC:8C:6D:79:0A 支持 ...  [x] LHDC  900 kbps
+  1   AirPods Pro 2            [x] AAC
+    20:15:82:E2:9C:71 支持 ...  [x] SBC  固定
+  2   WF-1000XM4               TX 功率  18 dBm
+...
 日志
-[Tab]切换 [↑↓]选择 [1-4]槽位 [Enter]选槽/配对 [g]连接 [d]断开 [f]忘记 [r]改名 [c]AAC [l]LDAC [k]LDAC开关 [t]TX功率 [s]扫描 [h]帮助 [q]退出
+↑↓选择  Tab编码/功率  Enter配对  g连接  s扫描  d断开  f忘记  r改名  h帮助  q退出
 ```
 
-**首次配对一副新耳机（先选槽位，再选扫描结果）**
+**首次配对一副新耳机**
 
 1. 让耳机进入配对模式（长按耳机/充电盒按键，指示灯快闪）；
-2. 启动 TUI，按 `s` 开始扫描（约 13 秒），扫描结果出现在右侧；
-3. 按 `1`~`4` 选择要保存的槽位；
-4. 在槽位上按 `Enter`：左侧标题变成“配对槽位（目标 n）”，焦点自动跳到右侧扫描结果；
-5. 用 `↑/↓` 在扫描结果里选中耳机；
-6. 按 `Enter` 配对；如果该槽位已有耳机，会提示“按 y 确认覆盖”；
-7. 成功后日志显示“配对到槽位 n 成功”，槽位保存名称/MAC，并自动连接；
-8. 名称不对时按 `r` 重命名；想取消配对选择按 `Esc`。
+2. 按 `1`~`4` 选中要保存的槽位，按 `Enter`：进入配对目标并**自动开始扫描**；
+3. 右侧变成扫描结果后，用 `↑/↓` 选中耳机，按 `Enter` 配对；
+4. 槽位已有耳机时会提示“按 y 覆盖”；成功后自动连接并回到槽位；
+5. 配对/连接过一次后，槽位第二行会显示该耳机实际支持过的编码
+   （`LDAC,LHDC,AAC,SBC`；新耳机连接前显示 `--`）。
 
 **切换耳机**
 
@@ -209,23 +216,31 @@ USB 96k/24bit/2ch  编码 96k  流 660kbps / 上限 990  CPU0 30%  CPU1 48%  TX 
 | 按键 | 作用 |
 | --- | --- |
 | `1`~`4` | 选择槽位 |
-| `↑` / `↓` | 移动选择 |
-| `Tab` | 在槽位 / 扫描结果之间切换焦点 |
-| `Enter` | 在槽位：选定配对槽位并跳到扫描结果；在扫描结果：配对到已选槽位 |
+| `↑` / `↓` | 移动选择（槽位 / 编码面板 / 扫描结果） |
+| `Tab` | 槽位 ↔ 编码/功率面板 |
+| `Enter` | 槽位：选定配对目标并自动扫描；扫描结果：配对；面板：开关/切换 |
+| `←` / `→` | 编码面板：LDAC/LHDC 码率或 TX 功率 |
 | `g` | 连接当前槽位（切换已配对耳机） |
-| `s` | 扫描约 13 秒 |
-| `p` | 快捷配对：当前槽位 + 选中的扫描设备 |
-| `Esc` | 取消配对选择 |
+| `s` | 重新扫描约 13 秒 |
+| `Esc` | 取消配对/返回槽位 |
 | `d` | 断开当前耳机（之后不自动重连） |
 | `f` | 忘记当前槽位（按 `y` 确认，会删除链路密钥） |
 | `r` | 重命名当前槽位 |
-| `c` | 切换 AAC 开/关（下次连接生效） |
-| `l` | 切换 LDAC 码率 自动/330/660/990（运行中生效） |
-| `k` | 开关 LDAC（下次连接生效） |
-| `t` | 切换 TX 功率 自动/18/12/8/4 dBm（下次连接生效） |
-| `i` | 立即刷新 |
+| `c` | 打开编码/功率面板 |
+| `t` | 跳到 TX 功率行并切换 |
 | `h` | 打开中文帮助 |
 | `q` | 退出 |
+
+编码面板：`[x]` 已启用、`[ ]` 已关闭、`[-]` 耳机未通告该编码；SBC 是强制
+基线不能关闭。**每个槽位的编码开关、LDAC/LHDC 码率和 TX 功率独立保存**，
+切换耳机时自动加载；编码开关下次连接生效，LDAC/LHDC 码率运行中生效，TX 只
+影响新建 ACL。
+
+S31 **不做采样率/位深转换**。codec 协商完成后固件通过 CDC 发
+`EVT USBREQ rate=<n> bits=<n>`；TUI 用 `pw-cli set-param ... Props` 和
+`pw-metadata clock.force-rate` 让 PipeWire 重采样到该格式，并把 USB 节点
+EnumFormat 限制到 S16/S24。主机未切过来时固件丢弃不匹配 PCM，避免偷偷转换。
+
 
 说明：
 
@@ -247,6 +262,7 @@ NVS 分区：`partitions.csv` 中 `nvs`，偏移 `0x9000`，大小 `0x10000` = *
 | --- | --- | --- |
 | USB/用户配置（原有） | `usbpods` / `cfg` | `user_settings_t` 单 blob（约 458 B） |
 | 4 槽位配对表（新增） | `usbpods` / `slots` | `pair_slot_table_t` = **164 B** |
+| 每槽编码能力缓存（新增） | `usbpods` / `caps` | **4 B**（每槽 1 字节位图） |
 | 链路密钥（BTstack） | `BTstack` / `42544Cxx` | 每条 `link_key_nvm_t` = 27 B |
 
 槽位表结构（packed）：
@@ -337,12 +353,12 @@ slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
 | `device/bt/btstack_port.c/.h` | `btstack_init()` + `btstack_main()` 包装 | 是 |
 | `device/bt/a2dp_engine.h` | 编码器/传输共享上下文 | 是 |
 | `device/bt/codec/codec.h` | `codec_ops_t` 统一接口 | 是 |
-| `device/bt/codec/codec_registry.c` | 优先级注册表（当前 AAC → SBC） | 是 |
+| `device/bt/codec/codec_registry.c` | 优先级注册表（LDAC → LHDC → AAC → SBC） | 是 |
 | `device/bt/codec/codec_sbc.c` | SBC 编码器 | 是 |
 | `device/bt/codec/codec_aac.c` | AAC-LC（FDK-AAC） | 是 |
-| `device/bt/codec/codec_aaceld.c` | Apple AAC-ELD（未注册） | 否 |
+| `device/bt/codec/codec_aaceld.c` | Apple AAC-ELD（48k/16，FDK AOT 39） | 是 |
 | `device/bt/codec/codec_ldac.c` | Sony LDAC（已接入，依赖 ldacBT） | 是 |
-| `device/bt/codec/codec_lhdc.c` | LHDC V5（未编译） | 否 |
+| `device/bt/codec/codec_lhdc.c` | LHDC V5（192k/24、900 kbps、core1 编码任务） | 是 |
 | `device/bt/codec/codec_fdk.h` | FDK 辅助接口 | 是 |
 | `device/bt/aosp/a2dp_vendor_ldac_constants.h` | AOSP LDAC 常量 | 否 |
 | `device/bt/future/btstack_hfp_battery.c/.h` | HFP 电池 SLC（未编译） | 否 |
@@ -378,7 +394,7 @@ slot[4] × { mac(6) + name(32) + used(1) } = 4 × 39 = 156 B
 | `btstack/` | BlueKitchen BTstack **v1.8.3**（git submodule，commit `51e11ce`） | 见 `btstack/LICENSE` |
 | `fdk-aac/` | Fraunhofer FDK AAC 编码器子集 | Fraunhofer FDK AAC License + `NOTICE` |
 | `ldacBT/` | Sony libldac + ldacBT（由 `components/ldac` 编译） | Apache-2.0 |
-| `lhdcv5/` | LHDC V5 Rust 编码器（未编译，`target/` 不入库） | Apache-2.0 |
+| `lhdcv5/` | LHDC V5 Rust 编码器（由 `components/lhdc` 编译，`target/` 不入库） | Apache-2.0 |
 | `patches/` | **RP2350 参考补丁**（flush/SSRC/L2CAP/HFP/AVDTP 诊断）；S31 工作树未应用 | 随上游 |
 | `rp2350-reference/` | RP2350 板级文件与旧 main（不参与构建） | 随上游 |
 
@@ -415,7 +431,7 @@ usbpods_usb_pcm_rx_s24()
   ▼
 BTstack 任务 audio_pump
   ▼
-codec_registry（LDAC → AAC-LC → SBC）
+codec_registry（LDAC → LHDC → AAC-ELD → AAC-LC → SBC）
   ├─ LDAC：core0 编码任务（S24、96k、128 samples/encode LSU、RTP timestamp += 256/帧）
   │        编码包队列 → core1 BTstack 发送；ABR 可 990→660→492→396→330
   ├─ SBC：BTstack SBC encoder → RTP timestamp += 128/帧，10 ms 泵
@@ -530,7 +546,11 @@ git submodule update --init --recursive
     发送门控问题；剩余怀疑耳机 TWS 中继/左耳状态，或 LDAC 解码负载。建议用手机 LDAC
     做对照、左右耳单独测试。换更好的天线主要改善“远距离两耳一起断”，不一定修复
     “近距离只有左耳断”。
-13. LHDC/aptX/AAC-ELD 仍未接入。
+13. LHDC V5 已接入；Apple AAC-ELD 已在 AirPods Pro 2 上连续播放验证；aptX 仍未接入。
+14. **LHDC 192k/900 的距离限制**：900 kbps 是 5 ms 一帧、200 包/s 的固定包率。
+    已关闭 sniff、把 ACL TX buffer 提到 10，并在 core1 独占编码任务；近距离可稳定
+    200 包/s。接近 1 m 时若出现噪声/断联，说明链路余量不足，可尝试降低 TX 功率、
+    重新配对/换天线，或等后续加入 900→660→500 的链路自适应回退。
 
 ---
 
@@ -540,14 +560,25 @@ git submodule update --init --recursive
 ABR，AVDTP vendor `0x012D` / codec `0x00AA`；输入为 UAC2 **96k/24（S24_3LE）**，
 LDAC 原生 96 kHz；330/660/990 可在运行中通过 EQMID 切换，`auto` 走 Sony ABR。
 
-为避免 990@96k 与 HCI 争抢 CPU，LDAC 编码已移到 **core0 独立任务**：
-编码结果进入包队列，BTstack（core1）只负责 RTP/AVDTP/HCI 发送；PCM 池 64 槽、
-多帧打包、发送后补编码。实测（WF-1000XM4）：
+为避免 990@96k 与 HCI 争抢 CPU，LDAC 编码在 **core0 独立任务**：编码结果进入
+包队列，BTstack 只负责 RTP/AVDTP/HCI 发送；PCM 池、多帧打包、发送后补编码。
+实测（WF-1000XM4）：
 
 - **330 / 660 / 990 均可稳定**，稳态 `push_drops=0`、`send_fails=0`；
-- 990 时 CPU0约 67%（编码）、CPU1约 13%（BTstack）；660/330 更低；
+- 990 时 CPU0 约 67%（编码），660/330 更低；
 - 距离表现：660/330 在 3 m 以上仍比较稳定，990 对链路要求最高；日常建议 660，
   极限距离 330。
+
+**已接入：LHDC V5（Savitech）**。`codec_lhdc.c` + `components/lhdc` 把 Rust
+`third_party/lhdcv5` 交叉编译为 `riscv32imafc-unknown-none-elf` 静态库，AVDTP vendor
+`0x053A` / codec `0x4C35`；支持 44.1/48/96/192 kHz、S16/S24，5 ms 帧动态 240/480/960
+samples，码率 256/400/500/900/1000 kbps；192k/1000 实测 200 包/s、0 drops。实现要点：
+
+- 编码任务独占 **core1**；BTstack、控制器、USB 在 core0；
+- **关闭 sniff**，否则链路被拉到 ~8-10 ms 才放一个 ACL 包，实测只有 120 包/s；
+- `CONFIG_BT_CTRL_BR_EDR_ACLU_TX_BUF_NB=10`，支撑 200 包/s；
+- Rust 编码器 O3+LTO、B 扩展、热循环去边界检查；192k/900 纯编码约 4.5 ms/帧；
+- PCM 池 64 KB（192k/24 约 11 槽）和 8 包发送队列，用内存换发送抖动余量。
 
 调试中还修复/加强了：
 
@@ -556,14 +587,22 @@ LDAC 原生 96 kHz；330/660/990 可在运行中通过 EQMID 切换，`auto` 走
 - BR/EDR ACL 默认 TX 功率从配置的 `-13..+4 dBm` 强制到芯片支持的 **+18 dBm**
   （`esp_bredr_acl_dft_tx_power_range_set()`，新连接生效），用于改善 1 m 级距离的链路余量。
 
-当前已支持 **标准 A2DP AAC-LC**；RP2350 项目的第二条 AAC 途径是 **Apple 专用 AAC-ELD**
-（vendor `0x004C` / codec `0x8001`，AOT=39，480 samples/10 ms，4 字节 Apple 帧头）。
-用户要求两条 AAC 途径都支持。
+当前同时支持两条 AAC 途径：
+
+- **标准 A2DP AAC-LC**：FDK-AAC，LATM，48k/16；
+- **Apple AAC-ELD**：vendor `0x004C` / codec `0x8001`，FDK AOT=39，
+  480 samples/10 ms，raw AU + 4 字节 Apple 帧头，48k/16。
+  固件请求 PC 用 48k/16（`EVT USBREQ`），不做任何重采样/位深转换。
+  编码在 **core1 独立任务**：每包 1 个 AU、5 ms 泵、FDK VBR5、SBR 关闭，
+  RTP 时间戳为 1 kHz 墙钟；实测 100 AU/s、CPU0≈48%/CPU1≈70%、
+  `push_drops=0`，AirPods Pro 2 连续播放无静音。
+
+优先级：LDAC → LHDC → AAC-ELD → AAC-LC → SBC；每个槽位可单独关闭某个编码。
 
 | 编解码器 | 现有基础 | 难度 | 可实现性 | 前置条件 |
 | --- | --- | --- | --- | --- |
-| AAC-ELD（Apple） | `codec_aaceld.c` 已有，FDK-AAC 已编译，未注册；需接 AVDTP `OTHER_CAPABILITY/CONFIGURATION` | 中等 | 可以 | AirPods Pro 2 实测 ELD 协商 |
-| LHDC V5 | `codec_lhdc.c` + Rust `lhdcv5` 已有，未编译 | 中高 | 可以 | riscv32-esp Rust 交叉编译；LHDC 耳机 |
+| AAC-ELD（Apple） | 已接入并实测：`codec_aaceld.c`，FDK AOT 39，AVDTP OTHER + Apple 4 B AU 头；48k/16 | — | 已验证 | AirPods Pro 2 |
+| LHDC V5 | 已接入：`codec_lhdc.c` + `components/lhdc` + Rust `lhdcv5` | — | 已实现 | 192k/24、900 kbps；距离/链路余量见第 10 节 |
 | aptX / HD / Adaptive | 无开源编码器 | 高/受许可限制 | 只有 Qualcomm 授权 SDK 才能实现 | 授权 SDK + aptX 耳机 |
 
 接入顺序建议：AAC-ELD → LHDC → aptX（有授权才做）。详细步骤见
