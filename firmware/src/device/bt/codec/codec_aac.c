@@ -25,13 +25,6 @@
 #include "service/settings/settings.h"
 #include "service/settings/pair_slots.h"
 
-static uint8_t aac_pref_hz_code(void)
-{
-    pair_slot_audio_t cfg;
-    const uint8_t slot = pair_slots_cur();
-    if (slot != 0U && pair_slots_audio_get(slot, &cfg)) return cfg.aac_hz;
-    return 0U;
-}
 
 static avdtp_stream_endpoint_t *stream_endpoint_aac;
 
@@ -594,21 +587,11 @@ static uint8_t aac_configure(void){
                                                            in config[0] bit 0 */
     configuration.object_type = obj;
     {
-        /* AAC 固定 16-bit；44.1/48 可由用户选，未选时优先 48k。
-           S31 不做重采样。BTstack AAC freq bitmap: 44.1k=0x10, 48k=0x08. */
-        const uint8_t pref = aac_pref_hz_code();
-        const bool has48 = (aac_sink_freq_bitmap & 0x08U) != 0U;
-        const bool has441 = (aac_sink_freq_bitmap & 0x10U) != 0U;
-        if (pref == 1U && has441) {
-            configuration.sampling_frequency = 44100;
-        } else if (pref == 2U && has48) {
+        /* AAC 固定 48k/16；S31 不做重采样。 */
+        if (aac_sink_freq_bitmap & 0x08U) {
             configuration.sampling_frequency = 48000;
-        } else if (has48) {
-            configuration.sampling_frequency = 48000;
-        } else if (has441) {
-            configuration.sampling_frequency = 44100;
         } else {
-            ULOG_LITE("AAC: sink offers neither 44.1k nor 48k (bitmap 0x%02x) — skipping AAC\n",
+            ULOG_LITE("AAC: sink does not support 48k (bitmap 0x%02x) — skipping AAC\n",
                    aac_sink_freq_bitmap);
             return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
         }

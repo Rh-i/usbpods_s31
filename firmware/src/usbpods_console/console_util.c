@@ -142,7 +142,7 @@ void console_show_menu(void)
                   "  codec aac on|off | aac-eld on|off | ldac on|off | lhdc on|off\r\n"
                   "  ldac auto|330|660|990\r\n"
                   "  lhdc auto|256|400|500|900|1000\r\n"
-                  "  slotcfg <1-4> [codec ...|ldac ...|ldac_hz ...|ldac_bits ...|aac_hz ...|sbc_hz ...|lhdc ...|lhdc_hz ...|lhdc_bits ...|tx ...]\r\n"
+                  "  slotcfg <1-4> [codec ...|ldac ...|ldac_hz ...|ldac_bits ...|lhdc ...|lhdc_hz ...|lhdc_bits ...|tx ...]\r\n"
                   "  usbfmt <rate> <16|24>  (host TUI applies the format)\r\n"
                   "  txpower auto|<dBm>\r\n"
                   "  disconnect\r\n"
