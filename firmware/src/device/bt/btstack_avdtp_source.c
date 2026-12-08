@@ -170,7 +170,6 @@ static bool                                   s_pending_avdtp_after_bonding;
 static uint8_t                                s_sdp_retries;
 
 /* ---- 4 槽位配对/切换 ---- */
-static a2dp_source_event_cb_t s_event_cb;
 static bool                   s_manual_scan;
 static uint8_t                s_pending_slot;          /* 1..4, 0 = none */
 static uint8_t                s_pair_slot;             /* 1..4, 0 = none */
@@ -191,33 +190,6 @@ static void pair_connect_handler(btstack_timer_source_t *ts);
 static void pair_timeout_handler(btstack_timer_source_t *ts);
 static void rate_resync_handler(btstack_timer_source_t *ts);
 
-#define SCAN_NAME_CACHE 16
-typedef struct
-{
-    uint8_t mac[6];
-    char    name[PAIR_SLOT_NAME_LEN];
-} scan_name_entry_t;
-
-static scan_name_entry_t s_scan_names[SCAN_NAME_CACHE];
-static uint8_t           s_scan_name_count;
-
-static void emit_event(const char *fmt, ...)
-{
-    if (s_event_cb == NULL)
-    {
-        return;
-    }
-    char    line[192];
-    va_list ap;
-    va_start(ap, fmt);
-    const int n = vsnprintf(line, sizeof(line), fmt, ap);
-    va_end(ap);
-    if (n > 0)
-    {
-        s_event_cb(line);
-    }
-}
-
 static const char *codec_label(uint8_t id)
 {
     switch (id)
@@ -231,7 +203,7 @@ static const char *codec_label(uint8_t id)
     }
 }
 
-static void emit_state(const char *state)
+void emit_state(const char *state)
 {
     char mac[18];
     if (s_con_handle != 0U)
@@ -248,45 +220,6 @@ static void emit_state(const char *state)
                state, (unsigned)pair_slots_cur(), mac,
                codec_label(s_con_handle != 0U ? cur_codec : 0U),
                (unsigned)media_tracker.volume);
-}
-
-static void scan_name_add(const uint8_t mac[6], const char *name)
-{
-    if (name == NULL || name[0] == '\0')
-    {
-        return;
-    }
-    for (uint8_t i = 0U; i < s_scan_name_count; ++i)
-    {
-        if (memcmp(s_scan_names[i].mac, mac, 6U) == 0)
-        {
-            snprintf(s_scan_names[i].name, sizeof(s_scan_names[i].name), "%s", name);
-            return;
-        }
-    }
-    uint8_t index = s_scan_name_count;
-    if (index >= SCAN_NAME_CACHE)
-    {
-        index = 0U;
-    }
-    else
-    {
-        ++s_scan_name_count;
-    }
-    memcpy(s_scan_names[index].mac, mac, 6U);
-    snprintf(s_scan_names[index].name, sizeof(s_scan_names[index].name), "%s", name);
-}
-
-static const char *scan_name_lookup(const uint8_t mac[6])
-{
-    for (uint8_t i = 0U; i < s_scan_name_count; ++i)
-    {
-        if (memcmp(s_scan_names[i].mac, mac, 6U) == 0)
-        {
-            return s_scan_names[i].name;
-        }
-    }
-    return "";
 }
 
 /* dedicated bonding 内部会调用 gap_drop_link_key_for_bd_addr()，把我们的
@@ -2344,10 +2277,6 @@ void a2dp_source_console_disconnect(void)
 
 /* ==================== 4 槽位：连接 / 配对 / 切换 ==================== */
 
-void a2dp_source_set_event_callback(a2dp_source_event_cb_t callback)
-{
-    s_event_cb = callback;
-}
 
 void a2dp_source_scan_manual(void)
 {

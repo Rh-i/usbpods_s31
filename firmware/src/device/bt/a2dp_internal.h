@@ -46,6 +46,11 @@ bool bt_post_usb_format(uint32_t rate, uint8_t bits);
 
 extern volatile bool s_streaming;
 
+void emit_event(const char *fmt, ...);
+void emit_state(const char *state);
+void scan_name_add(const uint8_t mac[6], const char *name);
+const char *scan_name_lookup(const uint8_t mac[6]);
+
 void a2dp_usb_stream_stop(void);
 void audio_pump_start(void);
 void audio_pump_stop(void);
