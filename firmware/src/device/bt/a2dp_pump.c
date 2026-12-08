@@ -1,5 +1,6 @@
 #include "a2dp_internal.h"
 #include "a2dp_engine.h"
+#include "btstack_avdtp_source.h"
 #include "codec/codec.h"
 
 #include "btstack.h"
@@ -7,6 +8,15 @@
 
 static btstack_timer_source_t s_audio_timer;
 static uint32_t               s_last_pump_ms;
+
+static void flush_codec_packets(void)
+{
+    const codec_ops_t *ops = codec_by_id(cur_codec);
+    if (ops != NULL && ops->flush != NULL)
+    {
+        ops->flush();
+    }
+}
 
 static void audio_pump(btstack_timer_source_t *ts)
 {
@@ -57,6 +67,9 @@ void audio_pump_start(void)
     {
         return;
     }
+    /* 重启流：丢掉 SUSPEND 期间积累的 PCM 和预编码包，从当前音频开始。 */
+    audio_slot_request_flush(false);
+    flush_codec_packets();
     s_streaming    = true;
     s_last_pump_ms = btstack_run_loop_get_time_ms();
     btstack_run_loop_set_timer_handler(&s_audio_timer, audio_pump);
@@ -72,5 +85,6 @@ void audio_pump_stop(void)
     }
     s_streaming = false;
     btstack_run_loop_remove_timer(&s_audio_timer);
+    flush_codec_packets();
 }
 

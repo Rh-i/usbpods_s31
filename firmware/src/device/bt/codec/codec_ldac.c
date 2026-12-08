@@ -374,6 +374,10 @@ static uint8_t ldac_configure(void){
     //   per connect until the btstack_assert fired; the other codecs guard)
     if (stream_endpoint_ldac == NULL) {
         stream_endpoint_ldac = a2dp_source_create_stream_endpoint(AVDTP_AUDIO, AVDTP_CODEC_NON_A2DP, (uint8_t *) media_ldac_codec_capabilities, sizeof(media_ldac_codec_capabilities), (uint8_t*) local_stream_endpoint_ldac_media_codec_configuration, sizeof(local_stream_endpoint_ldac_media_codec_configuration));
+        if (stream_endpoint_ldac == NULL) {
+            ULOG_ERR("LDAC: stream endpoint pool exhausted\n");
+            return ERROR_CODE_MEMORY_CAPACITY_EXCEEDED;
+        }
         btstack_assert(stream_endpoint_ldac != NULL);
         stream_endpoint_ldac->media_codec_configuration_info = local_stream_endpoint_ldac_media_codec_configuration;
         stream_endpoint_ldac->media_codec_configuration_len  = sizeof(local_stream_endpoint_ldac_media_codec_configuration);

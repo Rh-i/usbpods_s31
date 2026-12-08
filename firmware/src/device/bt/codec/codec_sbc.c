@@ -84,6 +84,13 @@ static portMUX_TYPE      s_sbc_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t      s_sbc_task;
 static SemaphoreHandle_t s_sbc_lock;
 static volatile bool     s_sbc_active;
+/* 当前 SBC 配置下每帧的字节数（固定值）。编码任务先用它判断下一帧
+   是否放得下，放不下就把 slot 留在队列里，绝不“先编码再丢弃” —— 那会
+   直接吃掉 128 个 PCM 采样，造成周期性断音和噪声。 */
+static uint16_t          s_sbc_frame_len;
+/* 连续发送失败计数：ACL 忙通常几次就恢复；一直失败说明包永远发不出去，
+   超过上限就丢包前进，不能把整个发送队列卡死。 */
+static uint8_t           s_sbc_send_retries;
 
 static void sbc_pkt_reset(void)
 {
@@ -140,7 +147,10 @@ static void sbc_encoder_task(void *arg)
 
     for (;;)
     {
-        if (!s_sbc_active || s_sbc_count >= SBC_PKT_QUEUE)
+        /* 只在 A2DP 真正 STREAMING 时编码。SUSPEND 期间继续编码只会把
+           旧 PCM 灌满包队列，重启流时先播出这几百毫秒的旧音频。 */
+        if (!s_sbc_active || !check_is_streaming() ||
+            s_sbc_count >= SBC_PKT_QUEUE)
         {
             vTaskDelay(pdMS_TO_TICKS(2));
             continue;
@@ -148,8 +158,10 @@ static void sbc_encoder_task(void *arg)
 
         uint8_t frames = 0U;
         uint16_t bytes = 0U;
+        /* 媒体通道还没建立时用保守的 656；真实 MTU 在 media-up 时由
+           codec_sbc_on_media_open() 重置后重新打包。 */
         int max_payload = (media_tracker.max_media_payload_size > 0)
-                              ? media_tracker.max_media_payload_size : 1000;
+                              ? media_tracker.max_media_payload_size : 656;
         if (max_payload > SBC_PKT_MAX) max_payload = SBC_PKT_MAX;
         const int payload_limit = max_payload - SBC_PAYLOAD_HDR;
 
@@ -164,6 +176,15 @@ static void sbc_encoder_task(void *arg)
         const uint32_t batch_start = btstack_run_loop_get_time_ms();
         while (frames < 8U)
         {
+            /* 空间不够放下一整帧时结束本包，slot 不弹出。SBC 帧长在同一
+               配置下恒定（blocks/subbands/bitpool 固定），因此用上一帧的
+               长度判断是精确的。 */
+            if (frames > 0U && s_sbc_frame_len > 0U &&
+                (int)bytes + (int)s_sbc_frame_len > payload_limit)
+            {
+                break;
+            }
+
             uint8_t slot_idx;
             if (!audio_slot_pop(&slot_idx))
             {
@@ -181,6 +202,7 @@ static void sbc_encoder_task(void *arg)
                 audio_slot_release(slot_idx);
                 break;
             }
+            s_sbc_frame_len = frame_size;
             memcpy(&pkt[1U + bytes], btstack_sbc_encoder_sbc_buffer(), frame_size);
             bytes = (uint16_t)(bytes + frame_size);
             ++frames;
@@ -204,20 +226,46 @@ static void sbc_encoder_task(void *arg)
 static void sbc_stop_task(void)
 {
     s_sbc_active = false;
+    /* 持锁删除：先 take 再 vTaskDelete，编码任务不可能在删除瞬间持有
+       这个 mutex；否则下一次 stop 会永久阻塞在 portMAX_DELAY。 */
     if (s_sbc_lock != NULL)
     {
         xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
-        xSemaphoreGive(s_sbc_lock);
     }
     if (s_sbc_task != NULL)
     {
         vTaskDelete(s_sbc_task);
         s_sbc_task = NULL;
     }
+    if (s_sbc_lock != NULL)
+    {
+        xSemaphoreGive(s_sbc_lock);
+    }
+    s_sbc_frame_len = 0U;
+    s_sbc_send_retries = 0U;
     sbc_pkt_reset();
 }
 
 /* ---- send ---- */
+static void sbc_stage_clear(void)
+{
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_ready_to_send = 0U;
+}
+
+/* 流停止/重启：丢掉预编码包和暂存，避免旧音频跨过 SUSPEND 播放。 */
+static void sbc_flush(void)
+{
+    sbc_pkt_reset();
+    sbc_stage_clear();
+    s_sbc_send_retries = 0U;
+}
+
 static void a2dp_demo_send_media_packet_sbc(void){
     const unsigned int num_audio_samples_per_sbc_buffer =
         btstack_sbc_encoder_num_audio_frames();
@@ -231,23 +279,39 @@ static void a2dp_demo_send_media_packet_sbc(void){
         const uint16_t len = media_tracker.codec_xfer_active
                                  ? media_tracker.codec_xfer_len
                                  : media_tracker.codec_storage_count;
-        src_tx_pkts++;
-        a2dp_source_stream_send_media_payload_rtp(
+        const uint8_t rc = a2dp_source_stream_send_media_payload_rtp(
             media_tracker.avdtp_cid, media_tracker.local_seid, 0,
             media_tracker.rtp_timestamp, data, len);
+        if (rc != 0U)
+        {
+            a2dp_source_note_send(rc);
+            if (++s_sbc_send_retries <= 20U)
+            {
+                /* ACL 忙：队列和 RTP 时间戳都保持不动，清掉暂存标记，
+                   下一次发送泵会用同一个包重试。 */
+                sbc_stage_clear();
+                return;
+            }
+            /* 连续失败：这一包不要了，时间戳照常前进，避免永久卡死。 */
+            s_sbc_send_retries = 0U;
+            media_tracker.rtp_timestamp +=
+                (uint32_t)frames * num_audio_samples_per_sbc_buffer;
+            if (media_tracker.codec_xfer_active)
+            {
+                sbc_pkt_consume();
+            }
+            sbc_stage_clear();
+            return;
+        }
+        s_sbc_send_retries = 0U;
+        a2dp_source_note_send(0U);
         media_tracker.rtp_timestamp +=
             (uint32_t)frames * num_audio_samples_per_sbc_buffer;
         if (media_tracker.codec_xfer_active)
         {
             sbc_pkt_consume();
         }
-        media_tracker.codec_xfer_active = 0U;
-        media_tracker.codec_xfer_data = NULL;
-        media_tracker.codec_xfer_len = 0U;
-        media_tracker.codec_xfer_frames = 0U;
-        media_tracker.codec_storage_count = 0;
-        media_tracker.codec_ready_to_send = 0;
-        media_tracker.codec_num_frames = 0;
+        sbc_stage_clear();
         return;
     }
 
@@ -255,11 +319,26 @@ static void a2dp_demo_send_media_packet_sbc(void){
     uint8_t num_sbc_frames =
         (uint8_t)(bytes_in_storage / btstack_sbc_encoder_sbc_buffer_length());
     media_tracker.codec_storage[0] = num_sbc_frames;
-    src_tx_pkts++;
-    a2dp_source_stream_send_media_payload_rtp(
+    const uint8_t rc = a2dp_source_stream_send_media_payload_rtp(
         media_tracker.avdtp_cid, media_tracker.local_seid, 0,
         media_tracker.rtp_timestamp, media_tracker.codec_storage,
         bytes_in_storage + 1);
+    if (rc != 0U)
+    {
+        a2dp_source_note_send(rc);
+        if (++s_sbc_send_retries <= 20U)
+        {
+            /* 保留已编码的帧，时间戳不推进；下一次泵会追加后重试。 */
+            media_tracker.codec_ready_to_send = 0;
+            return;
+        }
+        s_sbc_send_retries = 0U;
+    }
+    else
+    {
+        s_sbc_send_retries = 0U;
+        a2dp_source_note_send(0U);
+    }
     media_tracker.rtp_timestamp +=
         (uint32_t)num_sbc_frames * num_audio_samples_per_sbc_buffer;
     media_tracker.codec_storage_count = 0;
@@ -402,7 +481,10 @@ void codec_sbc_on_configuration(const uint8_t *packet){
     sbc_stop_task();
 
     configure_sample_rate(sbc_configuration.sampling_frequency);
-    usb_audio_request_format((uint32_t)sbc_configuration.sampling_frequency, 16U);
+    /* 16-bit 编码统一从主机收 48k/16：耳机只支持 44.1k 时由 USB 回调里的
+       重采样器转换，不再请求主机切 alt/采样率。主机格式切换在 PipeWire
+       上又慢又容易卡住，AirPods 的长时间无声就是这条路引起的。 */
+    usb_audio_request_format(48000U, 16U);
     s_sbc_bitpool = (uint8_t)sbc_configuration.max_bitpool_value;
     btstack_sbc_encoder_init(&sbc_encoder_state, SBC_MODE_STANDARD,
         sbc_configuration.block_length, sbc_configuration.subbands, 
@@ -445,6 +527,10 @@ static uint8_t sbc_configure(void){
     // // - SBC (create only once)
     if (stream_endpoint_sbc == NULL) {
         stream_endpoint_sbc = a2dp_source_create_stream_endpoint(AVDTP_AUDIO, AVDTP_CODEC_SBC, (uint8_t *) media_sbc_codec_capabilities, sizeof(media_sbc_codec_capabilities), (uint8_t*) local_stream_endpoint_sbc_media_codec_configuration, sizeof(local_stream_endpoint_sbc_media_codec_configuration));
+        if (stream_endpoint_sbc == NULL) {
+            ULOG_ERR("SBC: stream endpoint pool exhausted\n");
+            return ERROR_CODE_MEMORY_CAPACITY_EXCEEDED;
+        }
         btstack_assert(stream_endpoint_sbc != NULL);
         stream_endpoint_sbc->media_codec_configuration_info = local_stream_endpoint_sbc_media_codec_configuration;
         stream_endpoint_sbc->media_codec_configuration_len  = sizeof(local_stream_endpoint_sbc_media_codec_configuration);
@@ -520,6 +606,31 @@ int codec_sbc_bitpool(void)
     return s_sbc_bitpool;
 }
 
+/* 媒体 L2CAP 建立后真实 MTU 才可知。此前编码任务可能已按默认值
+   （1000 / 656）预编码了几包；MTU 更小时这些包发不出去，会卡住
+   发送队列。这里丢掉预编码包，让任务按真实 payload 重新打包。 */
+void codec_sbc_on_media_open(void)
+{
+    /* 等正在 gather/编码的一批结束，再清空队列；否则它可能在 reset
+       之后用旧的 payload 预算推入一个过大的包。 */
+    if (s_sbc_lock != NULL)
+    {
+        xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
+    }
+    sbc_pkt_reset();
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_ready_to_send = 0U;
+    if (s_sbc_lock != NULL)
+    {
+        xSemaphoreGive(s_sbc_lock);
+    }
+}
+
 const codec_ops_t codec_sbc_ops = {
     .id        = CODEC_ID_SBC,
     .name      = "SBC",
@@ -528,4 +639,5 @@ const codec_ops_t codec_sbc_ops = {
     .release   = sbc_release,
     .fill      = fill_sbc_audio_buffer,
     .send      = a2dp_demo_send_media_packet_sbc,
+    .flush     = sbc_flush,
 };

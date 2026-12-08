@@ -51,7 +51,11 @@
 /* ---- 连接 / 通道数 ---- */
 #define MAX_NR_HCI_CONNECTIONS 2
 #define MAX_NR_AVDTP_CONNECTIONS 1
-#define MAX_NR_AVDTP_STREAM_ENDPOINTS 3
+/* 每个 codec 家族惰性创建一个本地 stream endpoint 且从不 finalize：
+   SBC/AAC/AAC-ELD/LDAC/LHDC 共 5 个。池子只有 3 时，同一开机周期里
+   切到第 4 种编码会拿到 NULL，随后解引用崩溃（assert 被编译掉）。
+   留一个余量。 */
+#define MAX_NR_AVDTP_STREAM_ENDPOINTS 6
 /* AVRCP target + controller 各占一条连接：耳机可能主动连我们的
    target（例如音量/播放控制），controller 还要连它的 target。 */
 #define MAX_NR_AVRCP_CONNECTIONS 2

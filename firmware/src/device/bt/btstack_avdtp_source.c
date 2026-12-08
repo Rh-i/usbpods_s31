@@ -3,7 +3,7 @@
  * @brief S31 A2DP Source 引擎
  *
  * 负责 PCM slot、发送泵、AVDTP 协商、codec registry、四槽位和 AVRCP。
- * 编码任务固定在 core1；BTstack/Controller 的核心由 bt_core_mode 选择。
+ * 编码任务与 BTstack 固定在 core1；Controller 固定在 core0（统一双核布局）。
  */
 
 #include "btstack_config.h"
@@ -163,6 +163,12 @@ static uint8_t                                s_boot_retries;
 static void boot_connect_handler(btstack_timer_source_t *ts);
 static uint32_t                               s_last_start_attempt_ms;
 static volatile bool                          s_stream_start_pending;
+static uint8_t                                s_rejected_codec_mask;  /* 本次连接中被对端拒绝的编码 */
+static uint8_t                                s_open_retries;
+static uint8_t                                s_start_reject_retries;
+static btstack_timer_source_t                 s_open_retry_timer;
+static btstack_timer_source_t                 s_start_retry_timer;
+static btstack_timer_source_t                 s_media_reopen_timer;
 static bool                                   s_pkt_type_forced;
 static bool                                   s_auth_done;
 static bool                                   s_avdtp_retry_sent;
@@ -272,7 +278,12 @@ static void usb_rs_reset(uint32_t in_rate, uint32_t out_rate)
     s_rs_phase = 0U;
     s_rs_in_rate = in_rate;
     s_rs_out_rate = out_rate;
-    s_rs_step = (in_rate << 16) / out_rate;
+    /* 64 位计算：192k 的 (rate << 16) 会超过 32 位。 */
+    s_rs_step = (uint32_t)(((uint64_t)in_rate << 16) / out_rate);
+    if (s_rs_step == 0U)
+    {
+        s_rs_step = 0x10000U;
+    }
 }
 
 static void usb_push_s16_resampled(const int16_t *pcm, size_t frames,
@@ -626,6 +637,10 @@ static int find_remote_seid(uint8_t seid)
 
 void set_next_capablity_and_start_stream(void)
 {
+    /* 先把当前编码清掉：如果下面的 configure 全部失败，状态里不能再
+       留着一个“看起来已选中”的编码，否则 TUI/status 会显示 codec=X
+       而实际没有流。 */
+    cur_codec = CODEC_ID_NONE;
     for (int i = 0; codec_registry[i] != NULL; ++i)
     {
         const codec_ops_t *ops = codec_registry[i];
@@ -633,6 +648,10 @@ void set_next_capablity_and_start_stream(void)
         if (!codec_enabled(ops->id))
         {
             continue;
+        }
+        if (s_rejected_codec_mask & (uint8_t)(1U << ops->id))
+        {
+            continue;   /* 本次连接中已被对端拒绝 */
         }
         if (ops->available != NULL && !ops->available())
         {
@@ -646,7 +665,9 @@ void set_next_capablity_and_start_stream(void)
         }
     }
 
+    cur_codec = CODEC_ID_NONE;
     ULOG_LITE("A2DP: no usable codec for this peer\n");
+    emit_event("EVT A2DP no-codec");
 }
 
 void avdtp_source_establish_stream(void)
@@ -670,6 +691,8 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
     s_auth_done                   = false;
     s_avdtp_retry_sent            = false;
     s_sdp_retries                 = 0U;
+    s_open_retries                = 0U;
+    s_start_reject_retries        = 0U;
     media_tracker.avdtp_cid       = 0U;
     apply_slot_audio_cfg(s_peer_addr);
     const int st = hci_send_cmd(&hci_create_connection, s_peer_addr,
@@ -881,10 +904,68 @@ static void usb_wake_poll_handler(btstack_timer_source_t *ts)
     {
         s_last_start_attempt_ms  = now;
         s_stream_start_pending   = true;
+        ULOG_LITE("A2DP: wake poll -> start stream\n");
+        emit_event("EVT A2DP wake-start");
         avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
     }
     btstack_run_loop_set_timer(ts, 200);
     btstack_run_loop_add_timer(ts);
+}
+
+/* media OPEN 失败后重试。BTstack 在 L2CAP media 失败时把 stream endpoint
+   置回 IDLE，但 connection->configuration_state 仍是 LOCAL_CONFIGURED，
+   同一条 AVDTP 连接上重新 SET_CONFIGURATION 会被 COMMAND_DISALLOWED
+   拒绝。可靠的做法是断开 ACL，让 disconnect handler 按当前槽位重拨，
+   重建 AVDTP 信令后再完整协商一次。 */
+static void open_retry_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    if (!s_connected || s_con_handle == 0U)
+    {
+        return;
+    }
+    ULOG_LITE("A2DP: media open failed, redial link (%u/3)\n",
+              (unsigned)s_open_retries);
+    emit_event("EVT A2DP link-retry %u", (unsigned)s_open_retries);
+    const uint8_t slot = pair_slots_cur();
+    if (slot != 0U)
+    {
+        s_pending_slot = slot;
+    }
+    s_user_disconnect = false;
+    gap_disconnect(s_con_handle);
+}
+
+/* START 被明确拒绝后，等耳机把 sink 空出来再试。只在主机确实在送
+   PCM 时重试，避免空闲时反复打扰耳机。 */
+static void start_retry_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    if (!s_connected || s_streaming || media_tracker.avdtp_cid == 0U ||
+        !usb_audio_is_streaming())
+    {
+        return;
+    }
+    ULOG_LITE("A2DP: retry start (%u/3)\n", (unsigned)s_start_reject_retries);
+    emit_event("EVT A2DP start-retry %u", (unsigned)s_start_reject_retries);
+    s_last_start_attempt_ms = btstack_run_loop_get_time_ms();
+    s_stream_start_pending  = true;
+    avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+}
+
+/* 媒体通道被对端 CLOSE/ABORT 后，BTstack 会先把 configuration_state 置回
+   IDLE 再发 released 事件；延迟 300 ms 重新走一次 SET_CONFIGURATION，
+   不要在同一条连接上直接重发（会被 COMMAND_DISALLOWED 拒绝）。 */
+static void media_reopen_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    if (!s_connected || s_streaming || media_tracker.avdtp_cid == 0U)
+    {
+        return;
+    }
+    ULOG_LITE("A2DP: media released -> renegotiate codec\n");
+    emit_event("EVT A2DP media-reopen");
+    set_next_capablity_and_start_stream();
 }
 
 /* ==================== AVDTP 事件 ==================== */
@@ -1025,6 +1106,13 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             s_remote_caps           = 0U;
             s_pkt_type_forced       = false;
             s_connected             = true;
+            /* 新链路：清掉上一副耳机留下的拒绝记录和重试计数。
+               s_open_retries 不在这里清零：媒体 OPEN 连续失败后的
+               重连计数要跨 AVDTP 连接保留，避免无限重拨。 */
+            s_rejected_codec_mask   = 0U;
+            s_start_reject_retries  = 0U;
+            btstack_run_loop_remove_timer(&s_open_retry_timer);
+            btstack_run_loop_remove_timer(&s_start_retry_timer);
 #ifdef HAVE_LDAC
             /* 新链路：清掉上一副耳机留下的 LDAC capability 标记。 */
             codec_ldac_note_capability(false, 0U);
@@ -1283,8 +1371,22 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             if (status != 0U)
             {
                 ULOG_LITE("A2DP: media connection failed (%u)\n", status);
+                emit_event("EVT A2DP open-fail %u", (unsigned)status);
+                if (s_connected && s_open_retries < 3U)
+                {
+                    ++s_open_retries;
+                    btstack_run_loop_remove_timer(&s_open_retry_timer);
+                    btstack_run_loop_set_timer_handler(&s_open_retry_timer,
+                                                       open_retry_handler);
+                    btstack_run_loop_set_timer(&s_open_retry_timer, 500);
+                    btstack_run_loop_add_timer(&s_open_retry_timer);
+                }
                 break;
             }
+
+            s_open_retries = 0U;
+            btstack_run_loop_remove_timer(&s_open_retry_timer);
+            s_start_reject_retries = 0U;
 
             media_tracker.local_seid  = avdtp_subevent_streaming_connection_established_get_local_seid(packet);
             media_tracker.remote_seid = avdtp_subevent_streaming_connection_established_get_remote_seid(packet);
@@ -1292,8 +1394,24 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             {
                 const int m = avdtp_max_media_payload_size(media_tracker.avdtp_cid,
                                                            media_tracker.local_seid);
-                media_tracker.max_media_payload_size = (m >= 0x290 && m <= 1024) ? m : 0x290;
+                /* 只有当 m 明显不可信（<=0 或 >1024）时才退回 0x290。
+                   以前是 m < 0x290 就强制 656，若耳机协商的 MTU 更小，
+                   编码任务会按 656 打包，发送永远 MEMORY_CAPACITY。 */
+                media_tracker.max_media_payload_size =
+                    (m >= 64 && m <= 1024) ? m : 0x290;
             }
+            /* media MTU 现在才真正可知：丢掉按保守值预编码的包，按实际
+               payload 重新打包，避免第一包过大卡死发送队列。 */
+            if (cur_codec == CODEC_ID_SBC)
+            {
+                codec_sbc_on_media_open();
+            }
+#ifdef HAVE_AACELD
+            else if (cur_codec == CODEC_ID_AACELD)
+            {
+                codec_aaceld_on_media_open();
+            }
+#endif
 #ifdef HAVE_LDAC
             /* 媒体 MTU 已知：LDAC 重新计算打包预算。 */
             codec_ldac_on_media_open();
@@ -1306,6 +1424,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #endif
 
             ULOG_LITE("A2DP: media channel up, starting stream\n");
+            emit_event("EVT A2DP media-up %s", codec_label(cur_codec));
             s_stream_start_pending  = true;
             s_last_start_attempt_ms = btstack_run_loop_get_time_ms();
             avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
@@ -1321,7 +1440,10 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             if (signal == AVDTP_SI_START)
             {
                 ULOG_LITE("A2DP: stream started\n");
+                emit_event("EVT A2DP start-ok %s", codec_label(cur_codec));
                 s_stream_start_pending = false;
+                s_start_reject_retries = 0U;
+                btstack_run_loop_remove_timer(&s_start_retry_timer);
 #ifdef HAVE_AACELD
                 if (cur_codec == CODEC_ID_AACELD)
                 {
@@ -1363,6 +1485,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             else if (signal == AVDTP_SI_SUSPEND)
             {
                 ULOG_LITE("A2DP: stream suspended\n");
+                emit_event("EVT A2DP suspend");
                 audio_pump_stop();
             }
             break;
@@ -1374,19 +1497,38 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             if (signal == AVDTP_SI_START)
             {
                 ULOG_LITE("A2DP: start rejected\n");
+                emit_event("EVT A2DP start-reject");
                 s_stream_start_pending = false;
+                if (s_connected && s_start_reject_retries < 3U &&
+                    usb_audio_is_streaming())
+                {
+                    ++s_start_reject_retries;
+                    btstack_run_loop_remove_timer(&s_start_retry_timer);
+                    btstack_run_loop_set_timer_handler(&s_start_retry_timer,
+                                                       start_retry_handler);
+                    btstack_run_loop_set_timer(&s_start_retry_timer, 500);
+                    btstack_run_loop_add_timer(&s_start_retry_timer);
+                }
             }
             else if (signal == AVDTP_SI_SET_CONFIGURATION)
             {
-#ifdef HAVE_AACELD
-                /* AirPods may reject Apple ELD; fall back to AAC-LC. */
-                if (codec_aaceld_is_available())
+                const uint8_t rejected = cur_codec;
+                ULOG_LITE("A2DP: SET_CONFIGURATION rejected for codec %u\n",
+                          (unsigned)rejected);
+                emit_event("EVT A2DP cfg-reject %s", codec_label(rejected));
+                /* 本次连接内不再尝试这个编码，直接回退到下一个；
+                   以前只有 AAC-ELD 有回退，AAC/SBC 被拒后就永久无声。 */
+                if (rejected != CODEC_ID_NONE)
                 {
-                    ULOG_LITE("A2DP: SET_CONFIGURATION rejected — disabling AAC-ELD, retrying AAC-LC\n");
+                    s_rejected_codec_mask |= (uint8_t)(1U << rejected);
+                }
+#ifdef HAVE_AACELD
+                if (rejected == CODEC_ID_AACELD)
+                {
                     codec_aaceld_note_capability(false);
-                    set_next_capablity_and_start_stream();
                 }
 #endif
+                set_next_capablity_and_start_stream();
             }
             break;
         }
@@ -1437,6 +1579,55 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                     }
                 }
             }
+            break;
+        }
+
+        case AVDTP_SUBEVENT_STREAMING_CONNECTION_RELEASED:
+        {
+            /* 对端 CLOSE/ABORT 或媒体 L2CAP 断开。BTstack 在发事件后
+               会把 configuration_state 置回 IDLE，所以延迟 300 ms
+               重新协商；不能在这里立即 set_configuration。 */
+            ULOG_LITE("A2DP: media connection released\n");
+            emit_event("EVT A2DP media-released");
+            audio_pump_stop();
+            s_stream_start_pending = false;
+            {
+                const codec_ops_t *ops = codec_by_id(cur_codec);
+                if (ops != NULL && ops->flush != NULL)
+                {
+                    ops->flush();
+                }
+            }
+            btstack_run_loop_remove_timer(&s_media_reopen_timer);
+            btstack_run_loop_set_timer_handler(&s_media_reopen_timer,
+                                               media_reopen_handler);
+            btstack_run_loop_set_timer(&s_media_reopen_timer, 300);
+            btstack_run_loop_add_timer(&s_media_reopen_timer);
+            break;
+        }
+
+        case AVDTP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
+        {
+            ULOG_LITE("A2DP: signaling connection released\n");
+            emit_event("EVT A2DP signaling-released");
+            audio_pump_stop();
+            {
+                const codec_ops_t *ops = codec_by_id(cur_codec);
+                if (ops != NULL && ops->release != NULL)
+                {
+                    ops->release();
+                }
+                cur_codec = CODEC_ID_NONE;
+            }
+            usb_audio_clear_request();
+            s_stream_start_pending = false;
+            s_connected            = false;
+            media_tracker.avdtp_cid = 0U;
+            media_tracker.avrcp_cid = 0U;
+            btstack_run_loop_remove_timer(&s_media_reopen_timer);
+            /* 不在这里重拨：ACL 断开紧随其后，由 DISCONNECTION_COMPLETE
+               的“耳机主动断开”路径按尝试次数重连；在这里抢跑会绕过
+               3 次上限，耳机没开时无限重拨。 */
             break;
         }
 
@@ -1746,6 +1937,25 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             {
                 ULOG_LITE("ACL switch: drop old 0x%04x, accept 0x%04x\n",
                        s_con_handle, new_handle);
+                /* 旧链路的 DISCONNECTION_COMPLETE 稍后到达时会被
+                   s_con_handle 已更新成新句柄的“过期事件”保护忽略，
+                   所以必须在这里释放旧编码：否则它的编码任务会继续
+                   跑在共享 PCM slot/FDK 句柄上，和新链路的编码打架。 */
+                audio_pump_stop();
+                {
+                    const codec_ops_t *ops = codec_by_id(cur_codec);
+                    if (ops != NULL && ops->release != NULL)
+                    {
+                        ops->release();
+                    }
+                    cur_codec = CODEC_ID_NONE;
+                }
+                usb_audio_clear_request();
+                audio_slot_request_flush(false);
+                s_stream_start_pending = false;
+                s_connected            = false;
+                media_tracker.avdtp_cid = 0U;
+                media_tracker.avrcp_cid = 0U;
                 gap_disconnect(s_con_handle);
             }
 
@@ -1942,6 +2152,11 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             }
             btstack_run_loop_remove_timer(&s_acl_settle_timer);
             btstack_run_loop_remove_timer(&s_pkt_type_timer);
+            btstack_run_loop_remove_timer(&s_open_retry_timer);
+            btstack_run_loop_remove_timer(&s_start_retry_timer);
+            s_rejected_codec_mask  = 0U;
+            s_open_retries         = 0U;
+            s_start_reject_retries = 0U;
             audio_pump_stop();
             {
                 const codec_ops_t *ops = codec_by_id(cur_codec);
@@ -2392,10 +2607,11 @@ void a2dp_source_connect_slot(uint8_t slot)
         return;
     }
 
-    /* 只有 A2DP 真正 connected 时才提前返回。只有残留 ACL handle
-       但 s_connected=false 必须继续走断开/重拨，否则 connect 命令会
-       假成功，AirPods 永远回不来。 */
-    if (s_con_handle != 0U && s_connected && pair_slots_cur() == slot)
+    /* 只有 A2DP 真正 connected 且已选中编码时才提前返回。只有残留
+       ACL handle 或 AVDTP 信令已建立但从未配置成功时必须继续断开/重拨，
+       否则 connect 命令会假成功，AirPods 永远回不来。 */
+    if (s_con_handle != 0U && s_connected && pair_slots_cur() == slot &&
+        cur_codec != CODEC_ID_NONE)
     {
         emit_state("connected");
         return;
@@ -2545,6 +2761,7 @@ void a2dp_usb_stream_stop(void)
 {
     /* 主机切换 alt 时可能瞬时关闭再打开。延迟 300 ms，避免每次
        alt close 都把 A2DP 流 suspend，造成连续断音。 */
+    ULOG_LITE("USB stream stop: streaming=%d\n", s_streaming ? 1 : 0);
     btstack_run_loop_remove_timer(&s_usb_stop_timer);
     btstack_run_loop_set_timer_handler(&s_usb_stop_timer, usb_stream_stop_handler);
     btstack_run_loop_set_timer(&s_usb_stop_timer, 300);
@@ -2564,6 +2781,9 @@ void usbpods_usb_stream_stop(void)
 void a2dp_usb_stream_start(void)
 {
     btstack_run_loop_remove_timer(&s_usb_stop_timer);
+    ULOG_LITE("USB stream start: connected=%d streaming=%d cid=0x%04x\n",
+              s_connected ? 1 : 0, s_streaming ? 1 : 0,
+              (unsigned)media_tracker.avdtp_cid);
     if (!s_connected || s_streaming || media_tracker.avdtp_cid == 0U)
     {
         return;

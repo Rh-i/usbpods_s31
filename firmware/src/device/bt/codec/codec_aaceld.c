@@ -112,6 +112,20 @@ void codec_aaceld_note_capability(bool present){ have_aaceld = present; }
 bool codec_aaceld_is_available(void){ return have_aaceld; }
 static bool aaceld_available(void){ return have_aaceld; }
 
+/* 媒体 L2CAP 建立后真实 MTU 才可知：丢掉按默认 payload 预编码的包，
+   避免第一包过大卡住发送队列。 */
+void codec_aaceld_on_media_open(void)
+{
+    eld_pkt_reset();
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_ready_to_send = 0U;
+}
+
 bool codec_aaceld_matches(uint32_t vendor_id, uint16_t codec_id){
     return vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && codec_id == A2DP_APPLE_CODEC_AAC_ELD;
 }
@@ -160,6 +174,10 @@ static uint8_t aaceld_configure(void){
             media_aaceld_codec_capabilities, sizeof(media_aaceld_codec_capabilities),
             local_stream_endpoint_aaceld_media_codec_configuration,
             sizeof(local_stream_endpoint_aaceld_media_codec_configuration));
+        if (stream_endpoint_aaceld == NULL) {
+            ULOG_ERR("AAC-ELD: stream endpoint pool exhausted\n");
+            return ERROR_CODE_MEMORY_CAPACITY_EXCEEDED;
+        }
         btstack_assert(stream_endpoint_aaceld != NULL);
         stream_endpoint_aaceld->media_codec_configuration_info =
             local_stream_endpoint_aaceld_media_codec_configuration;
@@ -209,7 +227,7 @@ static void aaceld_encoder_task(void *arg)
 
     for (;;)
     {
-        if (!s_eld_active || handleAAC == NULL)
+        if (!s_eld_active || handleAAC == NULL || !check_is_streaming())
         {
             vTaskDelay(pdMS_TO_TICKS(5));
             continue;
@@ -339,6 +357,19 @@ static void aaceld_stop_task(void)
         s_eld_task = NULL;
     }
     eld_pkt_reset();
+}
+
+/* 流停止/重启：丢掉预编码 AU 和暂存，避免旧音频跨过 SUSPEND。 */
+static void aaceld_flush(void)
+{
+    eld_pkt_reset();
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_ready_to_send = 0U;
 }
 
 static int aaceld_fill(a2dp_media_sending_context_t *context)
@@ -528,4 +559,5 @@ const codec_ops_t codec_aaceld_ops = {
     .release   = aaceld_release,
     .fill      = aaceld_fill,
     .send      = aaceld_send,
+    .flush     = aaceld_flush,
 };

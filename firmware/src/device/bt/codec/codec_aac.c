@@ -166,7 +166,8 @@ static void aac_encoder_task(void *arg)
 
     for (;;)
     {
-        if (!s_aac_active || s_aac_count >= AAC_PKT_QUEUE)
+        if (!s_aac_active || !check_is_streaming() ||
+            s_aac_count >= AAC_PKT_QUEUE)
         {
             vTaskDelay(pdMS_TO_TICKS(2));
             continue;
@@ -250,6 +251,19 @@ static void aac_stop_task(void)
         s_aac_task = NULL;
     }
     aac_pkt_reset();
+}
+
+/* 流停止/重启：丢掉预编码 AU，避免 SUSPEND 后播出旧音频。 */
+static void aac_flush(void)
+{
+    aac_pkt_reset();
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_ready_to_send = 0U;
 }
 
 static int aac_fill(a2dp_media_sending_context_t *context)
@@ -497,7 +511,9 @@ void codec_aac_on_configuration(const uint8_t *packet){
        未初始化。这里用启动后的毫秒数做一个非零起点。 */
     media_tracker.rtp_timestamp = (btstack_run_loop_get_time_ms() | 1U);
     set_current_sample_rate(aac_configuration.sampling_frequency);
-    usb_audio_request_format((uint32_t)aac_configuration.sampling_frequency, 16U);
+    /* 16-bit 编码统一从主机收 48k/16：AAC 只支持 44.1k 的耳机（AirPods）
+       由重采样器在 USB 回调里转换，避免主机切 alt 造成长时间卡顿。 */
+    usb_audio_request_format(48000U, 16U);
     /* AAC-LC 一帧是 1024 样本（不是 SBC 的 128）。slot 大小、每次
        aacEncEncode 的输入和 RTP timestamp 增量都必须用实际 frameLength，
        否则时间戳慢 8 倍，AirPods 会丢弃媒体包。 */
@@ -536,6 +552,10 @@ static uint8_t aac_configure(void){
     // - AAC
     if (stream_endpoint_aac == NULL) {
         stream_endpoint_aac = a2dp_source_create_stream_endpoint(AVDTP_AUDIO, AVDTP_CODEC_MPEG_2_4_AAC, (uint8_t *) media_aac_codec_capabilities, sizeof(media_aac_codec_capabilities), (uint8_t*) local_stream_endpoint_aac_media_codec_configuration, sizeof(local_stream_endpoint_aac_media_codec_configuration));
+        if (stream_endpoint_aac == NULL) {
+            ULOG_ERR("AAC: stream endpoint pool exhausted\n");
+            return ERROR_CODE_MEMORY_CAPACITY_EXCEEDED;
+        }
         btstack_assert(stream_endpoint_aac != NULL);
         stream_endpoint_aac->media_codec_configuration_info = local_stream_endpoint_aac_media_codec_configuration;
         stream_endpoint_aac->media_codec_configuration_len  = sizeof(local_stream_endpoint_aac_media_codec_configuration);
@@ -671,19 +691,37 @@ int codec_aac_live_kbps(void){
    the next aacEncEncode is free. */
 void codec_aac_on_media_open(void){
     if (cur_codec != CODEC_ID_AAC || handleAAC == NULL) return;
+    /* MTU 现在才真正可知：丢掉按保守 payload 预编码的 AU，避免第一包
+       过大导致发送失败；编码任务随后按新预算继续。 */
+    aac_pkt_reset();
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_ready_to_send = 0U;
     int ceiling = aac_bitrate_ceiling(get_current_sample_rate());
     int want    = (aac_bit_rate > 0) ? aac_bit_rate : AAC_DEFAULT_BIT_RATE;
     if (want > ceiling) want = ceiling;
+    /* FDK handle 与 CPU1 编码任务共享：GetParam/SetParam 必须和
+       aacEncEncode 互斥，否则参数重配置会踩到正在编码的状态。 */
+    if (s_aac_lock != NULL) xSemaphoreTake(s_aac_lock, portMAX_DELAY);
     uint32_t now = aacEncoder_GetParam(handleAAC, AACENC_BITRATE);
     ULOG_LITE("AAC: media open — negotiated payload %d B, ceiling %d bps, sink wants %d bps\n",
            aac_payload_budget(), ceiling, aac_bit_rate);
-    if ((uint32_t) want == now) return;
+    if ((uint32_t) want == now)
+    {
+        if (s_aac_lock != NULL) xSemaphoreGive(s_aac_lock);
+        return;
+    }
     if (aacEncoder_SetParam(handleAAC, AACENC_BITRATE, want) == AACENC_OK &&
         aacEncoder_SetParam(handleAAC, AACENC_PEAK_BITRATE, want) == AACENC_OK) {
         src_full_bitrate = want;      /* relay ladder restore point */
         ULOG_LITE("AAC: media MTU known (%d B payload) -> %d bps\n",
                aac_payload_budget(), want);
     }
+    if (s_aac_lock != NULL) xSemaphoreGive(s_aac_lock);
 }
 
 /* ---- ops ---------------------------------------------------------------- */
@@ -703,4 +741,5 @@ const codec_ops_t codec_aac_ops = {
     .release   = aac_release,            /* stop CPU1 task, then shared FDK handle */
     .fill      = aac_fill,               /* CPU1 task packet queue */
     .send      = a2dp_demo_send_media_packet_aac,
+    .flush     = aac_flush,
 };

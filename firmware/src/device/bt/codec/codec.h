@@ -48,9 +48,13 @@ typedef struct codec_ops {
     /* -- streaming --------------------------------------------------------
        fill(): encode staged PCM slots into ctx->codec_storage; returns
                samples consumed (0 = nothing to do).
-       send(): hand the staged payload to AVDTP and reset the staging. */
+       send(): hand the staged payload to AVDTP and reset the staging.
+       flush(): drop pre-encoded packets/staging when the stream is
+               suspended or restarted, so stale audio never survives a gap.
+               Optional (NULL = nothing to flush). */
     int     (*fill)(struct a2dp_media_sending_context *ctx);
     void    (*send)(void);
+    void    (*flush)(void);
 } codec_ops_t;
 
 /* priority-ordered, NULL-terminated — THE list (codec_registry.c) */
@@ -70,11 +74,13 @@ extern const codec_ops_t codec_sbc_ops, codec_aac_ops, codec_ldac_ops, codec_aac
 int  codec_sbc_bitpool(void);
 void codec_sbc_on_capability(const uint8_t *packet);      /* codec-specific parse only */
 void codec_sbc_on_configuration(const uint8_t *packet);
+void codec_sbc_on_media_open(void);   /* real MTU known — flush pre-encoded packets */
 void codec_aac_on_capability(const uint8_t *packet);
 void codec_aac_on_configuration(const uint8_t *packet);
 void codec_aac_on_media_open(void);   /* real MTU known — re-apply bitrate */
 void codec_ldac_on_configuration(const uint8_t *packet);
 void codec_aaceld_on_configuration(const uint8_t *packet);
+void codec_aaceld_on_media_open(void);/* real MTU known — flush pre-encoded packets */
 
 bool codec_ldac_matches(uint32_t vendor_id, uint16_t codec_id);
 int  codec_ldac_quality_kbps(void);   /* persisted quality: 330 / 660 / 990, 0 = AUTO/ABR */

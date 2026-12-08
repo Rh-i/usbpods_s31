@@ -343,15 +343,21 @@ static bool clock_set_request(uint8_t rhport, audio_control_request_t const *req
         {
             supported = false;
         }
-        if (s_req_rate != 0U && requested != s_req_rate)
-        {
-            supported = false;   /* codec 已请求别的 rate */
-        }
+        /* 不再拒绝“与 codec 请求不同”的 rate。主机侧 PipeWire 可能
+           被 TUI 强制到一个旧采样率（例如 AirPods 留下的 44.1k）；
+           在这里 stall 会让 ALSA set_hw_params 直接 EPIPE，整个 sink
+           进入 error，之后所有编码都无声。16-bit codec 由 USB 回调
+           重采样；LDAC/LHDC 由 usbpods_usb_format_changed 触发重连对齐。 */
         if (!supported)
         {
             ESP_LOGW(TAG, "reject sample rate %u (requested %lu)",
                      (unsigned)requested, (unsigned long)s_req_rate);
             return false;
+        }
+        if (s_req_rate != 0U && requested != s_req_rate)
+        {
+            ESP_LOGW(TAG, "host rate %u != codec request %lu, accepting",
+                     (unsigned)requested, (unsigned long)s_req_rate);
         }
         current_sample_rate = requested;
         usbpods_usb_format_changed(current_sample_rate, current_bits);
