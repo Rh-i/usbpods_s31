@@ -2,6 +2,7 @@
 #include "a2dp_engine.h"
 #include "btstack_avdtp_source.h"
 #include "codec/codec.h"
+#include "device/usb/uac2.h"
 
 #include "btstack.h"
 #include "btstack_run_loop.h"
@@ -32,6 +33,27 @@ static void flush_codec_packets(void)
     }
 }
 
+/* 主机暂停/关闭 USB alt 后继续喂编码静音，避免耳机 A2DP sink 空载
+   触发 AVRCP release 风暴（WF-1000XM4/MIRAGE 实测都会）。 */
+static void push_silence(uint32_t frames)
+{
+    static const int16_t  z16[2U * 960U] = {0};
+    static const uint8_t  z24[6U * 960U] = {0};
+    while (frames > 0U)
+    {
+        const uint16_t n = (frames > 960U) ? 960U : (uint16_t)frames;
+        if (audio_slot_is_24bit())
+        {
+            audio_slot_push_samples_s24(z24, n);
+        }
+        else
+        {
+            audio_slot_push_samples(z16, n);
+        }
+        frames -= n;
+    }
+}
+
 static void audio_pump(btstack_timer_source_t *ts)
 {
     const uint32_t now = btstack_run_loop_get_time_ms();
@@ -42,12 +64,22 @@ static void audio_pump(btstack_timer_source_t *ts)
     }
     s_last_pump_ms = now;
 
-    uint32_t add = (elapsed * (uint32_t)get_current_sample_rate()) / 1000U;
-    const uint32_t max_credit = (uint32_t)get_current_sample_rate() / 10U; /* 100 ms 上限 */
+    const uint32_t rate = (uint32_t)get_current_sample_rate();
+    uint32_t add = (elapsed * rate) / 1000U;
+    const uint32_t max_credit = rate / 10U; /* 100 ms 上限 */
     media_tracker.samples_ready += add;
     if (media_tracker.samples_ready > max_credit)
     {
         media_tracker.samples_ready = max_credit;
+    }
+
+    /* 主机没有 USB PCM（暂停/alt 关闭）时继续供静音，保持 A2DP 有包。
+       注意主机暂停时 UAC2 alt 可能仍开着，所以用 PCM 空闲时间判断。 */
+    const bool pcm_idle = (!usb_audio_is_streaming() ||
+                           a2dp_source_usb_pcm_idle_ms() > 20U);
+    if (s_streaming && pcm_idle && rate != 0U)
+    {
+        push_silence(add);
     }
 
 #ifdef HAVE_LDAC

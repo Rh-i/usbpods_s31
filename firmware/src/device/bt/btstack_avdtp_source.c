@@ -344,6 +344,16 @@ static void usb_push_s16_resampled(const int16_t *pcm, size_t frames,
     }
 }
 
+uint32_t a2dp_source_usb_pcm_idle_ms(void)
+{
+    const uint32_t last = s_last_usb_pcm_ms;
+    if (last == 0U)
+    {
+        return UINT32_MAX;
+    }
+    return btstack_run_loop_get_time_ms() - last;
+}
+
 void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)
 {
     if (pcm == NULL || frames == 0U || cur_codec == CODEC_ID_NONE)
@@ -2492,15 +2502,13 @@ static void avrcp_target_handler(uint8_t packet_type, uint16_t channel, uint8_t 
         }
         if (++s_avrcp_release_count >= 20U)
         {
-            const uint16_t cid =
-                avrcp_subevent_operation_get_avrcp_cid(packet);
-            emit_event("EVT AVRCP storm reset cid=0x%04x", (unsigned)cid);
+            /* 只记录，不断开：断开期间耳机后续 press 会被丢掉，用户表现
+               为“按几次才生效一次”。真正的风暴触发条件是 A2DP SUSPEND，
+               已在 USB stream stop 路径避免。 */
+            emit_event("EVT AVRCP release storm (%u)",
+                       (unsigned)s_avrcp_release_count);
             s_avrcp_release_count = 0U;
             s_avrcp_release_win_ms = 0U;
-            if (cid != 0U)
-            {
-                (void)avrcp_disconnect(cid);
-            }
         }
         return;
     }
@@ -2980,11 +2988,9 @@ static void usb_stream_stop_handler(btstack_timer_source_t *ts)
     s_stream_start_pending = false;
     audio_slot_request_flush(false);
 
-    if (s_streaming)
-    {
-        (void)avdtp_suspend_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
-        audio_pump_stop();
-    }
+    /* 主机暂停/关闭 alt 时保留 A2DP 流，只清空 PCM。部分耳机
+       （WF-1000XM4 实测）在 AVDTP SUSPEND 后会持续发 AVRCP release
+       风暴，导致后续按键失效。主机重新打开 alt 时继续用原流。 */
 }
 
 void a2dp_usb_stream_stop(void)

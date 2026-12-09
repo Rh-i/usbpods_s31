@@ -107,6 +107,8 @@ uint8_t a2dp_source_current_bits(void);
 /** @brief 诊断计数器 */
 uint32_t a2dp_source_tx_packets(void);
 uint32_t a2dp_source_push_drops(void);
+/* 最近一次 USB PCM 距现在的毫秒数；无 PCM 时返回 UINT32_MAX。 */
+uint32_t a2dp_source_usb_pcm_idle_ms(void);
 uint32_t a2dp_source_send_failures(void);
 
 /** @brief 扫描结果回调（在 BTstack 任务上下文调用） */
