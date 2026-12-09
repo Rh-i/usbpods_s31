@@ -45,7 +45,9 @@
 #define HCI_HOST_SCO_PACKET_LEN 255
 #define HCI_HOST_SCO_PACKET_NUM 0
 
-#define MAX_NR_CONTROLLER_ACL_BUFFERS 8
+/* CONFIG_BT_CTRL_BR_EDR_ACLU_TX_BUF_NB 已配到 10；不要再把控制器
+   上报的 ACL credit 钳在 8，否则高包率 900/1000 少 10 ms 在途余量。 */
+#define MAX_NR_CONTROLLER_ACL_BUFFERS 10
 #define MAX_NR_CONTROLLER_SCO_PACKETS 3
 
 /* ---- 连接 / 通道数 ---- */

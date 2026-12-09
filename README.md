@@ -7,7 +7,7 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - ESP32-S31-WROOM-3，双核 RISC-V，USB High Speed，16 MB PSRAM，32 MB Flash
 - BTstack A2DP Source，BR/EDR
 - SBC、AAC-LC、Apple AAC-ELD、LDAC 330/660/990
-- LHDC V5：256/400/500/900/1000 kbps；192k/24 上限 500 kbps，96k/48k 可用 900/1000
+- LHDC V5：256/400/500/900/1000 kbps；192k/24 支持 900/1000（全部编码在 CPU1，高负载）
 - LDAC 可选 48/96k 和 16/24-bit；LHDC 44.1/48k 可选 16/24-bit，96/192k 固定 24-bit
 - SBC/AAC-LC/AAC-ELD 从 USB 固定收 48k/16-bit；耳机需要 44.1k 时固件内部重采样
 - 格式选择只显示耳机实际支持的编码，不显示无关配置
@@ -18,7 +18,7 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
 - 16-bit 编码内部做 48k↔44.1k 线性重采样；24-bit 主机 PCM 先截成 16-bit
 - 统一双核布局：Controller、BTstack 与全部编码器（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0
-- LHDC 192k/24 最高 500 kbps（每 10 ms 一包、两帧）；96k/48k 可用 900/1000，所有 LHDC 编码都在 CPU1
+- LHDC 192k/24 支持 900/1000 kbps；192k 与 96k/48k 的全部 LHDC 编码都在 CPU1，192k/1000 稳态 CPU1 约 83%
 - 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
 
 ## 构建
@@ -102,10 +102,10 @@ LICENSES/  许可文本和第三方声明
 
 ## 当前限制
 
-- LHDC 192k/24/500 的编码器与 Controller、BTstack 同在 CPU1；96k/48k 的 900/1000 也在 CPU1，CPU1 会接近 90%
+- LHDC 192k/24 900/1000 的编码器与 Controller、BTstack 同在 CPU1；稳态 CPU1 约 82–83%，属于高负载但可用的组合
 - LDAC/LHDC 的手动格式不会超过编解码器理论上限，不做主机源流自动检测
 - LHDC 96k/192k 只保留 24-bit（编码器的 16-bit 量化表只调到 48k）；16-bit 仅用于 44.1/48k。耳机只在高采样率报 16-bit 时，固件按 LHDC 48k/16 连接，由主机源侧重采样到 48k；固件不做 16↔24 转换
-- LHDC 192k/24 的 900/1000 kbps 是 200 包/s（每 5 ms 一包），对 EDR 包型和 RF 余量要求很高；若出现规律断音或 `push_drops` 增长，优先用 500 kbps（100 包/s，每包 2 帧）或改善链路，这不是编码器 CPU 问题
+- LHDC 192k/24 的 900/1000 kbps 是 200 包/s（每 5 ms 一包），连接/切格式后前 2–4 秒为启动排空，排空后稳态 0 丢样；若排空后仍持续丢音，再检查 RF/距离/耳机，500 kbps 余量更大
 - I2S + UART 模式只有模式选择和 NVS 持久化，I2S/UART 驱动和 P4 格式协商尚未实现
 - 显示屏尚未实现
 - USB 复合模式与 I2S+UART 模式互斥
@@ -127,7 +127,7 @@ AirPods Pro 2 48k/16 的旧布局 CPU 与包率实测（历史，当前布局需
 
 Sony WF-1000XM4 96k/24 的旧布局 LDAC 330/660/990 CPU 与包率实测（历史）见 [docs/old/benchmarks/wf1000xm4-ldac-96k.md](docs/old/benchmarks/wf1000xm4-ldac-96k.md)。
 
-统一双核布局下，Controller、BTstack 与全部编码任务（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。LHDC 192k/24 的码率上限是 500 kbps（每 10 ms 一包、两帧），96k/48k 可用 900/1000。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%；96k/24/1000 时 CPU1 接近 90%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
+统一双核布局下，Controller、BTstack 与全部编码任务（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。LHDC 192k/24 支持 900/1000，编码器与 Controller/BTstack 同核，192k/24/1000 稳态 CPU1 约 83%；连接/切格式后前 2–4 秒为启动排空。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
 
 ## 致谢与许可
 
@@ -145,8 +145,8 @@ USBPods S31 is an ESP32-S31 USB Bluetooth audio adapter. It exposes a USB
 UAC2 sound card and streams A2DP to one headset at a time. Supported codecs:
 SBC, AAC-LC, Apple AAC-ELD, LDAC 330/660/990 and LHDC V5 at
 256/400/500/900/1000 kbps. Controller, BTstack and every encoder, including
-LHDC, run on CPU1; USB, console and settings run on CPU0. LHDC at 192 kHz is
-capped at 500 kbps (two frames per 10 ms packet); 96k/48k can use 900/1000.
+LHDC, run on CPU1; USB, console and settings run on CPU0. LHDC at 192 kHz
+supports 900/1000 kbps on CPU1 as a high-load configuration.
 The TUI reports the
 active PipeWire LHDC/LDAC accept per-slot manual sample rate and bit depth.
 SBC/AAC/AAC-ELD take 48 kHz/16-bit from USB and resample internally when the

@@ -269,6 +269,7 @@ pub unsafe extern "C" fn lhdcv5_enc_ffi_get_block_size(
 /// `in_buf` must be non-null and point to a memory zone of size at least `in_pcm_len`.
 /// `out_buf` must be non-null and point to a memory zone of size at least `out_buf_len`.
 #[no_mangle]
+#[link_section = ".iram1.lhdc"]
 pub unsafe extern "C" fn lhdcv5_enc_ffi_encode(
     handle: HANDLE_LHDC_BT,
     in_pcm: *const u8,

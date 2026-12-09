@@ -27,16 +27,14 @@ fn copybox<T: Copy>(v: T, count: usize) -> Box<[T]> {
 }
 
 pub struct FrequencyBuffers {
-    pub freq_data: Box<[i32]>,
     pub fft_iv: Box<[i32]>,
     pub fft_coef_in: Box<[Complex]>,
     pub fft_coef_out: Box<[Complex]>,
 }
 
 impl FrequencyBuffers {
-    pub fn new(max_frame_size: usize, max_frequency_repeating: usize) -> Self {
+    pub fn new(max_frame_size: usize) -> Self {
         Self {
-            freq_data: copybox(0, max_frame_size + max_frequency_repeating),
             fft_iv: copybox(0, max_frame_size),
             fft_coef_in: copybox(Default::default(), max_frame_size / 2),
             fft_coef_out: copybox(Default::default(), max_frame_size / 2),
@@ -152,7 +150,7 @@ impl Top {
 
     pub fn new(max_frame_size: usize, max_frequency_repeating: usize, ch: usize) -> Self {
         Self {
-            frequency_buffers: FrequencyBuffers::new(max_frame_size, max_frequency_repeating),
+            frequency_buffers: FrequencyBuffers::new(max_frame_size),
             pre_twid: copybox(Default::default(), max_frame_size / 2),
             pos_twid: copybox(Default::default(), max_frame_size / 2),
             freqency_win: copybox(0, max_frequency_repeating),
@@ -270,7 +268,6 @@ pub fn lhdc_enc_lossy_frequency_operation(
         }
     }
 }
-#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_lossy_frequency_overlap(repeating: core::ffi::c_int, win_hann: &mut [i32]) {
     for (i, hann) in win_hann.iter_mut().take(repeating as usize).enumerate() {
         let sin_tmp =

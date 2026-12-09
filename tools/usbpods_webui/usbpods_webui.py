@@ -426,6 +426,17 @@ class App:
             elif value:
                 self.tx_mode = _as_int(value, self.tx_mode)
 
+    def _parse_usbreq(self, text: str) -> None:
+        kv = _kv(text)
+        rate = _as_int(kv.get("rate"), 0)
+        bits = _as_int(kv.get("bits"), 0)
+        if rate <= 0:
+            return
+        with self.lock:
+            self.req_rate = rate
+            self.req_bits = bits
+        self._maybe_apply_host_rate(rate, bits)
+
     def _parse_metrics(self, text: str) -> None:
         kv = _kv(text)
         with self.lock:
@@ -920,9 +931,6 @@ class App:
         elif field == "lhdc":
             if value not in LHDC_MODES:
                 return False, "LHDC 码率无效"
-            # 192k 只保留到 500 kbps；固件也会做同样钳制。
-            if self.slot_cfg.get("lhdc_hz") == 192000 and isinstance(value, int) and value > 500:
-                value = 500
             commands.append(f"slotcfg {slot} lhdc {value}")
         elif field == "lhdc_hz":
             if value not in LHDC_HZ_MODES:
@@ -1089,7 +1097,7 @@ class App:
             elif head in ("btinfo", "rssi", "store", "stats", "status",
                           "slots", "metrics", "codec", "list"):
                 if head == "btinfo":
-                    self.diag_text = "btinfo: acl_max=1021 usable_types=0xfc18\n"
+                    self.diag_text = "btinfo: acl_max=1021 usable_types=0xcc18\n"
                     self.diag_at = time.time()
 
     def _demo_slotcfg(self, parts: list[str]) -> None:

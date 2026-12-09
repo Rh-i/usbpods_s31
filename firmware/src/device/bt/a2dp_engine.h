@@ -77,9 +77,15 @@ extern uint8_t  media_codec_config_data[AVDTP_MAX_MEDIA_CODEC_CONFIG_LEN];
 /* ---- codec selection state --------------------------------------------- */
 extern uint8_t cur_codec;              /* CODEC_ID_*; 0 = none negotiated */
 
+/* LHDC 启动期一次性排空：只丢已编码包/PCM slot，保持 RTP 时间戳/序号。 */
+void codec_lhdc_resync_now(void);
+uint8_t codec_lhdc_pktq_depth(void);
+
 /* ---- audio slot queue (PCM staging, multicore-safe) --------------------- */
 bool     audio_slot_pop(uint8_t *slot_idx);
 void     audio_slot_release(uint8_t slot_idx);
+/* 新 PCM slot 提交时的唤醒钩子；codec_lhdc.c 提供强符号，默认空。 */
+void     a2dp_slot_committed_hook(void);
 int16_t *audio_slot_data(uint8_t slot_idx);
 void    *audio_slot_data_bytes(uint8_t slot_idx);   /* 16/24-bit sample buffer */
 uint8_t  audio_slot_ready_count(void);   /* queued PCM slots, for LDAC ABR */

@@ -367,14 +367,22 @@ fn kf_work_120(f_out: &mut [Complex], f: &[Complex], st: &mut State) {
     let mut counter_0: core::ffi::c_int = 0 as core::ffi::c_int;
     let mut counter_1: core::ffi::c_int = 0 as core::ffi::c_int;
     let mut counter_2: core::ffi::c_int = 0 as core::ffi::c_int;
+    debug_assert!(f.len() >= 120 && f_out.len() >= 120);
     for i in 0..24 {
-        let f_tmp = &f[FREQUENCY_OFFSET_120[i] as usize..];
-        f_out[i * 5] = f_tmp[0];
-        f_out[i * 5 + 1] = f_tmp[24];
-        f_out[i * 5 + 2] = f_tmp[48];
-        f_out[i * 5 + 3] = f_tmp[72];
-        f_out[i * 5 + 4] = f_tmp[96];
-        kf_bfly5(&mut f_out[i * 5..], 24, st, 1);
+        let f_tmp = unsafe { f.get_unchecked(FREQUENCY_OFFSET_120[i] as usize..) };
+        unsafe {
+            *f_out.get_unchecked_mut(i * 5) = *f_tmp.get_unchecked(0);
+            *f_out.get_unchecked_mut(i * 5 + 1) = *f_tmp.get_unchecked(24);
+            *f_out.get_unchecked_mut(i * 5 + 2) = *f_tmp.get_unchecked(48);
+            *f_out.get_unchecked_mut(i * 5 + 3) = *f_tmp.get_unchecked(72);
+            *f_out.get_unchecked_mut(i * 5 + 4) = *f_tmp.get_unchecked(96);
+        }
+        kf_bfly5(
+            unsafe { f_out.get_unchecked_mut(i * 5..i * 5 + 5) },
+            24,
+            st,
+            1,
+        );
         counter_0 += 1;
         if counter_0 == 3 as core::ffi::c_int {
             kf_bfly3(&mut f_out[(i - 2) * 5..], 8, st, 5);
@@ -396,14 +404,22 @@ fn kf_work_240(f_out: &mut [Complex], f: &[Complex], st: &mut State) {
     let mut counter_0: core::ffi::c_int = 0 as core::ffi::c_int;
     let mut counter_1: core::ffi::c_int = 0 as core::ffi::c_int;
     let mut counter_2: core::ffi::c_int = 0 as core::ffi::c_int;
+    debug_assert!(f.len() >= 240 && f_out.len() >= 240);
     for i in 0..48 {
-        let f_tmp = &f[FREQUENCY_OFFSET_240[i] as usize..];
-        f_out[i * 5] = f_tmp[0];
-        f_out[i * 5 + 1] = f_tmp[48];
-        f_out[i * 5 + 2] = f_tmp[96];
-        f_out[i * 5 + 3] = f_tmp[144];
-        f_out[i * 5 + 4] = f_tmp[192];
-        kf_bfly5(&mut f_out[i * 5..], 48, st, 1);
+        let f_tmp = unsafe { f.get_unchecked(FREQUENCY_OFFSET_240[i] as usize..) };
+        unsafe {
+            *f_out.get_unchecked_mut(i * 5) = *f_tmp.get_unchecked(0);
+            *f_out.get_unchecked_mut(i * 5 + 1) = *f_tmp.get_unchecked(48);
+            *f_out.get_unchecked_mut(i * 5 + 2) = *f_tmp.get_unchecked(96);
+            *f_out.get_unchecked_mut(i * 5 + 3) = *f_tmp.get_unchecked(144);
+            *f_out.get_unchecked_mut(i * 5 + 4) = *f_tmp.get_unchecked(192);
+        }
+        kf_bfly5(
+            unsafe { f_out.get_unchecked_mut(i * 5..i * 5 + 5) },
+            48,
+            st,
+            1,
+        );
         counter_0 += 1;
         if counter_0 == 3 as core::ffi::c_int {
             kf_bfly3(&mut f_out[(i + 1) * 5 - 15..], 16, st, 5);
@@ -426,14 +442,22 @@ fn kf_work_480(f_out: &mut [Complex], f: &[Complex], st: &mut State) {
     let mut counter_1: core::ffi::c_int = 0 as core::ffi::c_int;
     let mut counter_2: core::ffi::c_int = 0 as core::ffi::c_int;
     let mut counter_3: core::ffi::c_int = 0 as core::ffi::c_int;
+    debug_assert!(f.len() >= 480 && f_out.len() >= 480);
     for i in 0..96 {
-        let f_tmp = &f[FREQUENCY_OFFSET_480[i] as usize..];
-        f_out[i * 5] = f_tmp[0];
-        f_out[i * 5 + 1] = f_tmp[96];
-        f_out[i * 5 + 2] = f_tmp[192];
-        f_out[i * 5 + 3] = f_tmp[288];
-        f_out[i * 5 + 4] = f_tmp[384];
-        kf_bfly5(&mut f_out[(i + 1) * 5 - 5..], 96, st, 1);
+        let f_tmp = unsafe { f.get_unchecked(FREQUENCY_OFFSET_480[i] as usize..) };
+        unsafe {
+            *f_out.get_unchecked_mut(i * 5) = *f_tmp.get_unchecked(0);
+            *f_out.get_unchecked_mut(i * 5 + 1) = *f_tmp.get_unchecked(96);
+            *f_out.get_unchecked_mut(i * 5 + 2) = *f_tmp.get_unchecked(192);
+            *f_out.get_unchecked_mut(i * 5 + 3) = *f_tmp.get_unchecked(288);
+            *f_out.get_unchecked_mut(i * 5 + 4) = *f_tmp.get_unchecked(384);
+        }
+        kf_bfly5(
+            unsafe { f_out.get_unchecked_mut((i + 1) * 5 - 5..(i + 1) * 5) },
+            96,
+            st,
+            1,
+        );
         counter_0 += 1;
         if counter_0 == 3 as core::ffi::c_int {
             kf_bfly3(&mut f_out[(i + 1) * 5 - 15..], 32, st, 5);

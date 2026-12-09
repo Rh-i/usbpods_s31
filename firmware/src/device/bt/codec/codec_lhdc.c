@@ -133,14 +133,19 @@ static uint8_t lhdc_highest_bits_le(uint8_t cap)
  * 随之溢出。192k 码率上限收到 500 kbps 后，全部 LHDC 编码任务统一放
  * CPU1，与 Controller、BTstack 同核；CPU0 留给 USB/控制台。
  * BTstack 只从包队列取包发送。 */
-#define LHDC_PKT_QUEUE  8
-#define LHDC_PKT_MAX    1200
+/* 16 包约 80 ms 的发送侧余量：吸收 START/AVRCP/包型切换和 VHCI
+   同步发送造成的短时 ACL 停顿，避免编码任务被 8 包队列卡住后让
+   PCM slot 池溢出。实际单包最大约 658 B（LHDC_MTU_FOR_PACKING=656
+   + 2 B LHDC 头），672 B 的条目比原来的 1200 B 更省 RAM。 */
+#define LHDC_PKT_QUEUE  16
+#define LHDC_PKT_DATA   672
+#define LHDC_PKT_MAX    1200   /* encoder scratch / bench buffer */
 
 typedef struct {
     uint16_t len;
     uint16_t frames;
     uint32_t ts;
-    uint8_t  data[LHDC_PKT_MAX];
+    uint8_t  data[LHDC_PKT_DATA];
 } lhdc_pkt_t;
 
 static lhdc_pkt_t       s_pktq[LHDC_PKT_QUEUE];
@@ -159,6 +164,8 @@ static volatile bool     s_send_retry_pending;
 static volatile int64_t  s_send_retry_at_us;
 
 static TaskHandle_t      s_enc_task;
+static portMUX_TYPE      s_enc_task_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool     s_enc_waiting_space;
 static SemaphoreHandle_t s_lhdc_lock;
 static volatile bool     s_enc_active;
 static uint8_t           s_enc_core = 1U;   /* 当前任务所在核心（1=与 BTstack 同核） */
@@ -168,6 +175,61 @@ static uint8_t           s_tx_seq;
 static void lhdc_pkt_reset(void);
 static void lhdc_encoder_task(void *arg);
 static void lhdc_move_encoder_task(uint8_t core, UBaseType_t prio);
+
+/* 事件唤醒：slot commit（USB 任务/ISR）或发送出队释放空间时唤醒
+   lhdc_enc，替代 1–2 ms 轮询。句柄在同一把 spinlock 下发布/退休，
+   避免 CPU0 唤醒与 BTstack 删除任务之间的 UAF。 */
+static void codec_lhdc_wake_encoder(void)
+{
+    BaseType_t woken = pdFALSE;
+    portENTER_CRITICAL_SAFE(&s_enc_task_mux);
+    TaskHandle_t t = s_enc_task;
+    if (t != NULL) {
+        if (xPortInIsrContext()) {
+            vTaskNotifyGiveFromISR(t, &woken);
+        } else {
+            xTaskNotifyGive(t);
+        }
+    }
+    portEXIT_CRITICAL_SAFE(&s_enc_task_mux);
+    if (woken == pdTRUE) {
+        portYIELD_FROM_ISR(woken);
+    }
+}
+
+static void lhdc_enc_task_retire(void)
+{
+    TaskHandle_t t;
+    portENTER_CRITICAL_SAFE(&s_enc_task_mux);
+    t = s_enc_task;
+    s_enc_task = NULL;
+    portEXIT_CRITICAL_SAFE(&s_enc_task_mux);
+    if (t != NULL) {
+        vTaskDelete(t);
+    }
+}
+
+static bool lhdc_enc_task_start(UBaseType_t prio, uint8_t core)
+{
+    TaskHandle_t h = NULL;
+    if (xTaskCreatePinnedToCore(lhdc_encoder_task, "lhdc_enc", 16384, NULL,
+                                prio, &h, core) != pdPASS) {
+        return false;
+    }
+    s_enc_core = core;
+    portENTER_CRITICAL_SAFE(&s_enc_task_mux);
+    s_enc_task = h;
+    portEXIT_CRITICAL_SAFE(&s_enc_task_mux);
+    return true;
+}
+
+void a2dp_slot_committed_hook(void)
+{
+    if (s_enc_waiting_space) {
+        return;   /* 编码任务在等包队列空位，slot 提交不是它等的事件 */
+    }
+    codec_lhdc_wake_encoder();
+}
 
 /* Live retune. lhdcv5BT_set_bitrate defers the switch until the encoder's
    input ring drains, so it is safe on a running stream — but it must run in
@@ -184,24 +246,16 @@ void codec_lhdc_request_rate(uint8_t r){
  * 统一布局后所有档位都可用：auto 走 900，显式 1000 仍按 1000。 */
 static uint8_t lhdc_bitrate_index_for(uint32_t rate)
 {
-    uint8_t idx;
+    (void)rate;
     switch (settings()->lhdc_rate)
     {
-        case 1:  idx = 3; break;    /* 256 kbps */
-        case 2:  idx = 5; break;    /* 400 kbps */
-        case 3:  idx = 6; break;    /* 500 kbps */
-        case 5:  idx = 8; break;    /* 1000 kbps */
+        case 1:  return 3;    /* 256 kbps */
+        case 2:  return 5;    /* 400 kbps */
+        case 3:  return 6;    /* 500 kbps */
+        case 5:  return 8;    /* 1000 kbps */
         case 4:
-        default: idx = 7; break;    /* auto / 900 kbps */
+        default: return 7;    /* auto / 900 kbps */
     }
-    /* 192k/24 的链路包率只能稳定到 500 kbps（每 10 ms 一包、两帧）；
-       900/1000 需要 200 包/s，实测超出空口能力。192k 下强制 500 上限，
-       与 TUI/WebUI 的选项过滤保持一致。 */
-    if (rate >= 192000U && idx > 6U)
-    {
-        idx = 6U;
-    }
-    return idx;
 }
 
 int codec_lhdc_setting_kbps(void)
@@ -514,6 +568,17 @@ static uint8_t lhdc_configure(void){
 
 static uint8_t s_enc_out[LHDC_PKT_MAX] __attribute__((aligned(4)));
 
+static void lhdc_clear_xfer(void)
+{
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_ready_to_send = 0U;
+}
+
 static void lhdc_pkt_reset(void)
 {
     taskENTER_CRITICAL(&s_pkt_mux);
@@ -523,31 +588,51 @@ static void lhdc_pkt_reset(void)
     taskEXIT_CRITICAL(&s_pkt_mux);
     s_enc_ts = 0U;
     s_tx_seq = 0U;
+    lhdc_clear_xfer();
+    s_send_retries = 0U;
+    s_send_retry_pending = false;
+    if (s_enc_waiting_space) {
+        codec_lhdc_wake_encoder();
+    }
 }
 
-/* 直接把队首包的 payload 复制到目标缓冲区并出队：避免先把整个
-   lhdc_pkt_t（1.2 KB）拷到栈上再拷一次。CPU1 的 BTstack 上下文
-   每个包少一次 memcpy。 */
-static bool lhdc_pkt_take(uint8_t *dst, uint16_t cap,
-                          uint16_t *out_len, uint8_t *out_frames, uint32_t *out_ts)
+/* 发送侧零拷贝：peek 只返回队首指针，不推进 tail。同步 VHCI 在
+   a2dp_source_stream_send_media_payload_rtp() 返回前已经把 payload
+   复制进 HCI 包缓冲，所以指针只需在本次 send 期间有效。生产者
+   只有在 count < LHDC_PKT_QUEUE 时才写 head，而 tail 槽计入 count，
+   因此在 pop 之前不会被覆盖。 */
+static lhdc_pkt_t *lhdc_pkt_peek(void)
 {
-    bool ok = false;
+    lhdc_pkt_t *pkt = NULL;
     taskENTER_CRITICAL(&s_pkt_mux);
     if (s_pkt_count > 0U) {
-        lhdc_pkt_t *p = &s_pktq[s_pkt_tail];
-        const uint16_t len = p->len;
-        if (len > 0U && len <= cap) {
-            memcpy(dst, p->data, len);
-            *out_len    = len;
-            *out_frames = p->frames;
-            *out_ts     = p->ts;
-            ok = true;
-        }
+        pkt = &s_pktq[s_pkt_tail];
+    }
+    taskEXIT_CRITICAL(&s_pkt_mux);
+    return pkt;
+}
+
+static void lhdc_pkt_pop(void)
+{
+    taskENTER_CRITICAL(&s_pkt_mux);
+    if (s_pkt_count > 0U) {
         s_pkt_tail = (uint8_t)((s_pkt_tail + 1U) % LHDC_PKT_QUEUE);
         --s_pkt_count;
     }
     taskEXIT_CRITICAL(&s_pkt_mux);
-    return ok;
+    /* pop 释放了包队列空位；编码任务如果正等空间，立即唤醒。 */
+    if (s_enc_waiting_space) {
+        codec_lhdc_wake_encoder();
+    }
+}
+
+uint8_t codec_lhdc_pktq_depth(void)
+{
+    uint8_t n;
+    taskENTER_CRITICAL(&s_pkt_mux);
+    n = s_pkt_count;
+    taskEXIT_CRITICAL(&s_pkt_mux);
+    return n;
 }
 
 static void lhdc_encoder_task(void *arg)
@@ -558,13 +643,18 @@ static void lhdc_encoder_task(void *arg)
         /* 只在 A2DP 真正 STREAMING 时编码。SUSPEND/暂停期间继续编码会把
            旧 PCM 灌满包队列，恢复时集中爆发，CPU1 瞬间打满并卡一下。 */
         if (!s_enc_active || handleLHDC == NULL || !check_is_streaming()) {
-            /* 2 ms: stream start 后尽快醒来，避免第一包额外延迟 5 ms；
-               空闲时 500 次/秒的轮询开销可以忽略。 */
-            vTaskDelay(pdMS_TO_TICKS(2));
+            /* 2 ms 兜底；slot 提交/finish 会提前通知。 */
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
             continue;
         }
         if (s_pkt_count >= LHDC_PKT_QUEUE) {
-            vTaskDelay(1);
+            s_enc_waiting_space = true;
+            if (s_pkt_count < LHDC_PKT_QUEUE) {
+                s_enc_waiting_space = false;
+                continue;
+            }
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
+            s_enc_waiting_space = false;
             continue;
         }
 
@@ -578,7 +668,7 @@ static void lhdc_encoder_task(void *arg)
 
         uint8_t slot_idx;
         if (!audio_slot_pop(&slot_idx)) {
-            vTaskDelay(1);
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
             continue;
         }
 
@@ -612,7 +702,7 @@ static void lhdc_encoder_task(void *arg)
         if (out_bytes == 0U || out_frames == 0U) {
             continue;   /* 编码器仍在攒帧，正常情况 */
         }
-        if (out_bytes + LHDC_HDR_BYTES > LHDC_PKT_MAX || out_frames > 63U) {
+        if (out_bytes + LHDC_HDR_BYTES > LHDC_PKT_DATA || out_frames > 63U) {
             ULOG_LITE("LHDC: packet too large (%lu B, %lu frames)\n",
                    (unsigned long)out_bytes, (unsigned long)out_frames);
             continue;
@@ -731,18 +821,15 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
         if (s_lhdc_lock != NULL) {
             xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
         }
-        vTaskDelete(s_enc_task);
-        s_enc_task = NULL;
+        lhdc_enc_task_retire();
         if (s_lhdc_lock != NULL) {
             xSemaphoreGive(s_lhdc_lock);
         }
     }
     if (s_enc_task == NULL) {
-        if (xTaskCreatePinnedToCore(lhdc_encoder_task, "lhdc_enc", 16384, NULL,
-                                    want_prio, &s_enc_task, want_core) != pdPASS) {
+        if (!lhdc_enc_task_start(want_prio, want_core)) {
             s_enc_task = NULL;
         } else {
-            s_enc_core = want_core;
             ULOG_LITE("LHDC: encoder task on CPU%u prio %u (shared group)\n",
                    (unsigned)want_core, (unsigned)want_prio);
         }
@@ -800,26 +887,19 @@ static void lhdc_move_encoder_task(uint8_t core, UBaseType_t prio)
     {
         xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
     }
-    if (s_enc_task != NULL)
-    {
-        vTaskDelete(s_enc_task);
-        s_enc_task = NULL;
-    }
+    lhdc_enc_task_retire();
     if (s_lhdc_lock != NULL)
     {
         xSemaphoreGive(s_lhdc_lock);
     }
-    if (xTaskCreatePinnedToCore(lhdc_encoder_task, "lhdc_enc", 16384, NULL,
-                                prio, &s_enc_task, core) == pdPASS)
+    if (lhdc_enc_task_start(prio, core))
     {
-        s_enc_core = core;
         s_enc_active = was_active;
         ULOG_LITE("LHDC: encoder moved to CPU%u prio %u\n",
                (unsigned)core, (unsigned)prio);
     }
     else
     {
-        s_enc_task = NULL;
         ULOG_ERR("LHDC: encoder task move failed\n");
     }
 }
@@ -832,11 +912,7 @@ static void lhdc_release(void){
     if (s_lhdc_lock != NULL) {
         xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
     }
-    if (s_enc_task != NULL)
-    {
-        vTaskDelete(s_enc_task);
-        s_enc_task = NULL;
-    }
+    lhdc_enc_task_retire();
     if (handleLHDC != NULL) {
         lhdcv5BT_free_handle(handleLHDC);
         handleLHDC = NULL;
@@ -878,16 +954,17 @@ static int lhdc_fill(a2dp_media_sending_context_t *context) {
         if (context->codec_ready_to_send != 0U) {
             return 0;
         }
-        uint16_t len = 0U;
-        uint8_t  frames = 0U;
-        uint32_t ts = 0U;
-        if (!lhdc_pkt_take(context->codec_storage, sizeof(context->codec_storage),
-                           &len, &frames, &ts)) {
+        lhdc_pkt_t *pkt = lhdc_pkt_peek();
+        if (pkt == NULL) {
             return 0;
         }
-        context->codec_storage_count = len;
-        context->codec_num_frames    = frames;
-        context->rtp_timestamp       = ts;
+        context->codec_xfer_data     = pkt->data;
+        context->codec_xfer_len      = pkt->len;
+        context->codec_xfer_frames   = pkt->frames;
+        context->codec_xfer_active   = 1U;
+        context->codec_storage_count = pkt->len;
+        context->codec_num_frames    = pkt->frames;
+        context->rtp_timestamp       = pkt->ts;
     }
     /* 编码任务未运行（启动前/重建中/创建失败）：不要退回 BTstack 同步
        编码，避免把 BTstack 所在核心打满。 */
@@ -896,10 +973,44 @@ static int lhdc_fill(a2dp_media_sending_context_t *context) {
 
 /* 流停止/重启：丢掉预编码包和暂存，恢复时从当前音频开始，不把
    SUSPEND 期间积累的旧包一次性灌给控制器。 */
+static volatile bool s_rtp_marker_pending;
+
+/* 启动排空：START 后链路可能只有 <190 包/s，生产的 200 帧/s 追不回来，
+   slot 池会一直满并周期丢旧样本。发送率恢复到 200 包/s 后调用这里：
+   丢掉启动积压的已编码包和 PCM slot，但保持 s_enc_ts/s_tx_seq 连续；
+   下一包带 RTP marker，听感是一次有界跳变，而不是持续断音。 */
+void codec_lhdc_resync_now(void)
+{
+    taskENTER_CRITICAL(&s_pkt_mux);
+    s_pkt_head  = 0U;
+    s_pkt_tail  = 0U;
+    s_pkt_count = 0U;
+    taskEXIT_CRITICAL(&s_pkt_mux);
+
+    s_send_retries = 0U;
+    s_send_retry_pending = false;
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_ready_to_send = 0U;
+    s_rtp_marker_pending = true;
+
+    uint8_t idx;
+    while (audio_slot_pop(&idx))
+    {
+        audio_slot_release(idx);
+    }
+    ULOG_LITE("LHDC startup resync: pending packets/PCM dropped\n");
+}
+
 static void lhdc_flush(void)
 {
     s_send_retries = 0U;
     s_send_retry_pending = false;
+    s_rtp_marker_pending = false;
     lhdc_pkt_reset();
     media_tracker.codec_xfer_active   = 0U;
     media_tracker.codec_xfer_data     = NULL;
@@ -911,12 +1022,18 @@ static void lhdc_flush(void)
 }
 
 static void lhdc_send(void) {
-    uint8_t num_frames = media_tracker.codec_num_frames;
+    const uint8_t num_frames = media_tracker.codec_num_frames;
+    uint8_t *data = media_tracker.codec_xfer_active
+                        ? media_tracker.codec_xfer_data
+                        : &media_tracker.codec_storage[0];
+    const uint16_t len = media_tracker.codec_xfer_active
+                             ? media_tracker.codec_xfer_len
+                             : media_tracker.codec_storage_count;
 
+    const uint8_t marker = s_rtp_marker_pending ? 1U : 0U;
     const uint8_t rc = a2dp_source_stream_send_media_payload_rtp(
-        media_tracker.avdtp_cid, media_tracker.local_seid, 0,
-        media_tracker.rtp_timestamp,
-        &media_tracker.codec_storage[0], media_tracker.codec_storage_count);
+        media_tracker.avdtp_cid, media_tracker.local_seid, marker,
+        media_tracker.rtp_timestamp, data, len);
 
     if (rc != 0U) {
         a2dp_source_note_send(rc);
@@ -932,20 +1049,22 @@ static void lhdc_send(void) {
         s_send_retry_pending = false;
         media_tracker.rtp_timestamp +=
             (uint32_t)num_frames * lhdc_frame_samples;
-        media_tracker.codec_storage_count = 0U;
-        media_tracker.codec_ready_to_send = 0U;
-        media_tracker.codec_num_frames = 0U;
+        if (media_tracker.codec_xfer_active) {
+            lhdc_pkt_pop();   /* 最终放弃才出队 */
+        }
+        lhdc_clear_xfer();
         return;
     }
 
     s_send_retries = 0U;
     s_send_retry_pending = false;
+    s_rtp_marker_pending = false;
     a2dp_source_note_send(0U);
     media_tracker.rtp_timestamp += (uint32_t)num_frames * lhdc_frame_samples;
-
-    media_tracker.codec_storage_count = 0;
-    media_tracker.codec_ready_to_send = 0;
-    media_tracker.codec_num_frames = 0;
+    if (media_tracker.codec_xfer_active) {
+        lhdc_pkt_pop();       /* 发送成功才出队 */
+    }
+    lhdc_clear_xfer();
 }
 
 /* ---- offline throughput benchmark (console: lhdcbench rate bits index) --- */

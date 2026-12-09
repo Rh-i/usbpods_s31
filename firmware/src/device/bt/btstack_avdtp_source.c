@@ -158,6 +158,7 @@ static btstack_timer_source_t                 s_acl_settle_timer;
 static btstack_timer_source_t                 s_enc_probe_timer;
 static btstack_timer_source_t                 s_wake_timer;
 static btstack_timer_source_t                 s_avrcp_retry_timer;
+static btstack_timer_source_t                 s_avrcp_delay_timer;
 static btstack_timer_source_t                 s_boot_timer;
 static bd_addr_t                              s_boot_peer;
 static bool                                   s_boot_retry_active;
@@ -699,8 +700,10 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
     s_start_reject_retries        = 0U;
     media_tracker.avdtp_cid       = 0U;
     apply_slot_audio_cfg(s_peer_addr);
+    /* allow_role_switch=0：S31 保持 master，避免耳机成为 master 后
+       用较慢的轮询限制 5-slot ACL 发送。 */
     const int st = hci_send_cmd(&hci_create_connection, s_peer_addr,
-                                hci_usable_acl_packet_types(), 1, 0, 0, 1);
+                                hci_usable_acl_packet_types(), 1, 0, 0, 0);
     if (st != 0)
     {
         if (s_boot_retry_active && s_boot_retries < 6U)
@@ -883,6 +886,15 @@ static void avrcp_retry_handler(btstack_timer_source_t *ts)
     btstack_run_loop_add_timer(ts);
 }
 
+/* HCI 包型参数的 EDR 位是反码：a2dp_source_force_3dh5() 发送的
+   0x2000 实际是“禁用 3-DH5、允许 2-DH5”。实测 LHDC >=900 用这个
+   2-DH5 模式最稳（π/4-DQPSK 比 8DPSK 更抗干扰）；0x1000（实际
+   3-DH5）和 0x3000 都更差。函数/日志名保留历史含义，行为不变。 */
+static bool lhdc_use_3dh5(void)
+{
+    return codec_lhdc_live_kbps() >= 900;
+}
+
 static void avrcp_connect_start(void)
 {
     s_avrcp_retries = 1U;
@@ -895,6 +907,20 @@ static void avrcp_connect_start(void)
     btstack_run_loop_set_timer_handler(&s_avrcp_retry_timer, avrcp_retry_handler);
     btstack_run_loop_set_timer(&s_avrcp_retry_timer, 1500);
     btstack_run_loop_add_timer(&s_avrcp_retry_timer);
+}
+
+/* AVRCP 连接也走 ACL 控制通道。START 后立刻连 AVRCP 会和首批媒体
+   包抢控制器有限的 ACL buffer，放大启动期丢样；延迟 1 秒，等媒体流
+   先跑起来再连。只影响音量/电量显示的时序，不影响音频格式或码率。 */
+static void avrcp_delay_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    if (!s_connected || media_tracker.avdtp_cid == 0U)
+    {
+        return;
+    }
+    s_avrcp_retries = 0U;
+    avrcp_connect_start();
 }
 
 /* AirPods 在没有媒体数据时会主动 SUSPEND。PC 开始向 USB 声卡播放后，
@@ -1504,7 +1530,11 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
 
             s_avrcp_retries = 0U;
-            avrcp_connect_start();
+            btstack_run_loop_remove_timer(&s_avrcp_delay_timer);
+            btstack_run_loop_set_timer_handler(&s_avrcp_delay_timer,
+                                               avrcp_delay_handler);
+            btstack_run_loop_set_timer(&s_avrcp_delay_timer, 1000);
+            btstack_run_loop_add_timer(&s_avrcp_delay_timer);
             break;
         }
 
@@ -1538,7 +1568,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #ifdef HAVE_LHDC
                 else if (cur_codec == CODEC_ID_LHDC)
                 {
-                    if (codec_lhdc_live_kbps() >= 990)
+                    if (lhdc_use_3dh5())
                     {
                         a2dp_source_force_3dh5();
                     }
@@ -1660,7 +1690,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #ifdef HAVE_LHDC
                     else if (cur_codec == CODEC_ID_LHDC)
                     {
-                        if (codec_lhdc_live_kbps() >= 990)
+                        if (lhdc_use_3dh5())
                         {
                             a2dp_source_force_3dh5();
                         }
@@ -1941,7 +1971,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                    AUTHENTICATION_COMPLETE 分支删除并重走 SSP。 */
                 apply_slot_audio_cfg(s_peer_addr);
                 (void)hci_send_cmd(&hci_create_connection, s_peer_addr,
-                                   hci_usable_acl_packet_types(), 1, 0, 0, 1);
+                                   hci_usable_acl_packet_types(), 1, 0, 0, 0);
             }
             else
             {
@@ -2284,6 +2314,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             }
             s_connected = false;
             s_con_handle = 0U;
+            btstack_run_loop_remove_timer(&s_avrcp_delay_timer);
             s_auth_done = false;
             s_avdtp_retry_sent = false;
             s_security_pending = false;
@@ -3004,6 +3035,7 @@ void a2dp_source_console_pkt(uint16_t types)
     }
 }
 
+/* 0x1000 在 HCI 反码语义下是“禁用 2-DH5”，即实际只允许 3-DH5。 */
 void a2dp_source_force_2dh5(void)
 {
     if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_2DH5); return; }
@@ -3016,6 +3048,7 @@ void a2dp_source_force_2dh5(void)
     }
 }
 
+/* 0x2000 在 HCI 反码语义下是“禁用 3-DH5”，即实际只允许 2-DH5。 */
 void a2dp_source_force_3dh5(void)
 {
     if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_3DH5); return; }
@@ -3042,7 +3075,7 @@ static void pkt_type_timer_handler(btstack_timer_source_t *ts)
 #ifdef HAVE_LHDC
     else if (cur_codec == CODEC_ID_LHDC)
     {
-        if (codec_lhdc_live_kbps() >= 990)
+        if (lhdc_use_3dh5())
         {
             a2dp_source_force_3dh5();
         }
@@ -3125,7 +3158,9 @@ int btstack_main(int argc, const char *argv[])
         }
     }
 
-    /* 允许耳机发起角色切换；inquiry 带 RSSI/EIR */
+    /* 禁止耳机发起角色切换：S31 作为音频源保持 master，避免从机
+       轮询限制 5-slot ACL；inquiry 带 RSSI/EIR。 */
+    gap_set_allow_role_switch(false);
     hci_set_master_slave_policy(0);
     hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
 
@@ -3134,7 +3169,7 @@ int btstack_main(int argc, const char *argv[])
        ~8-10 ms 才放一个 ACL 包，实测吐量只有 ~120 包/s。S31 不做
        低功耗，必须保持 active mode。 */
     gap_set_class_of_device(0x200414);
-    gap_set_default_link_policy_settings(LM_LINK_POLICY_ENABLE_ROLE_SWITCH);
+    gap_set_default_link_policy_settings(0);
 
     avdtp_source_init();
     avdtp_source_register_packet_handler(&a2dp_event_handler);

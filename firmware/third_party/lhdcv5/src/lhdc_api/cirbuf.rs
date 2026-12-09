@@ -59,6 +59,7 @@ impl CircularBuffer {
     pub fn empty_len(&self) -> usize {
         self.r_len
     }
+    #[link_section = ".iram1.lhdc"]
     pub fn get(&mut self, mut buf: &mut [u8]) {
         self.item_cnt = 0;
         if buf.is_empty() || self.is_empty() {
@@ -83,6 +84,7 @@ impl CircularBuffer {
         self.s_len -= read_len;
         self.r_len += read_len;
     }
+    #[link_section = ".iram1.lhdc"]
     pub fn put(&mut self, mut buf: &[u8]) -> usize {
         self.item_cnt += 1;
         if self.empty_len() == 0 || buf.is_empty() {

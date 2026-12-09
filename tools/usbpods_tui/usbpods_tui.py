@@ -728,9 +728,6 @@ class App:
         elif name == "LHDC":
             modes = LHDC_MODES
             key = "lhdc"
-            if self.slot_cfg.get("lhdc_hz") == 192000:
-                modes = tuple(m for m in modes
-                              if m == "auto" or (isinstance(m, int) and m <= 500))
         else:
             return
         current = self.slot_cfg.get(key, "auto")
@@ -789,12 +786,6 @@ class App:
         arg = "auto" if mode == "auto" else str(mode)
         self.send(f"slotcfg {self.slot_sel} {key} {arg}")
         self.refresh_codecs_at = time.time() + 0.4
-        if key == "lhdc_hz" and mode == 192000 and \
-                self.slot_cfg.get("lhdc") in (900, 1000):
-            # 192k/24 上限 500 kbps：同步把码率落下去，避免 UI 显示 900/1000。
-            self.slot_cfg["lhdc"] = 500
-            self.send(f"slotcfg {self.slot_sel} lhdc 500")
-            self.log("LHDC 192k 上限 500 kbps，已同步码率")
         if key == "lhdc_hz" and mode == 192000 and \
                 self.slot_cfg.get("lhdc_bits") == 16:
             self.log("LHDC 192k 固定 24-bit；固件会覆盖 16-bit 设置")

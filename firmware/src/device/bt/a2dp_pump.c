@@ -9,6 +9,20 @@
 static btstack_timer_source_t s_audio_timer;
 static uint32_t               s_last_pump_ms;
 
+/* LHDC 启动期发送率跟踪：START 后链路要几秒才稳定到 200 包/s。
+   连续 3 个 200 ms 窗口达到 >=190 包/s 时，排空启动积压的 PCM/包。 */
+static bool     s_startup_track;
+static uint32_t s_startup_t0_ms;
+static uint32_t s_startup_last_ms;
+static uint32_t s_startup_last_tx;
+static uint32_t s_startup_last_push;
+static uint32_t s_startup_last_trim_ms;
+static uint8_t  s_startup_good;
+static uint8_t  s_startup_trims;
+
+#define LHDC_STARTUP_TRIM_MAX        3U
+#define LHDC_STARTUP_TRIM_COOLDOWN   3000U
+
 static void flush_codec_packets(void)
 {
     const codec_ops_t *ops = codec_by_id(cur_codec);
@@ -57,6 +71,54 @@ static void audio_pump(btstack_timer_source_t *ts)
                                                         media_tracker.local_seid);
     }
 
+    if (s_startup_track && s_streaming && cur_codec == CODEC_ID_LHDC)
+    {
+        const uint32_t now_ms = btstack_run_loop_get_time_ms();
+        if (now_ms - s_startup_t0_ms > 30000U ||
+            s_startup_trims >= LHDC_STARTUP_TRIM_MAX)
+        {
+            s_startup_track = false;
+        }
+        else if (s_startup_trims > 0U &&
+                 now_ms - s_startup_last_trim_ms < LHDC_STARTUP_TRIM_COOLDOWN)
+        {
+            /* 刚排空过：重置窗口，避免把 trim 造成的空档当成低速率。 */
+            s_startup_last_tx = a2dp_source_tx_packets();
+            s_startup_last_push = a2dp_source_push_drops();
+            s_startup_last_ms = now_ms;
+            s_startup_good = 0;
+        }
+        else if (now_ms - s_startup_last_ms >= 200U)
+        {
+            const uint32_t tx = a2dp_source_tx_packets();
+            const uint32_t push = a2dp_source_push_drops();
+            const uint32_t elapsed = now_ms - s_startup_last_ms;
+            const uint32_t rate = ((tx - s_startup_last_tx) * 1000U) / elapsed;
+            const bool dropped = (push - s_startup_last_push) > 0U;
+            const bool deep_backlog = (codec_lhdc_pktq_depth() >= 12U &&
+                                       audio_slot_ready_count() >= 8U);
+            s_startup_last_tx = tx;
+            s_startup_last_push = push;
+            s_startup_last_ms = now_ms;
+            /* 只有链路真正接近 200 包/s 且确实有积压/丢样时才排空；
+               900 稳态 slot_ready 高但没有 push 丢样，不会被误 trim。 */
+            if (rate >= 198U && (dropped || deep_backlog))
+            {
+                if (++s_startup_good >= 3U)
+                {
+                    codec_lhdc_resync_now();
+                    s_startup_good = 0;
+                    s_startup_last_trim_ms = now_ms;
+                    ++s_startup_trims;
+                }
+            }
+            else
+            {
+                s_startup_good = 0;
+            }
+        }
+    }
+
     btstack_run_loop_set_timer(ts, audio_timer_interval);
     btstack_run_loop_add_timer(ts);
 }
@@ -72,6 +134,15 @@ void audio_pump_start(void)
     flush_codec_packets();
     s_streaming    = true;
     s_last_pump_ms = btstack_run_loop_get_time_ms();
+    s_startup_track = (cur_codec == CODEC_ID_LHDC &&
+                       codec_lhdc_live_kbps() >= 900);
+    s_startup_t0_ms = s_last_pump_ms;
+    s_startup_last_ms = s_startup_t0_ms;
+    s_startup_last_tx = a2dp_source_tx_packets();
+    s_startup_last_push = a2dp_source_push_drops();
+    s_startup_last_trim_ms = 0U;
+    s_startup_good = 0U;
+    s_startup_trims = 0U;
     btstack_run_loop_set_timer_handler(&s_audio_timer, audio_pump);
     btstack_run_loop_set_timer(&s_audio_timer, audio_timer_interval);
     btstack_run_loop_add_timer(&s_audio_timer);

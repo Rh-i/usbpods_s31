@@ -28,10 +28,14 @@ impl Default for RingBuf {
 
 impl RingBuf {
     pub fn peek(&mut self) -> u8 {
-        self.buf[self.idx as usize]
+        debug_assert!(self.idx >= 0 && self.idx < 128);
+        // caller guarantees max_shifts <= 128 and idx stays in range
+        unsafe { *self.buf.get_unchecked(self.idx as usize) }
     }
     pub fn push(&mut self, val: u8) {
-        self.buf[self.idx as usize] = val;
+        debug_assert!(self.idx >= 0 && self.idx < 128);
+        // caller guarantees max_shifts <= 128 and idx stays in range
+        unsafe { *self.buf.get_unchecked_mut(self.idx as usize) = val; }
         self.idx += 1;
         if self.idx >= self.max_shifts {
             self.idx = 0;
@@ -42,7 +46,8 @@ impl RingBuf {
         if self.shifts_done >= self.max_shifts {
             false
         } else {
-            self.buf[self.shifts_done as usize] = val;
+            debug_assert!(self.shifts_done >= 0 && self.shifts_done < 128);
+            unsafe { *self.buf.get_unchecked_mut(self.shifts_done as usize) = val; }
             self.shifts_done += 1;
             true
         }

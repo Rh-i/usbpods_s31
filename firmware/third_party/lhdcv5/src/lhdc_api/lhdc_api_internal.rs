@@ -267,9 +267,14 @@ fn lhdcv5_encoder_cal_frame_size_and_frames_in_packet(handle: &mut Parameters) -
 #[inline(always)]
 fn read_i32_bits(input: &mut &[u8], bytes: usize) -> i32 {
     let smear = (4 - bytes) * 8;
+    let len = input.len();
+    debug_assert!(len >= bytes);
+    let ptr = input.as_ptr();
     let mut raw = [0; 4];
-    raw[..bytes].copy_from_slice(&input[..bytes]);
-    *input = &input[bytes..];
+    unsafe {
+        core::ptr::copy_nonoverlapping(ptr, raw.as_mut_ptr(), bytes);
+        *input = core::slice::from_raw_parts(ptr.add(bytes), len - bytes);
+    }
     i32::from_le_bytes(raw) << smear >> smear
 }
 
@@ -277,9 +282,15 @@ fn read_i32_bits(input: &mut &[u8], bytes: usize) -> i32 {
 fn lhdcv5_encoder_deinterleave24(mut in_0: &[u8], out: &mut [i32], out_samples: usize) {
     let left: usize = 0;
     let right: usize = out_samples;
+    debug_assert!(in_0.len() >= out_samples * 6);
+    debug_assert!(out.len() >= out_samples * 2);
     for i in 0..out_samples {
-        out[left + i] = read_i32_bits(&mut in_0, 3);
-        out[right + i] = read_i32_bits(&mut in_0, 3);
+        let l = read_i32_bits(&mut in_0, 3);
+        let r = read_i32_bits(&mut in_0, 3);
+        unsafe {
+            *out.get_unchecked_mut(left + i) = l;
+            *out.get_unchecked_mut(right + i) = r;
+        }
     }
 }
 
@@ -290,9 +301,15 @@ fn lhdcv5_encoder_deinterleave24(mut in_0: &[u8], out: &mut [i32], out_samples: 
 fn lhdcv5_encoder_deinterleave16(mut in_0: &[u8], out: &mut [i32], out_samples: usize) {
     let left: usize = 0;
     let right: usize = out_samples;
+    debug_assert!(in_0.len() >= out_samples * 4);
+    debug_assert!(out.len() >= out_samples * 2);
     for i in 0..out_samples {
-        out[left + i] = read_i32_bits(&mut in_0, 2);
-        out[right + i] = read_i32_bits(&mut in_0, 2);
+        let l = read_i32_bits(&mut in_0, 2);
+        let r = read_i32_bits(&mut in_0, 2);
+        unsafe {
+            *out.get_unchecked_mut(left + i) = l;
+            *out.get_unchecked_mut(right + i) = r;
+        }
     }
 }
 
@@ -605,6 +622,7 @@ pub fn lhdcv5_encoder_get_frame_len(lhdc: &Parameters) -> Result<u32> {
     Ok(lhdc.samples_per_frame)
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdcv5_encoder_encode(
     lhdc: &mut Parameters,
     in_0: &[u8],

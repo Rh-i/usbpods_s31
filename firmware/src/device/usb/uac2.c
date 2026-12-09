@@ -211,8 +211,17 @@ bool usb_audio_request_format(uint32_t rate, uint8_t bits)
         s_req_bits = 0U;
         return false;
     }
+    const bool host_already_matches =
+        (current_sample_rate == rate && current_bits == bits);
     s_req_rate = rate;
     s_req_bits = bits;
+
+    /* 主机已经是目标格式时不要再发 USBREQ：TUI/WebUI 收到后会做一次
+       Pause/Start，和 A2DP START/链路爬坡撞在一起，放大启动断音。 */
+    if (host_already_matches)
+    {
+        return true;
+    }
 
     char line[64];
     const int n = snprintf(line, sizeof(line),

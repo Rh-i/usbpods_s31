@@ -396,13 +396,26 @@ pub fn lhdc_enc_freq_shift(
     jump: &mut [u8],
     first_idx: &mut i32,
     logarithm_by_2_tbl_0: &mut [u32],
+    valid_len: i32,
 ) -> i32 {
+    debug_assert!(valid_len >= 0 && (valid_len as usize) <= data.len());
+    debug_assert!(segment.segment_offset[segment.segment_num as usize] <= data.len());
+    debug_assert!(data[valid_len as usize..].iter().all(|&v| v == 0));
     let mut se: [i32; 32] = [0; 32];
     let mut dirty_bottom = 0_i32;
     let se = &mut se[..segment.segment_num];
     for (s, elem) in se.iter_mut().enumerate() {
         *elem = 0_i32;
-        for datum in &data[segment.segment_offset[s]..segment.segment_offset[s + 1]] {
+        let start = segment.segment_offset[s] as usize;
+        let end = segment.segment_offset[s + 1] as usize;
+        // 高于当前采样率有效带宽的尾部在上游始终为 0（lossy_fdata_buf
+        // 分配为零，只有前 pixel_num 个系数被写入）；跳过这些零项与
+        // 原循环逐项加零完全等价。
+        if start >= valid_len as usize {
+            continue;
+        }
+        let end = core::cmp::min(end, valid_len as usize);
+        for datum in &data[start..end] {
             *elem = (*elem as core::ffi::c_longlong + ((*datum as i64 * *datum as i64) >> 31)) as i32;
         }
         *elem = ((*elem as core::ffi::c_longlong * segment.segment_scale[s] as core::ffi::c_longlong)
@@ -835,17 +848,11 @@ pub fn lhdc_enc_lossy_frame_size_program(ctx: &mut Context) -> i32 {
     ctx.ebuffer().pixel_num
 }
 fn lhdc_enc_lossy_freq_process(fdata_all_buffer: &mut fdata_all_buffer_struct, channel: i32) {
-    let data_in = <[i32]>::mut_from_bytes(
-        fdata_all_buffer.frequency_mem.frequency_buffers.fft_coef_in.as_mut_bytes(),
-    )
-    .unwrap();
     let lossy_fdata_buf = &mut fdata_all_buffer.fdata_enc_buffer.lossy_fdata_buf;
     let pixel_num = fdata_all_buffer.pixel_num;
     let mut pixel_num_top = 1_i32 << 30 as core::ffi::c_int;
     let mut pixel_num_bottom = -(1_i32 << 30 as core::ffi::c_int);
-    let ecb_pcm = &mut (fdata_all_buffer.frequency_mem).frequency_buffers.freq_data
-        [fdata_all_buffer.pixel_ov_num as usize..];
-    data_in[..pixel_num as usize].copy_from_slice(&ecb_pcm[..pixel_num as usize]);
+    // PCM 已由 lhdc_enc_top 直接写入 fft_coef_in，这里不再中转复制。
     lhdc_enc_lossy_frequency_operation(
         &mut fdata_all_buffer.frequency_mem,
         channel,
@@ -859,6 +866,7 @@ fn lhdc_enc_lossy_freq_process(fdata_all_buffer: &mut fdata_all_buffer_struct, c
         &mut fdata_all_buffer.fdata_enc_buffer.lossy_jump_adus_parameter,
         &mut fdata_all_buffer.fdata_enc_buffer.lossy_jump_adus_num,
         &mut fdata_all_buffer.logarithm_by_2_tbl,
+        pixel_num,
     );
     if fdata_all_buffer.fdata_enc_buffer.lossy_jump_adus_num
         != 8_i32 + ((1 as core::ffi::c_int) << 4 as core::ffi::c_int) - 2 as core::ffi::c_int + 1_i32
@@ -1126,7 +1134,14 @@ fn lhdc_enc_lossy_nbyte_out(
         if read_data != 0 {
             bit_len -= 1;
             word <<= 1;
-            if fdata_enc_buffer.lossy_fdata_buf[non_zero_counter as usize - 1 - i] < 0 {
+            // take(non_zero_counter) bounds i; the buffer is at least pixel_num long
+            debug_assert!((non_zero_counter as usize) > i);
+            if unsafe {
+                *fdata_enc_buffer
+                    .lossy_fdata_buf
+                    .get_unchecked(non_zero_counter as usize - 1 - i)
+            } < 0
+            {
                 word |= 1
             }
         }
@@ -1148,16 +1163,21 @@ fn lhdc_enc_lossy_nbyte_out(
     while nbyte < fdata_all_buffer.target_range
         && index >= fdata_all_buffer.pixel_num - fdata_buffer.valid
     {
-        if fdata_buffer.fdata_q_quant[index as usize] != 0 {
-            let lossy_fdata =
-                fdata_enc_buffer.lossy_fdata_buf[(fdata_all_buffer.pixel_num - 1 - index) as usize];
+        debug_assert!(index >= 0 && index < fdata_all_buffer.pixel_num);
+        if unsafe { *fdata_buffer.fdata_q_quant.get_unchecked(index as usize) } != 0 {
+            let lossy_fdata = unsafe {
+                *fdata_enc_buffer
+                    .lossy_fdata_buf
+                    .get_unchecked((fdata_all_buffer.pixel_num - 1 - index) as usize)
+            };
             let read_data_count = if lossy_fdata >= 0_i32 {
                 (lossy_fdata as core::ffi::c_longlong * level as core::ffi::c_longlong) as i32 >> 30
             } else {
                 (lossy_fdata as core::ffi::c_longlong * n_level as core::ffi::c_longlong) as i32 >> 30
             };
             nbyte_program.write_bits(
-                (fdata_buffer.fdata_q_quant[index as usize] - read_data_count) as u32,
+                (unsafe { *fdata_buffer.fdata_q_quant.get_unchecked(index as usize) }
+                    - read_data_count) as u32,
                 1,
             )?;
             nbyte += 1;
@@ -1189,8 +1209,14 @@ pub fn lhdc_enc_top(
     while channel < fdata_all_buffer.ch_num {
         let data_l_out = &mut outs[channel as usize];
         let data_l_out_size = &mut sizes[channel as usize];
-        let ori_input_pcm = &mut (fdata_all_buffer.frequency_mem).frequency_buffers.freq_data
-            [fdata_all_buffer.pixel_ov_num as usize..];
+        // 直接写 FFT 输入，去掉 freq_data 中转；两者字节内容完全一致。
+        let ori_input_pcm = <[i32]>::mut_from_bytes(
+            (fdata_all_buffer.frequency_mem)
+                .frequency_buffers
+                .fft_coef_in
+                .as_mut_bytes(),
+        )
+        .unwrap();
         let pixel_num = fdata_all_buffer.pixel_num;
         ori_input_pcm[..pixel_num as usize].copy_from_slice(
             &data_in[(pixel_num * channel) as usize..(pixel_num * (channel + 1)) as usize],

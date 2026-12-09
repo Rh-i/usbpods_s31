@@ -151,8 +151,11 @@ static void slot_commit(uint8_t idx)
     }
 }
 
+__attribute__((weak)) void a2dp_slot_committed_hook(void) {}
+
 void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
 {
+    bool committed = false;
     portENTER_CRITICAL_ISR(&s_slot_mux);
     if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 2U)
     {
@@ -171,6 +174,7 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
                 portEXIT_CRITICAL_ISR(&s_slot_mux);
+                if (committed) a2dp_slot_committed_hook();
                 return;
             }
             s_fill_idx = (int)idx;
@@ -188,11 +192,13 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
         if (s_fill_off >= s_slot_stride)
         {
             slot_commit((uint8_t)s_fill_idx);
+            committed = true;
             s_fill_idx = -1;
             s_fill_off = 0U;
         }
     }
     portEXIT_CRITICAL_ISR(&s_slot_mux);
+    if (committed) a2dp_slot_committed_hook();
 }
 
 void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
@@ -220,6 +226,7 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
         return;
     }
 
+    bool committed = false;
     portENTER_CRITICAL_ISR(&s_slot_mux);
     if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 3U)
     {
@@ -238,6 +245,7 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
                 portEXIT_CRITICAL_ISR(&s_slot_mux);
+                if (committed) a2dp_slot_committed_hook();
                 return;
             }
             s_fill_idx = (int)idx;
@@ -255,11 +263,13 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
         if (s_fill_off >= s_slot_stride)
         {
             slot_commit((uint8_t)s_fill_idx);
+            committed = true;
             s_fill_idx = -1;
             s_fill_off = 0U;
         }
     }
     portEXIT_CRITICAL_ISR(&s_slot_mux);
+    if (committed) a2dp_slot_committed_hook();
 }
 
 

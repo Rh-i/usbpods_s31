@@ -423,7 +423,7 @@
           <div id="codec-list"></div>
         </div>
         <div class="section">
-          <div class="section-title"><h4>码率</h4><span class="hint">运行中生效；LHDC 192k 上限 500 kbps</span></div>
+          <div class="section-title"><h4>码率</h4><span class="hint">运行中生效；LHDC 192k 支持 900/1000（高负载）</span></div>
           <div class="field">
             <label>LDAC 码率</label>
             <div class="seg" id="seg-ldac"></div>
@@ -786,10 +786,7 @@
     }).join("");
 
     renderSeg("seg-ldac", LDAC_MODES, cfg.ldac, "ldac", supported("LDAC"));
-    const lhdcModes = Number(cfg.lhdc_hz) === 192000
-      ? LHDC_MODES.filter((value) => value === "auto" || value <= 500)
-      : LHDC_MODES;
-    renderSeg("seg-lhdc", lhdcModes, cfg.lhdc, "lhdc", supported("LHDC"));
+    renderSeg("seg-lhdc", LHDC_MODES, cfg.lhdc, "lhdc", supported("LHDC"));
     renderSeg("seg-ldac-hz", LDAC_HZ, cfg.ldac_hz, "ldac_hz", supported("LDAC"), khz);
     renderSeg("seg-ldac-bits", LDAC_BITS, cfg.ldac_bits, "ldac_bits", supported("LDAC"), (v) => v === "auto" ? "auto" : v + "bit");
     renderSeg("seg-lhdc-hz", LHDC_HZ, cfg.lhdc_hz, "lhdc_hz", supported("LHDC"), khz);

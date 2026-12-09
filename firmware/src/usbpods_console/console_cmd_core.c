@@ -94,10 +94,14 @@ bool console_cmd_core(const char *line)
             return true;
         }
         uint16_t types = 0U;
-        if (strcmp(line + 4, "3dh5") == 0)      types = 0x2000U;
-        else if (strcmp(line + 4, "2dh5") == 0) types = 0x1000U;
+        /* HCI Change_Connection_Packet_Type 的 EDR 位是反码：
+           1 = 不允许，0 = 允许。0x2000 表示禁用 3-DH5（实际只留
+           2-DH5），0x1000 表示禁用 2-DH5（实际只留 3-DH5）；
+           0xCC18 是 btinfo 的 usable_types，即 BR+EDR 全允许。 */
+        if (strcmp(line + 4, "2dh5") == 0)      types = 0x2000U;
+        else if (strcmp(line + 4, "3dh5") == 0) types = 0x1000U;
         else if (strcmp(line + 4, "edr5") == 0) types = 0x3000U;
-        else if (strcmp(line + 4, "all") == 0)  types = 0xFC18U;
+        else if (strcmp(line + 4, "all") == 0)  types = 0xCC18U;
         else
         {
             console_out("ERR pkt\r\n");
