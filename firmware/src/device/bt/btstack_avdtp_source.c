@@ -892,7 +892,28 @@ static void avrcp_retry_handler(btstack_timer_source_t *ts)
    3-DH5）和 0x3000 都更差。函数/日志名保留历史含义，行为不变。 */
 static bool lhdc_use_3dh5(void)
 {
-    return codec_lhdc_live_kbps() >= 900;
+    const int kbps = codec_lhdc_live_kbps();
+    if (kbps < 900) {
+        return false;
+    }
+    /* 44.1k/1000 的单包约 684 B（LHDC 2B 头 + 682B 编码帧），超过
+       2-DH5 的 679B ACL 上限；这一档必须用 0x1000（实际 3-DH5，
+       1021B 上限）。48k/192k/1000 仍走 2-DH5。 */
+    if (kbps >= 1000 && get_current_sample_rate() <= 44100) {
+        return false;
+    }
+    return true;
+}
+
+/* 实时改码率后重新选择 LHDC 包型；编码任务/BTstack 上下文都可调用，
+   内部会通过 bt_post_simple 回到主线程。 */
+void a2dp_source_force_lhdc_packet_type(void)
+{
+    if (lhdc_use_3dh5()) {
+        a2dp_source_force_3dh5();
+    } else {
+        a2dp_source_force_2dh5();
+    }
 }
 
 static void avrcp_connect_start(void)
@@ -900,7 +921,11 @@ static void avrcp_connect_start(void)
     s_avrcp_retries = 1U;
     uint16_t cid = 0U;
     const int st = avrcp_connect(s_peer_addr, &cid);
-    media_tracker.avrcp_cid = cid;
+    /* 已连接时 BTstack 返回 DISALLOWED 且不写 cid；不要用 0 覆盖已建立
+       的 AVRCP cid，否则 set_bt_volume() 会停止转发主机音量。 */
+    if (cid != 0U) {
+        media_tracker.avrcp_cid = cid;
+    }
     s_avrcp_pending = (cid != 0U);
     (void)st;
     btstack_run_loop_remove_timer(&s_avrcp_retry_timer);
@@ -915,9 +940,10 @@ static void avrcp_connect_start(void)
 static void avrcp_delay_handler(btstack_timer_source_t *ts)
 {
     (void)ts;
-    if (!s_connected || media_tracker.avdtp_cid == 0U)
+    if (!s_connected || media_tracker.avdtp_cid == 0U ||
+        media_tracker.avrcp_cid != 0U)
     {
-        return;
+        return;   /* 这 1 秒内 AVRCP 可能已由对端建立，不要重复连接 */
     }
     s_avrcp_retries = 0U;
     avrcp_connect_start();
@@ -1559,8 +1585,9 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 }
 #endif
                 /* 必须在 START 被接受后改包型；在 media-up 时发会被
-                   控制器的 start 流程覆盖。MOONDROP LHDC 1000 实测
-                   3-DH5=200 包/s、0 drops；WF LDAC 只用 2-DH5。 */
+                   控制器的 start 流程覆盖。MOONDROP LHDC 1000 最终用
+                   0x2000（实际 2-DH5）稳定；WF LDAC 990 用 0x1000
+                   （实际 3-DH5）。函数名是历史命名，位义见 HCI 反码注释。 */
                 if (cur_codec == CODEC_ID_LDAC)
                 {
                     a2dp_source_force_2dh5();
@@ -3018,9 +3045,11 @@ void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
     btstack_run_loop_add_timer(&s_rate_resync_timer);
 }
 
-/* 高码率 A2DP 媒体包用 2-DH5：1000 kbps 单包约 647 B，默认包型在
-   真实音乐下会退到 BR/低效包型，实测只能到 ~174 包/s；强制 2-DH5
-   后恢复到 ~199 包/s、丢样接近 0。AAC/ELD/SBC 不强制。 */
+/* 控制台原始包型掩码入口。HCI 的 EDR 位是反码：LHDC >=900 代码用
+   0x2000（禁用 3-DH5，实际只留 2-DH5）；LDAC 990 用 0x1000（禁用
+   2-DH5，实际只留 3-DH5）。1000 kbps 单包约 647 B，默认包型在真实
+   音乐下会退到 BR/低效包型，强制后恢复到 ~199 包/s、丢样接近 0。
+   AAC/ELD/SBC 不强制。 */
 void a2dp_source_console_pkt(uint16_t types)
 {
     if (!bt_on_main_thread())

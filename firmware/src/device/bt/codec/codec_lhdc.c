@@ -130,15 +130,16 @@ static uint8_t lhdc_highest_bits_le(uint8_t cap)
 
 /* ---- 独立编码任务 + 已编码包队列 --------------------------------------
  * LHDC 编码不放在 BTstack 任务里：码率控制/FFT 会饿死 HCI，USB slot
- * 随之溢出。192k 码率上限收到 500 kbps 后，全部 LHDC 编码任务统一放
- * CPU1，与 Controller、BTstack 同核；CPU0 留给 USB/控制台。
+ * 随之溢出。全部 LHDC 编码任务（含 192k 所有码率）统一放 CPU1，与
+ * Controller、BTstack 同核；CPU0 留给 USB/控制台。
  * BTstack 只从包队列取包发送。 */
 /* 16 包约 80 ms 的发送侧余量：吸收 START/AVRCP/包型切换和 VHCI
    同步发送造成的短时 ACL 停顿，避免编码任务被 8 包队列卡住后让
-   PCM slot 池溢出。实际单包最大约 658 B（LHDC_MTU_FOR_PACKING=656
-   + 2 B LHDC 头），672 B 的条目比原来的 1200 B 更省 RAM。 */
+   PCM slot 池溢出。支持档位单包最大约 658 B（LHDC 头 + 48k/192k
+   1000 的编码帧）；704 B 留了余量，但 44.1k/1000 的 684 B 帧会
+   超过 sink 的 656 B 媒体预算，已在 bitrate 选择处降为 900 kbps。 */
 #define LHDC_PKT_QUEUE  16
-#define LHDC_PKT_DATA   672
+#define LHDC_PKT_DATA   704
 #define LHDC_PKT_MAX    1200   /* encoder scratch / bench buffer */
 
 typedef struct {
@@ -246,16 +247,23 @@ void codec_lhdc_request_rate(uint8_t r){
  * 统一布局后所有档位都可用：auto 走 900，显式 1000 仍按 1000。 */
 static uint8_t lhdc_bitrate_index_for(uint32_t rate)
 {
-    (void)rate;
+    uint8_t idx;
     switch (settings()->lhdc_rate)
     {
-        case 1:  return 3;    /* 256 kbps */
-        case 2:  return 5;    /* 400 kbps */
-        case 3:  return 6;    /* 500 kbps */
-        case 5:  return 8;    /* 1000 kbps */
+        case 1:  idx = 3; break;    /* 256 kbps */
+        case 2:  idx = 5; break;    /* 400 kbps */
+        case 3:  idx = 6; break;    /* 500 kbps */
+        case 5:  idx = 8; break;    /* 1000 kbps */
         case 4:
-        default: return 7;    /* auto / 900 kbps */
+        default: idx = 7; break;    /* auto / 900 kbps */
     }
+    /* 44.1k/1000 的编码帧约 682B + 2B LHDC 头，超过源端
+       LHDC_MTU_FOR_PACKING=656 与 sink 的媒体 payload 预算；发送会
+       持续失败并堆满 slot。44.1k 最高用 900 kbps（帧约 614B）。 */
+    if (rate <= 44100U && idx > 7U) {
+        idx = 7U;
+    }
+    return idx;
 }
 
 int codec_lhdc_setting_kbps(void)
@@ -295,14 +303,17 @@ void codec_lhdc_tick(void){
     if (r == 0) return;
     lhdc_pending_rate = 0;
     if (handleLHDC == NULL) return;      /* not streaming: init reads the setting */
+    const uint8_t rate_idx = lhdc_bitrate_index_for(lhdc_rate_hz);
     if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
-    const bool ok = lhdcv5BT_set_bitrate(handleLHDC, lhdc_bitrate_index_for(lhdc_rate_hz)) ==
-                    LHDC_FRET_SUCCESS;
+    const bool ok = lhdcv5BT_set_bitrate(handleLHDC, rate_idx) == LHDC_FRET_SUCCESS;
     if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
-    if (ok)
+    if (ok) {
+        /* 包型必须随码率/采样率一起切换（44.1k/1000 例外走 3-DH5）。 */
+        a2dp_source_force_lhdc_packet_type();
         ULOG_LITE("LHDC bitrate: %d kbps — applied live\n", codec_lhdc_setting_kbps());
-    else
+    } else {
         ULOG_LITE("LHDC bitrate: live retune refused — applies at the next connection\n");
+    }
 }
 
 /* Rust panic lands here (rt.rs) — fold into the IDF fatal path so the
@@ -661,9 +672,15 @@ static void lhdc_encoder_task(void *arg)
         /* 运行中改码率：只有拥有 handle 的任务可以动 encoder。 */
         if (lhdc_pending_rate != 0U) {
             lhdc_pending_rate = 0U;
+            const uint8_t rate_idx = lhdc_bitrate_index_for(lhdc_rate_hz);
+            int32_t rc;
             if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
-            (void)lhdcv5BT_set_bitrate(handleLHDC, lhdc_bitrate_index_for(lhdc_rate_hz));
+            rc = lhdcv5BT_set_bitrate(handleLHDC, rate_idx);
             if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
+            if (rc == LHDC_FRET_SUCCESS) {
+                /* 包型随码率/采样率切换，和 START 时的选择保持一致。 */
+                a2dp_source_force_lhdc_packet_type();
+            }
         }
 
         uint8_t slot_idx;
@@ -955,6 +972,11 @@ static int lhdc_fill(a2dp_media_sending_context_t *context) {
         }
         lhdc_pkt_t *pkt = lhdc_pkt_peek();
         if (pkt == NULL) {
+            return 0;
+        }
+        if (pkt->len == 0U || pkt->len > LHDC_PKT_DATA || pkt->frames == 0U) {
+            /* 非法条目：出队丢弃，避免零长度包把发送泵永久卡在这一条。 */
+            lhdc_pkt_pop();
             return 0;
         }
         context->codec_xfer_data     = pkt->data;

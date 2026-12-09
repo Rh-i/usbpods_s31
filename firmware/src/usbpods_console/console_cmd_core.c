@@ -100,7 +100,9 @@ bool console_cmd_core(const char *line)
            0xCC18 是 btinfo 的 usable_types，即 BR+EDR 全允许。 */
         if (strcmp(line + 4, "2dh5") == 0)      types = 0x2000U;
         else if (strcmp(line + 4, "3dh5") == 0) types = 0x1000U;
-        else if (strcmp(line + 4, "edr5") == 0) types = 0x3000U;
+        /* 只允许 EDR 5-slot（2-DH5/3-DH5）：反码语义下为 0x0306。
+           原来的 0x3000 实际禁用两种 5-slot 包型。 */
+        else if (strcmp(line + 4, "edr5") == 0) types = 0x0306U;
         else if (strcmp(line + 4, "all") == 0)  types = 0xCC18U;
         else
         {

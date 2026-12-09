@@ -114,8 +114,13 @@ typedef void (*a2dp_source_scan_cb_t)(const uint8_t mac[6], const char *name,
                                       uint8_t cod_major);
 void a2dp_source_set_scan_callback(a2dp_source_scan_cb_t callback);
 void a2dp_source_read_rssi(void);   /* async: logs GAP_EVENT_RSSI_MEASUREMENT */
-void a2dp_source_force_2dh5(void);  /* LDAC/high-rate media packet type */
-void a2dp_source_force_3dh5(void);  /* LHDC 1000 on 192k */
+/* 历史命名，实际按 HCI 反码语义发送掩码：
+   force_2dh5 -> 0x1000，禁用 2-DH5（实际 3-DH5）；LDAC 990、LHDC 44.1/1000。
+   force_3dh5 -> 0x2000，禁用 3-DH5（实际 2-DH5）；LHDC 48k+ 的 900/1000。 */
+void a2dp_source_force_2dh5(void);
+void a2dp_source_force_3dh5(void);
+/* 按当前 LHDC 采样率/码率选择上述包型（实时改码率后调用）。 */
+void a2dp_source_force_lhdc_packet_type(void);
 void a2dp_source_console_pkt(uint16_t types);  /* console pkt，走 BT 主线程 */
 
 /** @brief 机器可读事件回调（EVT STATE / EVT PAIR / EVT SCAN_END） */

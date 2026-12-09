@@ -368,13 +368,13 @@
       <h3>CPU0</h3>
       <div class="metric" id="stat-cpu0">--<span class="unit">%</span></div>
       <div class="bar" id="bar-cpu0"><i></i></div>
-      <div class="sub" id="stat-cpu0-sub">编码核心</div>
+      <div class="sub" id="stat-cpu0-sub">业务 / USB 核</div>
     </div>
     <div class="card">
       <h3>CPU1</h3>
       <div class="metric" id="stat-cpu1">--<span class="unit">%</span></div>
       <div class="bar" id="bar-cpu1"><i></i></div>
-      <div class="sub" id="stat-cpu1-sub">Controller / BTstack</div>
+      <div class="sub" id="stat-cpu1-sub">Controller / BTstack / 编码</div>
     </div>
     <div class="card">
       <h3>内部 RAM</h3>
@@ -678,8 +678,9 @@
     el("stat-cpu1").innerHTML = `${cpu1}<span class="unit">%</span>`;
     setBar("bar-cpu0", cpu0);
     setBar("bar-cpu1", cpu1);
-    el("stat-cpu0-sub").textContent = m.codec_rate >= 192000 ? "LHDC 192k 编码核" : (isSbc || line.codec === "AAC" || line.codec === "AAC-ELD" || line.codec === "LDAC") ? "业务 / USB 核" : "编码核心";
-    el("stat-cpu1-sub").textContent = "Controller / BTstack";
+    /* 统一布局：全部编码器（含 LHDC 192k）都在 CPU1；CPU0 只跑 USB/控制台。 */
+    el("stat-cpu0-sub").textContent = "业务 / USB 核";
+    el("stat-cpu1-sub").textContent = "Controller / BTstack / 编码";
 
     const mem = s.mem || {};
     const ramPct = pct(mem.int_used, mem.int_total);

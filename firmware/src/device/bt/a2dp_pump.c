@@ -10,7 +10,7 @@ static btstack_timer_source_t s_audio_timer;
 static uint32_t               s_last_pump_ms;
 
 /* LHDC 启动期发送率跟踪：START 后链路要几秒才稳定到 200 包/s。
-   连续 3 个 200 ms 窗口达到 >=190 包/s 时，排空启动积压的 PCM/包。 */
+   连续 3 个 200 ms 窗口达到 >=198 包/s 时，排空启动积压的 PCM/包。 */
 static bool     s_startup_track;
 static uint32_t s_startup_t0_ms;
 static uint32_t s_startup_last_ms;
@@ -134,8 +134,11 @@ void audio_pump_start(void)
     flush_codec_packets();
     s_streaming    = true;
     s_last_pump_ms = btstack_run_loop_get_time_ms();
+    /* live 是编码器句柄的当前值：改码率后编码任务可能还没机会应用，
+       以持久设置为准，避免 1000 kbps 会话的启动排空没有武装。 */
     s_startup_track = (cur_codec == CODEC_ID_LHDC &&
-                       codec_lhdc_live_kbps() >= 900);
+                       (codec_lhdc_live_kbps() >= 900 ||
+                        codec_lhdc_setting_kbps() >= 900));
     s_startup_t0_ms = s_last_pump_ms;
     s_startup_last_ms = s_startup_t0_ms;
     s_startup_last_tx = a2dp_source_tx_packets();

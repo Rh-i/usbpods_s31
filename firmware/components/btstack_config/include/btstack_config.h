@@ -5,7 +5,8 @@
  * 只保留 A2DP Source / AVRCP / SDP / L2CAP 所需：
  * - 不启用 BLE、HFP、SCO、RFCOMM、BNEP、relay；
  * - 链路密钥与设备 DB 使用 BTstack TLV over NVS；
- * - ACL 缓冲先按 8 配置，M2 上板后用 HCI_Read_Buffer_Size 重标。
+ * - ACL 缓冲与控制器 TX buffer 数一致（10），运行时以
+ *   HCI_Read_Buffer_Size 上报值为准。
  */
 
 #ifndef __USBPODS_BTSTACK_CONFIG_H__

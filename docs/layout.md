@@ -69,5 +69,5 @@ ESP-IDF 的 Build/Flash 按钮要求 VS Code 的当前工作区文件夹就是 I
 - 编码任务：`sbc_enc`、`aac_enc`、`eld_enc`、`ldac_enc`、`lhdc_enc`，优先级 6。
 - 工具：`tools/usbpods_tui/` 是 curses TUI；`tools/usbpods_webui/` 是
   零第三方依赖的浏览器界面（Linux termios / Windows ctypes），两者二选一运行。
-- LHDC 的码率控制、比特估计、熵编码、FFT 热函数以及编码入口/环形缓冲放在 IRAM 段 `.iram1.lhdc`（当前 0x564a，约 21.6 KiB），内部 RAM 相应减少。
+- LHDC 的码率控制、比特估计、熵编码、FFT 热函数以及编码入口/环形缓冲放在 IRAM 段 `.iram1.lhdc`（当前 0x4fea，约 20.0 KiB），内部 RAM 相应减少。
 - BTstack 任务优先级 10；USB 任务优先级 7。

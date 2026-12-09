@@ -129,6 +129,10 @@ Sony WF-1000XM4 96k/24 的旧布局 LDAC 330/660/990 CPU 与包率实测（历�
 
 统一双核布局下，Controller、BTstack 与全部编码任务（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。LHDC 192k/24 支持 900/1000，编码器与 Controller/BTstack 同核，192k/24/1000 稳态 CPU1 约 76–83%（事件唤醒后约 77%）；连接/切格式后前 2–4 秒为启动排空。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
 
+## 路线图
+
+硬件编解码/加速器可行性与“空闲核心跑 LVGL/交互/IO”的待办见 [docs/roadmap.md](docs/roadmap.md)。
+
 ## 致谢与许可
 
 本工程是个人项目 [wasdwasd0105/USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W) 的移植和衍生工程。上游项目和其 GPL-3.0 许可在此致谢。
