@@ -292,6 +292,8 @@ class App:
             self._parse_pair(line[9:])
         elif line.startswith("EVT A2DP "):
             self.log(line[4:])
+        elif line.startswith("EVT AVRCP ") or line.startswith("EVT HID "):
+            self.log(line[4:])
         elif line.startswith("SLOT "):
             self._parse_slot(line[5:])
         elif line.startswith("SLOTCFG "):

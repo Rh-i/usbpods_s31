@@ -573,6 +573,7 @@ bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received,
 
 static volatile uint16_t s_hid_pending_usage;
 static volatile bool     s_hid_key_down;
+static bool              s_hid_release_sent;
 
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type,
                                uint8_t *buffer, uint16_t reqlen)
@@ -597,14 +598,47 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
 
 void usb_hid_consumer(uint16_t usage)
 {
+    /* 不在这里清 s_hid_key_down：如果上一键还没 release，直接清标志会
+       丢掉 release 报告，主机会把 Next/PlayPause 当成“按住”而自动重复。 */
     s_hid_pending_usage = usage;
-    s_hid_key_down      = false;
+    char line[40];
+    const int n = snprintf(line, sizeof(line), "EVT HID use %04x\r\n",
+                           (unsigned)usage);
+    if (n > 0)
+    {
+        usb_serial_write(line, (size_t)n);
+    }
 }
 
 void usb_hid_media_task(void)
 {
     if (!tud_hid_ready())
     {
+        return;
+    }
+
+    /* 第一次 HID ready 时强制发一次全 0 release。旧固件可能丢过
+       key-up，主机输入层会一直 key-repeat（表现为自动切歌/暂停）。 */
+    if (!s_hid_release_sent)
+    {
+        uint8_t release[2] = {0, 0};
+        if (tud_hid_report(1, release, sizeof(release)))
+        {
+            s_hid_release_sent = true;
+            usb_serial_write("EVT HID bootrel\r\n", sizeof("EVT HID bootrel\r\n") - 1U);
+        }
+        return;
+    }
+
+    /* 先释放上一键，再发新键；保证 Next/PlayPause 是干净的单击。 */
+    if (s_hid_key_down)
+    {
+        uint8_t release[2] = {0, 0};
+        if (tud_hid_report(1, release, sizeof(release)))
+        {
+            s_hid_key_down = false;
+            usb_serial_write("EVT HID rel\r\n", sizeof("EVT HID rel\r\n") - 1U);
+        }
         return;
     }
 
@@ -616,16 +650,15 @@ void usb_hid_media_task(void)
         };
         if (tud_hid_report(1, report, sizeof(report)))
         {
-            s_hid_key_down = true;
-        }
-        s_hid_pending_usage = 0U;
-    }
-    else if (s_hid_key_down)
-    {
-        uint8_t release[2] = {0, 0};
-        if (tud_hid_report(1, release, sizeof(release)))
-        {
-            s_hid_key_down = false;
+            char line[40];
+            const int n = snprintf(line, sizeof(line), "EVT HID press %04x\r\n",
+                                   (unsigned)s_hid_pending_usage);
+            if (n > 0)
+            {
+                usb_serial_write(line, (size_t)n);
+            }
+            s_hid_key_down      = true;
+            s_hid_pending_usage = 0U;
         }
     }
 }

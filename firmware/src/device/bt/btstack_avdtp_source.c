@@ -149,6 +149,8 @@ static uint8_t           s_caps_index;
 static uint8_t           s_avrcp_retries;
 static bool              s_avrcp_pending;
 static uint32_t          s_last_avrcp_op_ms;
+static uint32_t          s_avrcp_release_win_ms;
+static uint16_t          s_avrcp_release_count;
 
 static btstack_packet_callback_registration_t s_hci_cb;
 static a2dp_source_scan_cb_t                  s_scan_cb;
@@ -2470,6 +2472,41 @@ static void avrcp_target_handler(uint8_t packet_type, uint16_t channel, uint8_t 
         return;
     }
 
+    const uint8_t avrcp_op =
+        avrcp_subevent_operation_get_operation_id(packet);
+    const uint8_t avrcp_pressed =
+        avrcp_subevent_operation_get_button_pressed(packet);
+
+    /* BTstack 对一次按键会发 press 和 release 两个 OPERATION。
+       HID 媒体键只需要 press；release 只用于检测耳机 controller 的
+       异常 release 风暴（实测会 ~200 次/秒刷 p=0，导致后续 press
+       发不出来）。300 ms 内超过 20 个 release 即重置 AVRCP。 */
+    if (avrcp_pressed == 0U)
+    {
+        const uint32_t rel_now = btstack_run_loop_get_time_ms();
+        if (s_avrcp_release_win_ms == 0U ||
+            (rel_now - s_avrcp_release_win_ms) > 300U)
+        {
+            s_avrcp_release_win_ms = rel_now;
+            s_avrcp_release_count = 0U;
+        }
+        if (++s_avrcp_release_count >= 20U)
+        {
+            const uint16_t cid =
+                avrcp_subevent_operation_get_avrcp_cid(packet);
+            emit_event("EVT AVRCP storm reset cid=0x%04x", (unsigned)cid);
+            s_avrcp_release_count = 0U;
+            s_avrcp_release_win_ms = 0U;
+            if (cid != 0U)
+            {
+                (void)avrcp_disconnect(cid);
+            }
+        }
+        return;
+    }
+
+    emit_event("EVT AVRCP op %u p=1", (unsigned)avrcp_op);
+
     const uint32_t now = btstack_run_loop_get_time_ms();
     if (s_last_avrcp_op_ms != 0U && (now - s_last_avrcp_op_ms) < 250U)
     {
@@ -2477,7 +2514,7 @@ static void avrcp_target_handler(uint8_t packet_type, uint16_t channel, uint8_t 
     }
     s_last_avrcp_op_ms = now;
 
-    switch (avrcp_subevent_operation_get_operation_id(packet))
+    switch (avrcp_op)
     {
         case AVRCP_OPERATION_ID_PLAY:
         case AVRCP_OPERATION_ID_PAUSE:
