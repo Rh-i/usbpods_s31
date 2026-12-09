@@ -809,9 +809,8 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
 
     lhdc_pkt_reset();
 
-    /* 192k 的码率上限已收到 500 kbps，编码负载不再需要独占 CPU0。
-       LHDC 全部编码任务与 Controller、BTstack 同在 CPU1（优先级 6），
-       CPU0 留给 USB/控制台，减少双核之间的抢占和抖动。 */
+    /* 全部 LHDC 编码任务（含 192k/24 900/1000）与 Controller、BTstack
+       同在 CPU1（优先级 6）；CPU0 只留给 USB/控制台，减少跨核抢占。 */
     const uint8_t want_core = 1U;
     const UBaseType_t want_prio = 6U;
 

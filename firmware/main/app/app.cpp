@@ -29,10 +29,9 @@ Status app_init(void)
            use_i2s ? "" : " (USB backend)");
 
   /* 统一双核基线：
-     - CPU0：USB/I2S/串口、控制台、设置、状态灯；重负载 LHDC 编码
-     - CPU1：Controller、BTstack、SBC/AAC/AAC-ELD/LDAC 编码任务
-     codec_lhdc 只把 192k（任意码率）的编码任务自动放 CPU0；
-     96k/48k 的 LHDC 仍在 CPU1 与 Controller/BTstack 同核。 */
+     - CPU0：USB/I2S/串口、控制台、设置、状态灯
+     - CPU1：Controller、BTstack 与全部编码任务（SBC/AAC/AAC-ELD/
+       LDAC/LHDC，含 LHDC 192k 所有码率） */
   const BaseType_t created = xTaskCreatePinnedToCore(
       status_led_task, "status_led", 4096, &bsp_led, 2, nullptr, 0);
   if (created != pdPASS)

@@ -3,8 +3,8 @@
  * @brief S31 A2DP Source 引擎
  *
  * 负责 PCM slot、发送泵、AVDTP 协商、codec registry、四槽位和 AVRCP。
- * Controller 与 BTstack 固定在 CPU1；SBC/AAC/AAC-ELD/LDAC 编码任务也在
- * CPU1。LHDC 192k（所有码率）的编码任务由 codec_lhdc 自动放到 CPU0。
+ * Controller、BTstack 和全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC，含
+ * LHDC 192k 所有码率）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。
  */
 
 #include "btstack_config.h"

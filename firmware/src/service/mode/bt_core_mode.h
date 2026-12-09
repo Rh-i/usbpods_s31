@@ -14,10 +14,10 @@ typedef enum
     BT_CORE_LHDC = 1,
 } bt_core_mode_t;
 
-/* 统一双核布局：Controller、BTstack 与普通编码任务在 CPU1；LHDC 192k
-   编码任务自动单独放 CPU0。曾经的两个模式（normal / lhdc-high）已
-   合并，LHDC 192k/24、900/1000 始终可用；返回值保留 BT_CORE_LHDC
-   以兼容旧调用点。 */
+/* 统一双核布局：Controller、BTstack 与全部编码任务（含 LHDC 192k
+   所有码率）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。曾经的
+   normal / lhdc-high 模式已合并，LHDC 192k/24、900/1000 始终可用；
+   返回值保留 BT_CORE_LHDC 以兼容旧调用点。 */
 bt_core_mode_t bt_core_mode_load(void);
 const char *bt_core_mode_name(bt_core_mode_t mode);
 bool bt_core_mode_parse(const char *text, bt_core_mode_t *out);

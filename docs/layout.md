@@ -65,7 +65,7 @@ ESP-IDF 的 Build/Flash 按钮要求 VS Code 的当前工作区文件夹就是 I
 ## 模块和核心
 
 - 统一双核布局：Controller、BTstack 与全部编码任务（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。
-- LHDC 192k/24 支持 256/400/500/900/1000 kbps；192k 与 96k/48k 的所有 LHDC 编码任务都与 Controller、BTstack 同在 CPU1，不再单独占 CPU0；`btmode` 只报告 `unified`。192k/24/1000 稳态 CPU1 约 83%，连接/切格式后前 2–4 秒为启动排空。
+- LHDC 192k/24 支持 256/400/500/900/1000 kbps；192k 与 96k/48k 的所有 LHDC 编码任务都与 Controller、BTstack 同在 CPU1，不再单独占 CPU0；`btmode` 只报告 `unified`。192k/24/1000 稳态 CPU1 约 76–83%（事件唤醒后约 77%），连接/切格式后前 2–4 秒为启动排空。
 - 编码任务：`sbc_enc`、`aac_enc`、`eld_enc`、`ldac_enc`、`lhdc_enc`，优先级 6。
 - 工具：`tools/usbpods_tui/` 是 curses TUI；`tools/usbpods_webui/` 是
   零第三方依赖的浏览器界面（Linux termios / Windows ctypes），两者二选一运行。
