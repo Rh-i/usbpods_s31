@@ -8,12 +8,13 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - BTstack A2DP Source，BR/EDR
 - SBC、AAC-LC、Apple AAC-ELD、LDAC 330/660/990
 - LHDC V5：256/400/500/900/1000 kbps，统一布局下全部可用
-- LDAC/LHDC 可选 48/96/192k 和 16/24-bit（LDAC 上限 96k）
+- LDAC 可选 48/96k 和 16/24-bit；LHDC 44.1/48k 可选 16/24-bit，96/192k 固定 24-bit
 - SBC/AAC-LC/AAC-ELD 从 USB 固定收 48k/16-bit；耳机需要 44.1k 时固件内部重采样
 - 格式选择只显示耳机实际支持的编码，不显示无关配置
 - 4 个配对槽位，同一时间只连接一副耳机
 - 每个槽位独立保存编码开关、LDAC 档位/格式、LHDC 码率/格式、TX 功率
-- Linux / Windows curses TUI，中文界面，支持扫描、配对、切槽、编码和音量调整
+- Linux / Windows 零依赖 WebUI，中文界面，支持扫描、配对、切槽、编码、格式、TX、音量和诊断
+- Linux curses TUI（Windows 也可运行，但推荐 WebUI），与 WebUI 功能一致
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
 - 16-bit 编码内部做 48k↔44.1k 线性重采样；24-bit 主机 PCM 先截成 16-bit
 - 统一双核布局：Controller、BTstack 与 LDAC/AAC-LC/SBC/AAC-ELD 编码都在 CPU1；LHDC 192k（任意码率）编码单独放 CPU0
@@ -39,6 +40,21 @@ idf.py -p /dev/ttyACM0 flash
 
 调试口是 USB Serial/JTAG（`303a:1001`）。产品 USB 是 `cafe:7015`，承载 UAC2、CDC 和 HID。
 
+## WebUI
+
+Python 标准库实现的跨平台浏览器界面，零第三方依赖（Windows 串口层用
+ctypes），功能与 TUI 一致并增加主机格式按钮、诊断面板和日志面板：
+
+```sh
+python3 tools/usbpods_webui/usbpods_webui.py
+python3 tools/usbpods_webui/usbpods_webui.py --list
+python3 tools/usbpods_webui/usbpods_webui.py --demo   # 无设备预览界面
+```
+
+启动后打开 `http://127.0.0.1:8765/`。Windows 上同样直接运行，不需要
+pyserial / windows-curses。WebUI 与 TUI **二选一**运行，避免同时占用
+CDC 控制台。详见 [tools/usbpods_webui/README.md](tools/usbpods_webui/README.md)。
+
 ## TUI
 
 Linux：
@@ -48,7 +64,7 @@ python3 tools/usbpods_tui/usbpods_tui.py
 python3 tools/usbpods_tui/usbpods_tui.py --list
 ```
 
-Windows（需要 pyserial 和 windows-curses）：
+Windows（TUI 需要 pyserial 和 windows-curses；更推荐上面的 WebUI）：
 
 ```powershell
 py -m pip install -r tools\usbpods_tui\requirements.txt
@@ -86,8 +102,9 @@ LICENSES/  许可文本和第三方声明
 
 ## 当前限制
 
-- LHDC 192k/24/1000 是最高负载组合：编码器使 CPU0 接近 90%；96k/48k 的 900/1000 与 Controller、BTstack 同在 CPU1，CPU1 接近 90%
+- LHDC 192k/24/1000 是最高负载组合：编码器使 CPU0 约 60–75%；96k/48k 的 900/1000 与 Controller、BTstack 同在 CPU1，CPU1 接近 90%
 - LDAC/LHDC 的手动格式不会超过编解码器理论上限，不做主机源流自动检测
+- LHDC 96k/192k 只保留 24-bit（编码器的 16-bit 量化表只调到 48k）；16-bit 仅用于 44.1/48k。耳机只在高采样率报 16-bit 时，固件按 LHDC 48k/16 连接，由主机源侧重采样到 48k；固件不做 16↔24 转换
 - I2S + UART 模式只有模式选择和 NVS 持久化，I2S/UART 驱动和 P4 格式协商尚未实现
 - 显示屏尚未实现
 - USB 复合模式与 I2S+UART 模式互斥

@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "btstack.h"
+#include "device/bt/a2dp_engine.h"
 #include "device/bt/btstack_avdtp_source.h"
 #include "device/bt/codec/codec.h"
 #include "device/usb/uac2.h"
@@ -198,6 +199,34 @@ bool console_cmd_core(const char *line)
         return true;
     }
 
+    if (strcmp(line, "rates") == 0)
+    {
+        /* 固定 1 秒窗口在固件内采样，避免主机查询延迟把速率算错。 */
+        uint32_t rx0 = 0U, rxp0 = 0U;
+        uint32_t tx0 = a2dp_source_tx_packets();
+        uint32_t drop0 = a2dp_source_push_drops();
+        uint32_t fail0 = a2dp_source_send_failures();
+        usb_audio_get_rx_stats(&rx0, &rxp0);
+        const int64_t t0 = esp_timer_get_time();
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        const int64_t t1 = esp_timer_get_time();
+        uint32_t rx1 = 0U, rxp1 = 0U;
+        usb_audio_get_rx_stats(&rx1, &rxp1);
+        const uint32_t tx1 = a2dp_source_tx_packets();
+        const uint32_t drop1 = a2dp_source_push_drops();
+        const uint32_t fail1 = a2dp_source_send_failures();
+        console_printf("rates: ms=%u rx_bytes=%lu rx_pkts=%lu tx_pkts=%lu "
+                       "push_drops=%lu send_fails=%lu slot_ready=%u\r\n",
+                       (unsigned)((t1 - t0) / 1000),
+                       (unsigned long)(rx1 - rx0),
+                       (unsigned long)(rxp1 - rxp0),
+                       (unsigned long)(tx1 - tx0),
+                       (unsigned long)(drop1 - drop0),
+                       (unsigned long)(fail1 - fail0),
+                       (unsigned)audio_slot_ready_count());
+        return true;
+    }
+
     if (strcmp(line, "metrics") == 0)
     {
         uint32_t usb_rate = 0U;
@@ -252,7 +281,10 @@ bool console_cmd_core(const char *line)
         uint32_t req_rate = 0U;
         uint8_t  req_bits = 0U;
         usb_audio_get_requested_format(&req_rate, &req_bits);
-        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u codec_rate=%d codec_bits=%u kbps=%d ldac_mode=%d sbc_bp=%d txpwr=%s req_rate=%lu req_bits=%u\r\n",
+        uint32_t rx_bytes = 0U;
+        uint32_t rx_pkts = 0U;
+        usb_audio_get_rx_stats(&rx_bytes, &rx_pkts);
+        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u codec_rate=%d codec_bits=%u kbps=%d ldac_mode=%d sbc_bp=%d txpwr=%s req_rate=%lu req_bits=%u rx_bytes=%lu rx_pkts=%lu slot_ready=%u\r\n",
                        (unsigned)cpu_stats_core0(),
                        (unsigned)cpu_stats_core1(),
                        (unsigned long)usb_rate,
@@ -266,7 +298,10 @@ bool console_cmd_core(const char *line)
                        codec_sbc_bitpool(),
                        txpwr,
                        (unsigned long)req_rate,
-                       (unsigned)req_bits);
+                       (unsigned)req_bits,
+                       (unsigned long)rx_bytes,
+                       (unsigned long)rx_pkts,
+                       (unsigned)audio_slot_ready_count());
         console_printf("MEM ram_used=%u ram_total=%u ram_largest=%u ps_used=%u ps_total=%u\r\n",
                        (unsigned)(int_total - int_free), (unsigned)int_total,
                        (unsigned)int_large,

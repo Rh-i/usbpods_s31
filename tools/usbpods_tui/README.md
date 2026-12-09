@@ -18,6 +18,9 @@ python3 tools/usbpods_tui/usbpods_tui.py --list
 
 ## Windows 10 / 11
 
+Windows 推荐使用零依赖的 [WebUI](../usbpods_webui/README.md)。如果仍要用
+TUI，需要 pyserial 和 windows-curses：
+
 ```powershell
 py -m pip install -r tools\usbpods_tui\requirements.txt
 py tools\usbpods_tui\usbpods_tui.py

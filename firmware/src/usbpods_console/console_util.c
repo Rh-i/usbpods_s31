@@ -109,7 +109,8 @@ void slot_codec_text(uint8_t dis, char *buf, size_t len)
 
 void console_printf(const char *fmt, ...)
 {
-    char    buf[192];
+    /* metrics 现在带 USB RX 计数和 slot 深度，192 B 会把新字段截掉。 */
+    char    buf[320];
     va_list ap;
     va_start(ap, fmt);
     const int n = vsnprintf(buf, sizeof(buf), fmt, ap);

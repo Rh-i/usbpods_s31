@@ -1,0 +1,1311 @@
+#!/usr/bin/env python3
+"""USBPods S31 WebUI：只用 Python 标准库的跨平台浏览器界面。
+
+与 TUI 共存（二选一运行，见 README）：
+  - 同一套 CDC 控制台协议（cafe:7015）
+  - 同样的槽位、编码、格式、TX、音量、扫描、配对操作
+  - 增加主机格式按钮、诊断面板、日志面板、自动刷新等
+
+运行：
+  python3 tools/usbpods_webui/usbpods_webui.py
+  python3 tools/usbpods_webui/usbpods_webui.py --list
+  python3 tools/usbpods_webui/usbpods_webui.py --port /dev/ttyACM1
+  python3 tools/usbpods_webui/usbpods_webui.py --demo
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import queue
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+from web_serial import (IS_LINUX, IS_WINDOWS, SerialPort, backend_name,
+                        discover_port, list_ports, platform_name)
+
+VERSION = "1.0"
+SLOT_COUNT = 4
+CODEC_ORDER = ("LDAC", "LHDC", "AAC-ELD", "AAC", "SBC")
+CODEC_BITS = {"SBC": 1, "AAC": 2, "LDAC": 3, "AAC-ELD": 4, "LHDC": 5}
+CODEC_ID_NAMES = {1: "SBC", 2: "AAC", 3: "LDAC", 4: "AAC-ELD", 5: "LHDC"}
+LDAC_MODES = ("auto", 330, 660, 990)
+LHDC_MODES = ("auto", 256, 400, 500, 900, 1000)
+LDAC_HZ_MODES = ("auto", 44100, 48000, 88200, 96000)
+LDAC_BITS_MODES = ("auto", 16, 24)
+LHDC_HZ_MODES = ("auto", 44100, 48000, 96000, 192000)
+LHDC_BITS_MODES = ("auto", 16, 24)
+TX_MODES = ("auto", 4, 8, 12, 14, 18)
+HOST_RATES = (44100, 48000, 88200, 96000, 176400, 192000)
+STATE_LABELS = {
+    "idle": "空闲",
+    "connecting": "连接中",
+    "connected": "已连接",
+    "disconnecting": "断开中",
+    "offline": "串口离线",
+}
+DIAG_PREFIXES = ("metrics:", "MEM ", "stats:", "STORE ", "btinfo:", "rssi",
+                 "CODEC ", "SLOT ", "SLOTCFG ", "TASK ", "rates:", "MODE ",
+                 "BTMODE ")
+MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
+
+
+def _kv(text: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for token in text.split():
+        if "=" in token:
+            key, value = token.split("=", 1)
+            result[key] = value
+    return result
+
+
+def _as_int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+class App:
+    """设备状态、CDC 协议解析和动作分发。"""
+
+    def __init__(self, port: str | None, demo: bool = False):
+        self.demo = demo
+        self.port = port or ""
+        self.q: "queue.Queue[str|None]" = queue.Queue()
+        self.sp: SerialPort | None = None
+        self.stop_event = threading.Event()
+        self.lock = threading.RLock()
+        self.token = secrets.token_urlsafe(18)
+
+        self.link_state = "idle"
+        self.connected = False
+        self.cur_slot = 0
+        self.mac = ""
+        self.codec = "none"
+        self.volume = 0
+        self.stream = 0
+        self.playing = 0
+        self.bt_mode = "unified"
+        self.kbps = 0
+        self.sbc_bp = 0
+        self.usb_rate = 0
+        self.usb_bits = 0
+        self.usb_ch = 0
+        self.codec_rate = 0
+        self.codec_bits = 0
+        self.req_rate = 0
+        self.req_bits = 0
+        self.rx_bytes = 0
+        self.rx_pkts = 0
+        self.slot_ready = 0
+        self.cpu0 = 0
+        self.cpu1 = 0
+        self.tx_mode: str | int = "auto"
+        self.mem = {"int_used": 0, "int_total": 0, "int_largest": 0,
+                    "ps_used": 0, "ps_total": 0}
+        self.nvs = {"used": 0, "free": 0, "total": 0}
+        self.stats = {"tx_pkts": 0, "push_drops": 0, "send_fails": 0}
+        self.slot_cfg = {
+            "codec_dis": 8, "codecs": "LHDC,AAC-ELD,AAC,SBC",
+            "ldac": "auto", "ldac_hz": "auto", "ldac_bits": "auto",
+            "lhdc": "auto", "lhdc_hz": "auto", "lhdc_bits": "auto",
+            "tx": "auto",
+        }
+        self.slot_cfg_slot = 0
+        # 0 = 尚未手动选择；连接/状态上报后自动跟随当前槽位。
+        self.selected_slot = 0
+        self.slots: dict[int, dict] = {
+            n: {"used": False, "cur": False, "mac": "--", "name": "",
+                "caps": set()}
+            for n in range(1, SLOT_COUNT + 1)
+        }
+        self.scan: list[dict] = []
+        self.scan_active = False
+        self.scan_ts = 0.0
+        self.auto_host = True
+        self.last_usbreq: tuple[int, int] | None = None
+        self.last_usbreq_at = 0.0
+        self.last_rx = time.time()
+        self.last_retry = 0.0
+        self.vol_sync_until = 0.0
+        self.host_vol_poll_at = 0.0
+        self.logs: deque[dict] = deque(maxlen=400)
+        self.diag_text = ""
+        self.diag_at = 0.0
+        self.diag_collect_until = 0.0
+        self._cfg_request_at = 0.0
+        self._node_id: int | None = None
+        self._node_at = 0.0
+        self._host_apply_lock = threading.Lock()
+        self._demo_slot_macs = {
+            1: "20:15:82:E2:9C:71",
+            2: "AC:80:0A:32:37:A7",
+            3: "7D:DC:8C:6D:79:0A",
+        }
+        self._demo_names = {
+            1: "AirPods Pro", 2: "WF-1000XM4", 3: "MOONDROP MIRAGE"}
+        self._demo_caps = {
+            1: {"AAC-ELD", "AAC", "SBC"},
+            2: {"LDAC", "AAC", "SBC"},
+            3: {"LHDC", "AAC", "SBC"},
+        }
+        if demo:
+            self.port = "demo"
+            self.tx_mode = 18
+
+    # ------------------------------------------------------------------
+    # 日志
+    # ------------------------------------------------------------------
+    def log(self, text: str) -> None:
+        stamp = time.strftime("%H:%M:%S")
+        with self.lock:
+            self.logs.append({"t": stamp, "text": text})
+
+    # ------------------------------------------------------------------
+    # 串口连接
+    # ------------------------------------------------------------------
+    def _open_serial(self) -> bool:
+        if self.demo:
+            return True
+        if not self.port:
+            self.port = discover_port() or ""
+        if not self.port:
+            self.link_state = "offline"
+            self.sp = None
+            return False
+        self.q = queue.Queue()
+        self.sp = SerialPort(self.port, self.q)
+        if self.sp.open():
+            self.link_state = "idle"
+            self.last_rx = time.time()
+            self.log(f"串口 {self.port} 已连接（{backend_name()}）")
+            for cmd in ("slots", "status", "metrics", "store", "txpower",
+                        "btmode", "codec"):
+                self._send(cmd)
+            return True
+        self.link_state = "offline"
+        error = self.sp.error or "未知错误"
+        # 自动重试每 2 秒一次；同样的错误只在变化时写日志，避免刷屏。
+        if getattr(self, "_last_open_error", None) != error:
+            self._last_open_error = error
+            self.log(f"打开串口失败：{error}")
+        self.sp = None
+        return False
+
+    def _serial_disconnected(self) -> None:
+        if self.demo:
+            return
+        if self.sp is not None:
+            self.sp.close()
+            self.sp = None
+        # 丢弃旧 reader 线程可能延迟投递的 None，避免它关掉新端口。
+        self.q = queue.Queue()
+        self.link_state = "offline"
+        self.connected = False
+        self.log("串口断开，自动重试…")
+
+    def start(self) -> None:
+        if self.demo:
+            self._demo_init()
+            threading.Thread(target=self._demo_loop,
+                             name="web-demo", daemon=True).start()
+            return
+        self._open_serial()
+        threading.Thread(target=self._loop, name="web-poller",
+                         daemon=True).start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        if self.sp is not None:
+            self.sp.close()
+
+    def _send(self, cmd: str) -> None:
+        if self.demo:
+            self._demo_command(cmd)
+            return
+        if self.sp is None:
+            self.log(f"串口未打开，忽略命令：{cmd}")
+            return
+        if not self.sp.write(cmd):
+            self.log(f"写入失败：{self.sp.error}")
+            self._serial_disconnected()
+
+    # ------------------------------------------------------------------
+    # CDC 协议解析
+    # ------------------------------------------------------------------
+    def _collect_diag(self, line: str) -> None:
+        """诊断面板：把命令的多行输出收集到 diag_text。"""
+        if time.time() > self.diag_collect_until:
+            return
+        if line.startswith(DIAG_PREFIXES):
+            with self.lock:
+                self.diag_text = (self.diag_text + line + "\n")[-8000:]
+                self.diag_at = time.time()
+
+    def _handle_line(self, line: str) -> None:
+        if not line:
+            return
+        self.last_rx = time.time()
+        self._collect_diag(line)
+        if line.startswith("EVT SCAN "):
+            self._parse_scan(line[9:])
+        elif line == "EVT SCAN_BEGIN":
+            with self.lock:
+                self.scan_active = True
+                self.scan_ts = time.time()
+                self.scan.clear()
+            self.log("扫描中…请让耳机进入配对模式")
+        elif line == "EVT SCAN_END":
+            with self.lock:
+                self.scan_active = False
+                count = len(self.scan)
+            self.log(f"扫描完成：{count} 个设备")
+        elif line.startswith("EVT USBREQ "):
+            self._parse_usbreq(line[11:])
+        elif line.startswith("BTMODE "):
+            parts = line.split()
+            if len(parts) >= 2:
+                with self.lock:
+                    self.bt_mode = parts[1]
+        elif line.startswith("EVT VOL "):
+            value = _as_int(line[8:].strip(), -1)
+            if value < 0:
+                return
+            value = max(0, min(100, value))
+            with self.lock:
+                self.volume = value
+            self._sync_host_volume(value)
+        elif line.startswith("EVT STATE "):
+            self._parse_state(line[10:])
+        elif line.startswith("EVT PAIR "):
+            self._parse_pair(line[9:])
+        elif line.startswith("EVT A2DP "):
+            self.log(line[4:])
+        elif line.startswith("SLOT "):
+            self._parse_slot(line[5:])
+        elif line.startswith("SLOTCFG "):
+            self._parse_slotcfg(line[8:])
+        elif line.startswith("TXPOWER "):
+            self._parse_txpower(line[8:])
+        elif line.startswith("metrics: "):
+            self._parse_metrics(line[9:])
+        elif line.startswith("MEM "):
+            self._parse_mem(line[4:])
+        elif line.startswith("status: "):
+            self._parse_status(line[8:])
+        elif line.startswith("STORE "):
+            self._parse_store(line[6:])
+        elif line.startswith("stats: "):
+            self._parse_stats(line[7:])
+        elif line.startswith("ERR"):
+            self.log(f"命令失败：{line}")
+        # OK / NOTE 不写日志，避免每条命令刷屏
+
+    def _parse_scan(self, text: str) -> None:
+        parts = text.split(" ", 2)
+        if len(parts) < 2:
+            return
+        mac, major_s = parts[0], parts[1]
+        name = parts[2] if len(parts) > 2 else ""
+        major = _as_int(major_s.split("=", 1)[-1], 0)
+        with self.lock:
+            for item in self.scan:
+                if item["mac"] == mac:
+                    item["name"] = name or item["name"]
+                    item["major"] = major
+                    return
+            self.scan.append({"mac": mac, "name": name, "major": major})
+
+    def _parse_state(self, text: str) -> None:
+        kv = _kv(text)
+        new_state = kv.get("state", self.link_state)
+        with self.lock:
+            self.link_state = new_state
+            self.connected = new_state == "connected"
+            self.cur_slot = _as_int(kv.get("slot"), 0)
+            self.mac = kv.get("mac", "")
+            if "codec" in kv:
+                self.codec = kv["codec"]
+            if "vol" in kv:
+                self.volume = _as_int(kv.get("vol"), self.volume)
+            for n, slot in self.slots.items():
+                slot["cur"] = n == self.cur_slot
+        if new_state in ("connected", "idle", "disconnecting"):
+            self.log(f"{STATE_LABELS.get(new_state, new_state)}  "
+                     f"槽位 {self.cur_slot or '-'}  "
+                     f"{self.codec if self.codec != 'none' else '无'}")
+        if new_state == "connected":
+            with self.lock:
+                if self.selected_slot == 0:
+                    self.selected_slot = self.cur_slot or 1
+            self._send("slots")
+            target = self.selected_slot or self.cur_slot
+            if 1 <= target <= SLOT_COUNT:
+                self._send(f"slotcfg {target}")
+
+    def _parse_pair(self, text: str) -> None:
+        parts = text.split()
+        if not parts:
+            return
+        slot, result = parts[0], (parts[1] if len(parts) > 1 else "")
+        if result == "ok":
+            self.log(f"槽位 {slot} 配对成功")
+            self._send("slots")
+            self._send(f"slotcfg {self.selected_slot}")
+        elif result == "err":
+            self.log(f"槽位 {slot} 配对失败")
+        else:
+            self.log(f"槽位 {slot} 配对中…")
+
+    def _parse_slot(self, text: str) -> None:
+        parts = text.split(" ", 1)
+        if len(parts) != 2:
+            return
+        n = _as_int(parts[0], 0)
+        if n not in self.slots:
+            return
+        body = parts[1]
+        name = ""
+        if "name=" in body:
+            body, name = body.split("name=", 1)
+        kv = _kv(body)
+        caps_s = kv.get("caps", "--")
+        caps = set() if caps_s in ("--", "") else set(caps_s.split(","))
+        with self.lock:
+            self.slots[n] = {
+                "used": kv.get("used", "0") == "1",
+                "cur": kv.get("cur", "0") == "1",
+                "mac": kv.get("mac", "--"),
+                "name": name,
+                "caps": caps,
+            }
+
+    def _parse_slotcfg(self, text: str) -> None:
+        parts = text.split(" ", 1)
+        if len(parts) != 2:
+            return
+        slot = _as_int(parts[0], 0)
+        if slot != self.selected_slot:
+            return
+        kv = _kv(parts[1])
+        cfg = {
+            "codec_dis": _as_int(kv.get("codec_dis"), 0),
+            "codecs": kv.get("codecs", ""),
+            "tx": kv.get("tx", "auto"),
+        }
+        for key in ("ldac", "lhdc"):
+            raw = kv.get(key, "")
+            if raw == "auto":
+                cfg[key] = "auto"
+            elif raw.isdigit():
+                cfg[key] = int(raw)
+        for key in ("ldac_hz", "ldac_bits", "lhdc_hz", "lhdc_bits"):
+            raw = kv.get(key, "auto")
+            cfg[key] = "auto" if raw == "auto" else (
+                int(raw) if raw.isdigit() else "auto")
+        with self.lock:
+            self.slot_cfg = cfg
+            self.slot_cfg_slot = slot
+
+    def _parse_txpower(self, text: str) -> None:
+        value = text.split()[0] if text.split() else ""
+        with self.lock:
+            if value == "auto":
+                self.tx_mode = "auto"
+            elif value:
+                self.tx_mode = _as_int(value, self.tx_mode)
+
+    def _parse_metrics(self, text: str) -> None:
+        kv = _kv(text)
+        with self.lock:
+            self.cpu0 = _as_int(kv.get("cpu0"), self.cpu0)
+            self.cpu1 = _as_int(kv.get("cpu1"), self.cpu1)
+            self.usb_rate = _as_int(kv.get("usb_rate"), 0)
+            self.usb_bits = _as_int(kv.get("usb_bits"), 0)
+            self.usb_ch = _as_int(kv.get("usb_ch"), 0)
+            self.codec_rate = _as_int(kv.get("codec_rate"), 0)
+            self.codec_bits = _as_int(kv.get("codec_bits"), 0)
+            self.kbps = _as_int(kv.get("kbps"), 0)
+            self.sbc_bp = _as_int(kv.get("sbc_bp"), 0)
+            self.req_rate = _as_int(kv.get("req_rate"), 0)
+            self.req_bits = _as_int(kv.get("req_bits"), 0)
+            self.rx_bytes = _as_int(kv.get("rx_bytes"), self.rx_bytes)
+            self.rx_pkts = _as_int(kv.get("rx_pkts"), self.rx_pkts)
+            self.slot_ready = _as_int(kv.get("slot_ready"), self.slot_ready)
+        if (self.req_rate and self.codec_rate == self.req_rate and
+                (self.codec_bits == self.req_bits or self.codec_bits == 0) and
+                (self.usb_rate != self.req_rate or
+                 self.usb_bits != self.req_bits)):
+            self._maybe_apply_host_rate(self.req_rate, self.req_bits)
+
+    def _parse_mem(self, text: str) -> None:
+        kv = _kv(text)
+        with self.lock:
+            self.mem["int_used"] = _as_int(kv.get("ram_used"), 0)
+            self.mem["int_total"] = _as_int(kv.get("ram_total"), 0)
+            self.mem["int_largest"] = _as_int(kv.get("ram_largest"), 0)
+            self.mem["ps_used"] = _as_int(kv.get("ps_used"), 0)
+            self.mem["ps_total"] = _as_int(kv.get("ps_total"), 0)
+
+    def _parse_store(self, text: str) -> None:
+        kv = _kv(text)
+        with self.lock:
+            self.nvs["used"] = _as_int(kv.get("nvs_used"), 0)
+            self.nvs["free"] = _as_int(kv.get("nvs_free"), 0)
+            self.nvs["total"] = _as_int(kv.get("nvs_total"), 0)
+
+    def _parse_stats(self, text: str) -> None:
+        kv = _kv(text)
+        with self.lock:
+            self.stats["tx_pkts"] = _as_int(kv.get("tx_pkts"), 0)
+            self.stats["push_drops"] = _as_int(kv.get("push_drops"), 0)
+            self.stats["send_fails"] = _as_int(kv.get("send_fails"), 0)
+
+    def _parse_status(self, text: str) -> None:
+        kv = _kv(text)
+        with self.lock:
+            self.connected = kv.get("connected", "0") == "1"
+            self.cur_slot = _as_int(kv.get("slot"), 0)
+            self.mac = kv.get("mac", "")
+            codec_id = _as_int(kv.get("codec"), 0)
+            self.codec = CODEC_ID_NAMES.get(codec_id, "none")
+            if "volpct" in kv:
+                self.volume = _as_int(kv.get("volpct"), 0)
+            else:
+                self.volume = (_as_int(kv.get("vol"), 0) * 100 + 63) // 127
+            self.stream = _as_int(kv.get("stream"), 0)
+            self.playing = _as_int(kv.get("playing"), 0)
+            self.link_state = "connected" if self.connected else "idle"
+            if self.connected and self.selected_slot == 0:
+                self.selected_slot = self.cur_slot or 1
+            for n, slot in self.slots.items():
+                slot["cur"] = n == self.cur_slot
+        # 打开页面后自动读取当前槽位配置，避免一直显示“读取中”。
+        target = self.selected_slot or self.cur_slot
+        now = time.time()
+        if (self.connected and target and self.slot_cfg_slot != target and
+                now - self._cfg_request_at > 2.0):
+            self._cfg_request_at = now
+            self._send(f"slotcfg {target}")
+
+    # ------------------------------------------------------------------
+    # 主机格式 / 音量（Linux PipeWire）
+    # ------------------------------------------------------------------
+    def _usbpods_node_id(self, force: bool = False) -> int | None:
+        if not IS_LINUX:
+            return None
+        now = time.time()
+        if not force and now - self._node_at < 2.0:
+            return self._node_id
+        self._node_at = now
+        self._node_id = None
+        try:
+            out = subprocess.run(["pw-dump"], timeout=3, check=False,
+                                 capture_output=True, text=True)
+            data = json.loads(out.stdout or "[]")
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            return None
+        for obj in data:
+            if obj.get("type") != "PipeWire:Interface:Node":
+                continue
+            props = obj.get("info", {}).get("props", {})
+            text = f"{props.get('node.name', '')} {props.get('node.description', '')}"
+            if ("USBPods" in text and
+                    str(props.get("media.class", "")).startswith("Audio/Sink")):
+                self._node_id = int(obj["id"])
+                break
+        return self._node_id
+
+    def _maybe_apply_host_rate(self, rate: int, bits: int) -> None:
+        if rate <= 0:
+            return
+        if not self.auto_host:
+            self.log(f"主机需要 {rate // 1000}k/{bits}bit；自动切换已关闭")
+            return
+        if not IS_LINUX:
+            now = time.time()
+            if self.last_usbreq == (rate, bits) and now - self.last_usbreq_at < 10.0:
+                return
+            self.last_usbreq = (rate, bits)
+            self.last_usbreq_at = now
+            fmt = "16" if bits == 16 else "24"
+            self.log(f"Windows：请在 声音设置 → USBPods S31 → 高级 "
+                     f"设为 {rate // 1000}k/{fmt}bit")
+            return
+        if self.usb_rate == rate and self.usb_bits == bits:
+            self.last_usbreq = (rate, bits)
+            self.last_usbreq_at = time.time()
+            return
+        now = time.time()
+        if self.last_usbreq == (rate, bits) and now - self.last_usbreq_at < 10.0:
+            return
+        self.last_usbreq = (rate, bits)
+        self.last_usbreq_at = now
+        threading.Thread(target=self._apply_host_rate, args=(rate, bits),
+                         name="web-host-format", daemon=True).start()
+
+    def _apply_host_rate(self, rate: int, bits: int) -> None:
+        if not self._host_apply_lock.acquire(blocking=False):
+            return
+        try:
+            if not IS_LINUX:
+                return
+            node = self._usbpods_node_id(force=True)
+            if node is None:
+                self.log("未找到 USBPods PipeWire 节点，无法自动切主机格式")
+                return
+            fmt = "S16LE" if bits == 16 else "S24LE"
+            self.log(f"耳机需要 USB {rate // 1000}k/{bits}bit，请求电脑重采样")
+            payload = ('{ "params": [ "audio.format", "%s", "audio.rate", %d ] }'
+                       % (fmt, rate))
+            try:
+                if shutil.which("pw-cli"):
+                    subprocess.run(["pw-cli", "set-param", str(node), "Props", payload],
+                                   timeout=2, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    # 只改 Props 时已打开的流可能停在旧 alt；Pause→Start 强制重协商。
+                    subprocess.run(["pw-cli", "send-command", str(node), "1", "{}"],
+                                   timeout=2, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(0.1)
+                    subprocess.run(["pw-cli", "send-command", str(node), "2", "{}"],
+                                   timeout=2, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    self.log(f"PipeWire 节点 {node} 已请求 {fmt}/{rate // 1000}k")
+                if shutil.which("pw-metadata"):
+                    allowed = "[ 44100 48000 88200 96000 176400 192000 ]"
+                    subprocess.run(["pw-metadata", "-n", "settings", "0",
+                                    "clock.allowed-rates", allowed],
+                                   timeout=2, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.run(["pw-metadata", "-n", "settings", "0",
+                                    "clock.force-rate", str(rate)],
+                                   timeout=2, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    self.log(f"PipeWire 已切到 {rate // 1000}k")
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.log(f"PipeWire 设置失败：{exc}")
+        finally:
+            self._host_apply_lock.release()
+
+    def _poll_host_volume(self) -> None:
+        if not IS_LINUX or self.demo:
+            return
+        now = time.time()
+        if now < self.vol_sync_until or now < self.host_vol_poll_at:
+            return
+        self.host_vol_poll_at = now + 1.0
+        if not self.connected or not shutil.which("wpctl"):
+            return
+        node = self._usbpods_node_id()
+        if node is None:
+            return
+        try:
+            out = subprocess.run(["wpctl", "get-volume", str(node)],
+                                 capture_output=True, text=True, timeout=2).stdout
+            match = re.search(r"Volume:\s*([0-9.]+)", out)
+            if not match:
+                return
+            pct = int(round(float(match.group(1)) * 100.0))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return
+        pct = max(0, min(100, pct))
+        if pct != self.volume:
+            with self.lock:
+                self.volume = pct
+            self._send(f"volpct {pct}")
+            self.vol_sync_until = now + 0.8
+
+    def _sync_host_volume(self, volume: int, force: bool = False) -> None:
+        if not IS_LINUX or self.demo:
+            return
+        now = time.time()
+        if not force and now < self.vol_sync_until:
+            return
+        if not shutil.which("wpctl"):
+            return
+        node = self._usbpods_node_id()
+        if node is None:
+            return
+        level = max(0.0, min(1.0, volume / 100.0))
+        try:
+            subprocess.run(["wpctl", "set-volume", str(node), f"{level:.4f}"],
+                           timeout=2, check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.vol_sync_until = now + 0.5
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    # ------------------------------------------------------------------
+    # 轮询
+    # ------------------------------------------------------------------
+    def _loop(self) -> None:
+        last_status = last_slots = last_metrics = last_stats = 0.0
+        while not self.stop_event.is_set():
+            try:
+                line = self.q.get(timeout=0.1)
+            except queue.Empty:
+                line = ""
+            # 一次把积压行全部处理完；tasks 等诊断一次会输出几十行。
+            while True:
+                if line is None:
+                    self._serial_disconnected()
+                elif line:
+                    self._handle_line(line)
+                try:
+                    line = self.q.get_nowait()
+                except queue.Empty:
+                    break
+
+            now = time.time()
+            if (self.link_state != "offline" and self.sp is not None and
+                    now - self.last_rx > 10.0):
+                self._serial_disconnected()
+            if self.link_state == "offline" and now - self.last_retry > 2.0:
+                self.last_retry = now
+                self._open_serial()
+
+            self._poll_host_volume()
+            if now - last_metrics > 2.0:
+                self._send("metrics")
+                last_metrics = now
+            if now - last_stats > 2.0:
+                self._send("stats")
+                last_stats = now
+            if now - last_status > 5.0:
+                self._send("status")
+                last_status = now
+            if now - last_slots > 15.0:
+                self._send("slots")
+                self._send("store")
+                last_slots = now
+
+    # ------------------------------------------------------------------
+    # 状态快照
+    # ------------------------------------------------------------------
+    def snapshot(self) -> dict:
+        with self.lock:
+            slots = []
+            for n in range(1, SLOT_COUNT + 1):
+                s = self.slots[n]
+                caps = [c for c in CODEC_ORDER if c in s["caps"]]
+                slots.append({
+                    "n": n, "used": s["used"], "cur": s["cur"],
+                    "mac": s["mac"], "name": s["name"], "caps": caps,
+                })
+            cfg = None
+            if self.slot_cfg_slot == self.selected_slot:
+                cfg = dict(self.slot_cfg)
+            platform = {
+                "os": platform_name(),
+                "backend": backend_name(),
+                "host_control": IS_LINUX,
+                "host_volume": IS_LINUX,
+                "demo": self.demo,
+            }
+            return {
+                "ok": True,
+                "version": VERSION,
+                "demo": self.demo,
+                "platform": platform,
+                "port": self.port,
+                "serial": {
+                    "state": self.link_state,
+                    "label": STATE_LABELS.get(self.link_state, self.link_state),
+                    "last_rx": round(time.time() - self.last_rx, 1),
+                    "error": (self.sp.error if self.sp is not None else None),
+                },
+                "auto_host": self.auto_host,
+                "bt_mode": self.bt_mode,
+                "tx_mode": self.tx_mode,
+                "selected_slot": (self.selected_slot or self.cur_slot or 1),
+                "link": {
+                    "connected": self.connected,
+                    "slot": self.cur_slot,
+                    "mac": self.mac,
+                    "codec": self.codec,
+                    "volume": self.volume,
+                    "stream": self.stream,
+                    "playing": self.playing,
+                },
+                "slots": slots,
+                "scan": {
+                    "active": self.scan_active,
+                    "devices": [dict(d) for d in self.scan],
+                },
+                "cfg": cfg,
+                "cfg_slot": self.slot_cfg_slot,
+                "metrics": {
+                    "cpu0": self.cpu0, "cpu1": self.cpu1,
+                    "usb_rate": self.usb_rate, "usb_bits": self.usb_bits,
+                    "usb_ch": self.usb_ch, "codec_rate": self.codec_rate,
+                    "codec_bits": self.codec_bits, "kbps": self.kbps,
+                    "sbc_bp": self.sbc_bp, "req_rate": self.req_rate,
+                    "req_bits": self.req_bits, "rx_bytes": self.rx_bytes,
+                    "rx_pkts": self.rx_pkts, "slot_ready": self.slot_ready,
+                },
+                "mem": dict(self.mem),
+                "nvs": dict(self.nvs),
+                "stats": dict(self.stats),
+                "logs": list(self.logs)[-250:],
+                "diag": {"text": self.diag_text, "at": self.diag_at},
+            }
+
+    # ------------------------------------------------------------------
+    # 动作
+    # ------------------------------------------------------------------
+    def action(self, body: dict) -> tuple[bool, str]:
+        if self.demo:
+            return self._demo_action(str(body.get("action", "")), body)
+        return self._action_core(body)
+
+    def _action_core(self, body: dict) -> tuple[bool, str]:
+        act = str(body.get("action", ""))
+        try:
+            if act == "refresh":
+                for cmd in ("slots", "status", "metrics", "store", "stats",
+                            "txpower", "btmode", "codec"):
+                    self._send(cmd)
+                return True, "已刷新"
+            if act == "select_slot":
+                slot = self._slot(body)
+                with self.lock:
+                    self.selected_slot = slot
+                self._send(f"slotcfg {slot}")
+                return True, f"已选择槽位 {slot}"
+            if act == "scan":
+                with self.lock:
+                    self.scan.clear()
+                    self.scan_active = True
+                    self.scan_ts = time.time()
+                self._send("scan")
+                return True, "开始扫描"
+            if act == "pair":
+                slot = self._slot(body)
+                mac = str(body.get("mac", "")).strip().upper()
+                if not MAC_RE.match(mac):
+                    return False, "MAC 地址格式错误"
+                self._send(f"pair {slot} {mac}")
+                return True, f"配对 {mac} → 槽位 {slot}"
+            if act == "connect":
+                slot = self._slot(body)
+                if not self.slots[slot]["used"]:
+                    return False, f"槽位 {slot} 为空"
+                with self.lock:
+                    self.selected_slot = slot
+                self._send(f"connect {slot}")
+                return True, f"正在连接槽位 {slot}"
+            if act == "disconnect":
+                self._send("disconnect")
+                return True, "断开当前耳机"
+            if act == "forget":
+                slot = self._slot(body)
+                self._send(f"forget {slot}")
+                with self.lock:
+                    self.slots[slot].update({
+                        "used": False, "cur": False, "mac": "--",
+                        "name": "", "caps": set()})
+                    if self.slot_cfg_slot == slot:
+                        self.slot_cfg_slot = 0
+                return True, f"已忘记槽位 {slot}"
+            if act == "rename":
+                slot = self._slot(body)
+                name = self._clean_name(body.get("name"))
+                if not name:
+                    return False, "名称不能为空"
+                self._send(f"rename {slot} {name}")
+                return True, f"槽位 {slot} 改名为 {name}"
+            if act == "slotcfg":
+                return self._action_slotcfg(body)
+            if act == "volume":
+                pct = max(0, min(100, _as_int(body.get("pct"), self.volume)))
+                with self.lock:
+                    self.volume = pct
+                self._send(f"volpct {pct}")
+                self._sync_host_volume(pct, force=True)
+                return True, f"音量 {pct}%"
+            if act == "volume_step":
+                step = 5 if _as_int(body.get("step"), 0) >= 0 else -5
+                pct = max(0, min(100, self.volume + step))
+                with self.lock:
+                    self.volume = pct
+                self._send(f"volpct {pct}")
+                self._sync_host_volume(pct, force=True)
+                return True, f"音量 {pct}%"
+            if act == "host_format":
+                rate = _as_int(body.get("rate"), 0)
+                bits = _as_int(body.get("bits"), 0)
+                if rate not in HOST_RATES or bits not in (16, 24):
+                    return False, "不支持的主机格式"
+                if not IS_LINUX:
+                    return False, "Windows 请到系统声音设置里手动选择格式"
+                threading.Thread(target=self._apply_host_rate, args=(rate, bits),
+                                 name="web-host-format-manual", daemon=True).start()
+                return True, f"请求主机 {rate // 1000}k/{bits}bit"
+            if act == "set_auto_host":
+                with self.lock:
+                    self.auto_host = bool(body.get("value", True))
+                return True, ("自动主机格式已开启" if self.auto_host
+                              else "自动主机格式已关闭")
+            if act == "diagnostics":
+                kind = str(body.get("kind", ""))
+                allowed = {
+                    "tasks", "stats", "store", "btinfo", "rssi", "codec",
+                    "slots", "metrics", "status", "list",
+                }
+                if kind not in allowed:
+                    return False, "未知诊断命令"
+                with self.lock:
+                    self.diag_text = ""
+                    self.diag_at = time.time()
+                    self.diag_collect_until = time.time() + 2.0
+                self._send(kind)
+                return True, f"已请求 {kind}"
+            if act == "clear_logs":
+                with self.lock:
+                    self.logs.clear()
+                return True, "日志已清空"
+            return False, f"未知动作：{act}"
+        except (ValueError, KeyError, TypeError) as exc:
+            return False, f"参数错误：{exc}"
+
+    def _slot(self, body: dict) -> int:
+        slot = _as_int(body.get("slot"), self.selected_slot)
+        if slot < 1 or slot > SLOT_COUNT:
+            raise ValueError("槽位必须在 1–4")
+        return slot
+
+    @staticmethod
+    def _clean_name(value) -> str:
+        text = str(value or "").strip()
+        text = "".join(ch for ch in text if ch.isprintable())
+        return text[:40]
+
+    def _action_slotcfg(self, body: dict) -> tuple[bool, str]:
+        slot = self._slot(body)
+        field = str(body.get("field", ""))
+        value = body.get("value")
+        commands: list[str] = []
+        if field == "codec":
+            name = str(body.get("codec", "")).lower()
+            state = str(value).lower() if value is not None else ""
+            if name not in ("ldac", "lhdc", "aac", "aac-eld"):
+                return False, "未知编码"
+            if state not in ("on", "off"):
+                return False, "编码状态必须是 on/off"
+            commands.append(f"slotcfg {slot} codec {name} {state}")
+        elif field == "ldac":
+            if value not in LDAC_MODES:
+                return False, "LDAC 码率无效"
+            commands.append(f"slotcfg {slot} ldac {value}")
+        elif field == "ldac_hz":
+            if value not in LDAC_HZ_MODES:
+                return False, "LDAC 采样率无效"
+            commands.append(f"slotcfg {slot} ldac_hz {value}")
+        elif field == "ldac_bits":
+            if value not in LDAC_BITS_MODES:
+                return False, "LDAC 位深无效"
+            commands.append(f"slotcfg {slot} ldac_bits {value}")
+        elif field == "lhdc":
+            if value not in LHDC_MODES:
+                return False, "LHDC 码率无效"
+            commands.append(f"slotcfg {slot} lhdc {value}")
+        elif field == "lhdc_hz":
+            if value not in LHDC_HZ_MODES:
+                return False, "LHDC 采样率无效"
+            commands.append(f"slotcfg {slot} lhdc_hz {value}")
+        elif field == "lhdc_bits":
+            if value not in LHDC_BITS_MODES:
+                return False, "LHDC 位深无效"
+            commands.append(f"slotcfg {slot} lhdc_bits {value}")
+        elif field == "tx":
+            if value not in TX_MODES and value != "auto":
+                dbm = _as_int(value, 999)
+                if dbm < -18 or dbm > 18:
+                    return False, "TX 功率无效"
+                value = dbm
+            commands.append(f"slotcfg {slot} tx {value}")
+        else:
+            return False, "未知配置项"
+        for cmd in commands:
+            self._send(cmd)
+        # 0.4 秒后刷新配置，避免连续点击时读到旧值。
+        timer = threading.Timer(0.4, lambda: self._send(f"slotcfg {slot}"))
+        timer.daemon = True
+        timer.start()
+        label = {"codec": "编码开关", "ldac": "LDAC 码率",
+                 "ldac_hz": "LDAC 采样率", "ldac_bits": "LDAC 位深",
+                 "lhdc": "LHDC 码率", "lhdc_hz": "LHDC 采样率",
+                 "lhdc_bits": "LHDC 位深", "tx": "TX 功率"}.get(field, field)
+        return True, f"槽位 {slot} {label} → {value}"
+
+    # ------------------------------------------------------------------
+    # Demo 模拟器
+    # ------------------------------------------------------------------
+    def _demo_init(self) -> None:
+        now = time.time()
+        with self.lock:
+            for n in (1, 2, 3):
+                self.slots[n] = {
+                    "used": True, "cur": n == 3,
+                    "mac": self._demo_slot_macs[n],
+                    "name": self._demo_names[n],
+                    "caps": set(self._demo_caps[n]),
+                }
+            self.selected_slot = 3
+            self.cur_slot = 3
+            self.connected = True
+            self.link_state = "connected"
+            self.mac = self._demo_slot_macs[3]
+            self.codec = "LHDC"
+            self.volume = 60
+            self.stream = 1
+            self.playing = 1
+            self.slot_cfg = {
+                "codec_dis": 8, "codecs": "LHDC,AAC-ELD,AAC,SBC",
+                "ldac": "auto", "ldac_hz": "auto", "ldac_bits": "auto",
+                "lhdc": 1000, "lhdc_hz": 192000, "lhdc_bits": 24,
+                "tx": 18,
+            }
+            self.slot_cfg_slot = 3
+            self.usb_rate = 192000
+            self.usb_bits = 24
+            self.usb_ch = 2
+            self.codec_rate = 192000
+            self.codec_bits = 24
+            self.kbps = 1000
+            self.req_rate = 192000
+            self.req_bits = 24
+            self.mem = {"int_used": 243848, "int_total": 298151,
+                        "int_largest": 31744, "ps_used": 41464,
+                        "ps_total": 16777216}
+            self.nvs = {"used": 72, "free": 548, "total": 620}
+            self.stats = {"tx_pkts": 14922, "push_drops": 3014080,
+                          "send_fails": 0}
+            self.last_rx = now
+        self.log("Demo 模式：未连接真实设备，数据为模拟值")
+
+    def _demo_loop(self) -> None:
+        tick = 0
+        while not self.stop_event.is_set():
+            time.sleep(1.0)
+            tick += 1
+            with self.lock:
+                base = 63 if self.codec_rate >= 192000 else 32
+                self.cpu0 = base + (tick % 5) - 2
+                self.cpu1 = 27 + (tick % 3) - 1
+                if self.connected and self.stream:
+                    self.stats["tx_pkts"] += 200
+                if tick % 30 == 0:
+                    self.log(f"Demo 心跳：槽位 {self.cur_slot} "
+                             f"{self.codec} {self.codec_rate // 1000}k")
+
+    def _demo_command(self, cmd: str) -> None:
+        """动作层仍然发真实控制台命令；Demo 用同一套命令更新模拟状态。"""
+        parts = cmd.split()
+        if not parts:
+            return
+        head = parts[0]
+        with self.lock:
+            if head == "slotcfg":
+                self._demo_slotcfg(parts)
+            elif head == "scan":
+                self.scan_active = True
+                self.scan.clear()
+                self.scan_ts = time.time()
+                self.log("扫描中…（Demo）")
+                timer = threading.Timer(1.2, self._demo_finish_scan)
+                timer.daemon = True
+                timer.start()
+            elif head == "connect":
+                slot = _as_int(parts[1] if len(parts) > 1 else 0, 0)
+                if slot in self.slots and self.slots[slot]["used"]:
+                    self.cur_slot = slot
+                    self.selected_slot = slot
+                    self.connected = True
+                    self.link_state = "connected"
+                    self.mac = self.slots[slot]["mac"]
+                    caps = self.slots[slot]["caps"]
+                    self.codec = ("LHDC" if "LHDC" in caps else
+                                  "LDAC" if "LDAC" in caps else
+                                  "AAC-ELD" if "AAC-ELD" in caps else "SBC")
+                    for n, slot_info in self.slots.items():
+                        slot_info["cur"] = n == slot
+                    self.stream = 1
+                    self.playing = 1
+                    self.log(f"Demo：已连接槽位 {slot} {self.codec}")
+            elif head == "disconnect":
+                self.connected = False
+                self.link_state = "idle"
+                self.stream = 0
+                self.playing = 0
+                self.log("Demo：已断开")
+            elif head == "pair":
+                slot = _as_int(parts[1] if len(parts) > 1 else 0, 0)
+                mac = parts[2] if len(parts) > 2 else "00:00:00:00:00:00"
+                if slot in self.slots:
+                    self.slots[slot].update({
+                        "used": True, "mac": mac.upper(),
+                        "name": self.slots[slot]["name"] or f"Demo 设备 {slot}",
+                        "caps": {"LHDC", "AAC", "SBC"},
+                    })
+                    self.log(f"Demo：槽位 {slot} 配对 {mac.upper()}")
+                self.scan_active = False
+            elif head == "forget":
+                slot = _as_int(parts[1] if len(parts) > 1 else 0, 0)
+                if slot in self.slots:
+                    self.slots[slot].update({
+                        "used": False, "cur": False, "mac": "--",
+                        "name": "", "caps": set()})
+                    self.log(f"Demo：已忘记槽位 {slot}")
+            elif head == "rename":
+                slot = _as_int(parts[1] if len(parts) > 1 else 0, 0)
+                if slot in self.slots:
+                    self.slots[slot]["name"] = " ".join(parts[2:])[:40]
+            elif head == "volpct":
+                self.volume = max(0, min(100, _as_int(
+                    parts[1] if len(parts) > 1 else self.volume, self.volume)))
+            elif head == "tasks":
+                self.diag_text = (
+                    "TASK name             core prio cpu% stack\n"
+                    "TASK lhdc_enc            0    8   63  5820\n"
+                    "TASK btstack             1    5   25  2048\n"
+                    "TASK usb                 0    4    6  3120\n")
+                self.diag_at = time.time()
+            elif head in ("btinfo", "rssi", "store", "stats", "status",
+                          "slots", "metrics", "codec", "list"):
+                if head == "btinfo":
+                    self.diag_text = "btinfo: acl_max=1021 usable_types=0xfc18\n"
+                    self.diag_at = time.time()
+
+    def _demo_slotcfg(self, parts: list[str]) -> None:
+        if len(parts) < 2:
+            return
+        slot = _as_int(parts[1], 0)
+        if slot < 1 or slot > SLOT_COUNT:
+            return
+        if len(parts) == 2:
+            self.selected_slot = slot
+            self.slot_cfg_slot = slot
+            return
+        field = parts[2]
+        value = parts[3] if len(parts) > 3 else ""
+        if field == "codec":
+            name = value
+            state = parts[4] if len(parts) > 4 else "on"
+            bit = CODEC_BITS.get({"ldac": "LDAC", "lhdc": "LHDC",
+                                  "aac": "AAC", "aac-eld": "AAC-ELD"}
+                                 .get(name, "SBC"))
+            if bit:
+                if state == "on":
+                    self.slot_cfg["codec_dis"] &= ~(1 << bit)
+                else:
+                    self.slot_cfg["codec_dis"] |= (1 << bit)
+        elif field in ("ldac", "lhdc", "tx"):
+            self.slot_cfg[field] = _as_int(value, value)
+        elif field in ("ldac_hz", "ldac_bits", "lhdc_hz", "lhdc_bits"):
+            self.slot_cfg[field] = _as_int(value, value)
+        if slot == self.cur_slot:
+            if field == "lhdc":
+                self.kbps = _as_int(value, self.kbps)
+            elif field == "ldac":
+                self.kbps = _as_int(value, self.kbps)
+            elif field == "lhdc_hz" and value != "auto":
+                self.codec_rate = _as_int(value, self.codec_rate)
+            elif field == "lhdc_bits" and value != "auto":
+                self.codec_bits = _as_int(value, self.codec_bits)
+
+    def _demo_finish_scan(self) -> None:
+        with self.lock:
+            self.scan_active = False
+            self.scan = [
+                {"mac": "AA:BB:CC:00:11:22", "name": "Demo Buds Pro",
+                 "major": 7},
+                {"mac": "11:22:33:44:55:66", "name": "Demo Headphone",
+                 "major": 6},
+            ]
+        self.log("扫描完成：2 个设备（Demo）")
+
+    def _demo_action(self, act: str, body: dict) -> tuple[bool, str]:
+        """Demo 下动作层复用真实命令字符串；这里只补 demo 特有的行为。"""
+        if act == "host_format":
+            rate = _as_int(body.get("rate"), 0)
+            bits = _as_int(body.get("bits"), 0)
+            if rate not in HOST_RATES or bits not in (16, 24):
+                return False, "不支持的主机格式"
+            with self.lock:
+                self.req_rate = rate
+                self.req_bits = bits
+                self.usb_rate = rate
+                self.usb_bits = bits
+            self.log(f"Demo：主机格式 → {rate // 1000}k/{bits}bit")
+            return True, f"请求主机 {rate // 1000}k/{bits}bit"
+        # 其余动作走真实校验逻辑；_send 在 demo 下交给 _demo_command。
+        return self._action_core(body)
+
+
+# ==========================================================================
+# HTTP 服务
+# ==========================================================================
+
+class WebHandler(BaseHTTPRequestHandler):
+    server_version = f"USBPodsWebUI/{VERSION}"
+    protocol_version = "HTTP/1.1"
+
+    @property
+    def app(self) -> App:
+        return self.server.app  # type: ignore[attr-defined]
+
+    def log_message(self, fmt, *args):  # noqa: A003
+        pass
+
+    def _json(self, code: int, obj: dict) -> None:
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _text(self, code: int, text: str, content_type: str) -> None:
+        data = text.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            html = self.server.index_html  # type: ignore[attr-defined]
+            self._text(200, html, "text/html; charset=utf-8")
+        elif path == "/api/state":
+            self._json(200, self.app.snapshot())
+        elif path == "/api/ping":
+            self._json(200, {"ok": True, "version": VERSION})
+        elif path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self._json(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path != "/api/action":
+            self._json(404, {"ok": False, "error": "not found"})
+            return
+        token = self.headers.get("X-USBPods-Token", "")
+        try:
+            token_ok = secrets.compare_digest(token, self.app.token)
+        except TypeError:
+            token_ok = False
+        length = _as_int(self.headers.get("Content-Length"), 0)
+        if not token_ok:
+            # 不消费请求体时关闭连接，避免 keep-alive 把残留字节当成
+            # 下一个请求解析。
+            self.close_connection = True
+            self._json(403, {"ok": False, "error": "令牌无效"})
+            return
+        if length <= 0 or length > 65536:
+            self.close_connection = True
+            self._json(400, {"ok": False, "error": "请求体无效"})
+            return
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._json(400, {"ok": False, "error": "JSON 解析失败"})
+            return
+        if not isinstance(body, dict):
+            self._json(400, {"ok": False, "error": "请求体必须是对象"})
+            return
+        ok, message = self.app.action(body)
+        self._json(200 if ok else 400, {"ok": ok, "message": message})
+
+
+# ==========================================================================
+# 入口
+# ==========================================================================
+
+def load_index_html() -> str:
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        description="USBPods S31 WebUI（Python 标准库，跨平台）")
+    parser.add_argument("--port", help="串口设备（默认自动发现 cafe:7015）")
+    parser.add_argument("--http-port", type=int, default=8765,
+                        help="HTTP 端口（默认 8765）")
+    parser.add_argument("--listen", default="127.0.0.1",
+                        help="监听地址（默认仅本机 127.0.0.1）")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="启动后不自动打开浏览器")
+    parser.add_argument("--demo", action="store_true",
+                        help="演示模式：不连接设备，使用模拟数据")
+    parser.add_argument("--list", action="store_true", help="列出串口后退出")
+    args = parser.parse_args(argv)
+
+    if args.list:
+        ports = list_ports()
+        if not ports:
+            print("没有找到串口（USBPods S31）")
+            return 1
+        for device, ids, desc in ports:
+            print(f"{ids}  {device}  {desc}")
+        return 0
+
+    if not IS_LINUX and not IS_WINDOWS:
+        print("仅支持 Linux / Windows", file=sys.stderr)
+        return 1
+
+    app = App(args.port, demo=args.demo)
+    html = load_index_html().replace("{{TOKEN}}", app.token)
+    html = html.replace("{{VERSION}}", VERSION)
+
+    try:
+        httpd = ThreadingHTTPServer((args.listen, args.http_port), WebHandler)
+    except OSError as exc:
+        print(f"HTTP 端口 {args.http_port} 无法监听：{exc}", file=sys.stderr)
+        return 1
+    httpd.daemon_threads = True
+    httpd.app = app  # type: ignore[attr-defined]
+    httpd.index_html = html  # type: ignore[attr-defined]
+
+    app.start()
+    url = f"http://{args.listen}:{args.http_port}/"
+    print(f"USBPods S31 WebUI {VERSION}")
+    print(f"  串口: {app.port or '未找到（自动重试）'}")
+    print(f"  界面: {url}")
+    print("  Ctrl+C 退出")
+    if not args.no_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+
+    try:
+        httpd.serve_forever(poll_interval=0.3)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.stop()
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

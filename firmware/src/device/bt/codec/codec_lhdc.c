@@ -337,6 +337,14 @@ static void lhdc_update_capabilities(void)
         uint8_t bits = lhdc_bits_code_to_bits(pref_bits);
         if (bits > cap_bits) bits = lhdc_highest_bits_le(cap_bits);
         fmt_byte = (bits == 24U) ? 0x02U : 0x04U;
+        /* 96k/192k 的 16-bit 不在调校 profile 内：同时公告 24-bit，
+           configure 优先选 24-bit；若耳机只有 16-bit，则降级到 48k/16。
+           不能只公告 24-bit，否则 16-bit-only 耳机连不上、无法回退。 */
+        if (lhdc_hz_code_to_hz(pref_hz) >= 96000U &&
+            bits == 16U && cap_bits >= 24U)
+        {
+            fmt_byte |= 0x02U;
+        }
     }
     else
     {
@@ -370,8 +378,18 @@ static uint32_t lhdc_choose_rate(uint8_t sink_rates)
     return 0U;
 }
 
-static uint8_t lhdc_choose_bits(uint8_t sink_fmt)
+static uint8_t lhdc_choose_bits(uint32_t rate, uint8_t sink_fmt)
 {
+    /* LHDC 的 16-bit 量化表只调到 48k（AOSP Rust 与 Savitech C 一致）。
+       96k/192k 的 profile 是 24-bit：耳机支持 24-bit 就用 24-bit；只报
+       16-bit 时返回 16，让 lhdc_configure() 把源降到 48k/16（主机负责
+       重采样，固件不做位深转换）。 */
+    if (rate >= 96000U)
+    {
+        if ((sink_fmt & 0x02U) != 0U) return 24U;
+        return (sink_fmt & 0x04U) != 0U ? 16U : 0U;
+    }
+
     uint32_t cap_rate;
     uint8_t  cap_bits;
     lhdc_host_cap(&cap_rate, &cap_bits);
@@ -421,12 +439,28 @@ static uint8_t lhdc_configure(void){
         return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
     }
 
-    const uint32_t rate = lhdc_choose_rate(remote_caps[6]);
-    const uint8_t  bits = lhdc_choose_bits(remote_caps[7]);
+    uint32_t rate = lhdc_choose_rate(remote_caps[6]);
+    uint8_t bits = lhdc_choose_bits(rate, remote_caps[7]);
     if (rate == 0U || bits == 0U) {
-        ULOG_LITE("LHDC: sink rates 0x%02x fmt 0x%02x — no usable rate/depth, skipping\n",
+        /* 没有可用的 LHDC 组合：跳过 LHDC，交给 AAC/SBC。 */
+        ULOG_LITE("LHDC: sink rates 0x%02x fmt 0x%02x — no usable profile, skipping\n",
                remote_caps[6], remote_caps[7]);
         return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
+    }
+    /* 耳机只在高采样率报 16-bit、且不支持 24-bit：按 LHDC 48k/16
+       profile 连接，源侧由主机重采样到 48k（EVT USBREQ 48k/16）。
+       固件不做 16↔24 转换，也不在固件里重采样。 */
+    if (rate >= 96000U && bits == 16U) {
+        if ((remote_caps[6] & 0x10U) != 0U) {
+            rate = 48000U;
+        } else if ((remote_caps[6] & 0x20U) != 0U) {
+            rate = 44100U;
+        } else {
+            ULOG_LITE("LHDC: high-rate 16-bit sink has no 48k/44.1k fallback — skipping\n");
+            return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
+        }
+        ULOG_LITE("LHDC: high-rate 16-bit sink — source downgrades to %lu Hz/16-bit\n",
+                  (unsigned long)rate);
     }
 
     lhdc_rate_hz       = rate;
@@ -551,8 +585,20 @@ static void lhdc_encoder_task(void *arg)
         if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
         audio_slot_release(slot_idx);
 
-        if (rc != LHDC_FRET_SUCCESS || out_bytes == 0U || out_frames == 0U) {
+        if (rc != LHDC_FRET_SUCCESS) {
+            /* 编码失败时立即 continue 会在 192k 下把 CPU0 打满并饿死
+               USB 任务（控制台失联、音频短音）。限速记录并让出 1 tick。 */
+            static uint32_t s_encode_errors;
+            if ((s_encode_errors++ & 0x3FU) == 0U) {
+                ULOG_LITE("LHDC encode error %ld (rate=%lu %u-bit)\n",
+                          (long)rc, (unsigned long)lhdc_rate_hz,
+                          (unsigned)(lhdc_slot_bytes == 3U ? 24U : 16U));
+            }
+            vTaskDelay(1);
             continue;
+        }
+        if (out_bytes == 0U || out_frames == 0U) {
+            continue;   /* 编码器仍在攒帧，正常情况 */
         }
         if (out_bytes + LHDC_HDR_BYTES > LHDC_PKT_MAX || out_frames > 63U) {
             ULOG_LITE("LHDC: packet too large (%lu B, %lu frames)\n",
@@ -593,6 +639,11 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
     uint8_t  bits = (codec_info[7] & 0x02U) ? 24U : 16U;
     if (rate == 0U) {
         ULOG_LITE("LHDC: configuration has no usable rate (0x%02x) — ignoring\n", codec_info[6]);
+        return;
+    }
+    if (rate >= 192000U && bits == 16U) {
+        /* 兜底：即使对端返回了 192k/16，也不进入未调校的量化表路径。 */
+        ULOG_ERR("LHDC: refusing untuned 192k/16 configuration\n");
         return;
     }
     /* 以对端最终接受的配置为准：configure 可能已经按 sink 能力向下

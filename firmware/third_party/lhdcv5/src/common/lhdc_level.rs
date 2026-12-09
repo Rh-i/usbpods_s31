@@ -91,6 +91,9 @@ impl LevelTable {
                         48000 => {
                             offset_max = gmax_calc(26.18, 26.18, 16.32, 575, size, 50);
                         }
+                        /* 上游（AOSP Rust / Savitech C）只给 16-bit 调到
+                           48k；96k/192k 是 24-bit profile。这里保持上游
+                           原样，由 codec_lhdc.c 协商 24-bit 或降级 48k/16。 */
                         _ => {}
                     }
                     // TODO(b/454096420): explicit ceil / floor selection

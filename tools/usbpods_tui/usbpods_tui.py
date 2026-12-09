@@ -771,6 +771,11 @@ class App:
             self.log(f"正在读取槽位 {self.slot_sel} 配置…")
             self.send(f"slotcfg {self.slot_sel}")
             return
+        # LHDC 的 96k/192k profile 只有 24-bit：UI 直接跳过无效组合。
+        if key == "lhdc_hz" and self.slot_cfg.get("lhdc_bits") == 16:
+            modes = tuple(m for m in modes if m not in (96000, 192000))
+        elif key == "lhdc_bits" and self.slot_cfg.get("lhdc_hz") in (96000, 192000):
+            modes = tuple(m for m in modes if m != 16)
         current = self.slot_cfg.get(key, "auto")
         try:
             idx = modes.index(current)
@@ -781,6 +786,12 @@ class App:
         arg = "auto" if mode == "auto" else str(mode)
         self.send(f"slotcfg {self.slot_sel} {key} {arg}")
         self.refresh_codecs_at = time.time() + 0.4
+        if key == "lhdc_hz" and mode == 192000 and \
+                self.slot_cfg.get("lhdc_bits") == 16:
+            self.log("LHDC 192k 固定 24-bit；固件会覆盖 16-bit 设置")
+        elif key == "lhdc_bits" and mode == 16 and \
+                self.slot_cfg.get("lhdc_hz") == 192000:
+            self.log("LHDC 192k 固定 24-bit；固件会覆盖 16-bit 设置")
         label = "采样率" if key.endswith("_hz") else "位深"
         if key.startswith("ldac"):
             codec = "LDAC"
