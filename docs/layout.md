@@ -64,9 +64,9 @@ ESP-IDF 的 Build/Flash 按钮要求 VS Code 的当前工作区文件夹就是 I
 
 ## 模块和核心
 
-- 统一双核布局：Controller、BTstack 与 SBC/AAC/AAC-ELD/LDAC 编码任务都在 CPU1；LHDC @192k（16/24bit，所有码率）的编码任务自动单独放在 CPU0；96k/48k 的 LHDC（含 900/1000）与 Controller、BTstack 同在 CPU1；USB、控制台、设置和 LED 在 CPU0。
-- LHDC 192k/24、900/1000 kbps 在统一布局下始终可用，不再区分 normal / lhdc-high 模式；`btmode` 只报告 `unified`。
-- 普通编码任务：`sbc_enc`、`aac_enc`、`eld_enc`、`ldac_enc`、`lhdc_enc`，优先级 6；LHDC 192k 在 CPU0 时优先级 8。
+- 统一双核布局：Controller、BTstack 与全部编码任务（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。
+- LHDC 192k/24 的码率上限为 500 kbps（每 10 ms 一包、两帧）；96k/48k 可用 900/1000。所有 LHDC 编码任务与 Controller、BTstack 同在 CPU1，不再单独占 CPU0；`btmode` 只报告 `unified`。
+- 编码任务：`sbc_enc`、`aac_enc`、`eld_enc`、`ldac_enc`、`lhdc_enc`，优先级 6。
 - 工具：`tools/usbpods_tui/` 是 curses TUI；`tools/usbpods_webui/` 是
   零第三方依赖的浏览器界面（Linux termios / Windows ctypes），两者二选一运行。
 - LHDC 的码率控制、比特估计、熵编码和 FFT 热函数放在 IRAM 段 `.iram1.lhdc`（约 16.9 KB），内部 RAM 相应减少。

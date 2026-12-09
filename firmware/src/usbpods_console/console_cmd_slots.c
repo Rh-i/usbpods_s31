@@ -417,6 +417,15 @@ bool console_cmd_slots(const char *line)
                 console_out("ERR slotcfg lhdc_hz\r\n");
                 return true;
             }
+            /* 192k/24 的链路包率只能稳定到 500 kbps。 */
+            if (cfg.lhdc_hz == 4U && cfg.lhdc_rate > 3U)
+            {
+                cfg.lhdc_rate = 3U;
+                if (pair_slots_cur() == (uint8_t)slot)
+                {
+                    (void)a2dp_source_set_lhdc_bitrate(500U);
+                }
+            }
             changed = true;
         }
         else if (strncmp(sub, "lhdc_bits ", 10) == 0)
@@ -442,6 +451,11 @@ bool console_cmd_slots(const char *line)
             {
                 console_out("ERR slotcfg lhdc\r\n");
                 return true;
+            }
+            /* 192k/24 只保留到 500 kbps；900/1000 在这档超出链路能力。 */
+            if (cfg.lhdc_hz == 4U && kbps > 500)
+            {
+                kbps = 500;
             }
             cfg.lhdc_rate = (kbps == 0) ? 0U : (kbps == 256 ? 1U :
                             (kbps == 400 ? 2U : (kbps == 500 ? 3U :

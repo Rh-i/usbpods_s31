@@ -2166,6 +2166,11 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                     btstack_run_loop_add_timer(&s_avdtp_retry_timer);
                 }
             }
+            else if (opcode == HCI_OPCODE_HCI_CHANGE_CONNECTION_PACKET_TYPE)
+            {
+                const uint8_t *r = hci_event_command_complete_get_return_parameters(packet);
+                ULOG_LITE("packet type set: status=%u\n", (unsigned)r[0]);
+            }
             break;
         }
 
@@ -3004,8 +3009,10 @@ void a2dp_source_force_2dh5(void)
     if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_2DH5); return; }
     if (s_con_handle != 0U)
     {
-        (void)hci_send_cmd(&hci_change_connection_packet_type,
-                           s_con_handle, 0x1000U);
+        const int rc = hci_send_cmd(&hci_change_connection_packet_type,
+                                    s_con_handle, 0x1000U);
+        ULOG_LITE("force 2dh5: handle=0x%04x rc=%d\n",
+                  (unsigned)s_con_handle, rc);
     }
 }
 
@@ -3014,8 +3021,10 @@ void a2dp_source_force_3dh5(void)
     if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_3DH5); return; }
     if (s_con_handle != 0U)
     {
-        (void)hci_send_cmd(&hci_change_connection_packet_type,
-                           s_con_handle, 0x2000U);
+        const int rc = hci_send_cmd(&hci_change_connection_packet_type,
+                                    s_con_handle, 0x2000U);
+        ULOG_LITE("force 3dh5: handle=0x%04x rc=%d\n",
+                  (unsigned)s_con_handle, rc);
     }
 }
 

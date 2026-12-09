@@ -129,9 +129,10 @@ static uint8_t lhdc_highest_bits_le(uint8_t cap)
 }
 
 /* ---- 独立编码任务 + 已编码包队列 --------------------------------------
- * LHDC 编码不放在 BTstack 任务里：192k 的码率控制/FFT 会饿死 HCI，USB
- * slot 随之溢出。192k 编码任务放 CPU0；96k/48k 放 CPU1，与 Controller、
- * BTstack 同核。BTstack 只从包队列取包发送。 */
+ * LHDC 编码不放在 BTstack 任务里：码率控制/FFT 会饿死 HCI，USB slot
+ * 随之溢出。192k 码率上限收到 500 kbps 后，全部 LHDC 编码任务统一放
+ * CPU1，与 Controller、BTstack 同核；CPU0 留给 USB/控制台。
+ * BTstack 只从包队列取包发送。 */
 #define LHDC_PKT_QUEUE  8
 #define LHDC_PKT_MAX    1200
 
@@ -147,6 +148,15 @@ static volatile uint8_t s_pkt_head;
 static volatile uint8_t s_pkt_tail;
 static volatile uint8_t s_pkt_count;
 static portMUX_TYPE     s_pkt_mux = portMUX_INITIALIZER_UNLOCKED;
+
+/* A2DP 发送背压：链路忙时 avdtp_source_stream_send_media_payload_rtp
+   返回失败。以前这里直接推进 RTP 时间戳并丢掉已编码包，send_fails
+   还是 0，听感就是规律性断音。现在保留包，2 ms 后由 audio_pump 重试；
+   连续失败 20 次（约 40 ms）才丢弃并推进时间戳，避免永久卡死。 */
+#define LHDC_SEND_RETRY_MAX  20U
+static volatile uint8_t  s_send_retries;
+static volatile bool     s_send_retry_pending;
+static volatile int64_t  s_send_retry_at_us;
 
 static TaskHandle_t      s_enc_task;
 static SemaphoreHandle_t s_lhdc_lock;
@@ -174,16 +184,24 @@ void codec_lhdc_request_rate(uint8_t r){
  * 统一布局后所有档位都可用：auto 走 900，显式 1000 仍按 1000。 */
 static uint8_t lhdc_bitrate_index_for(uint32_t rate)
 {
-    (void)rate;
+    uint8_t idx;
     switch (settings()->lhdc_rate)
     {
-        case 1:  return 3;    /* 256 kbps */
-        case 2:  return 5;    /* 400 kbps */
-        case 3:  return 6;    /* 500 kbps */
-        case 5:  return 8;    /* 1000 kbps */
+        case 1:  idx = 3; break;    /* 256 kbps */
+        case 2:  idx = 5; break;    /* 400 kbps */
+        case 3:  idx = 6; break;    /* 500 kbps */
+        case 5:  idx = 8; break;    /* 1000 kbps */
         case 4:
-        default: return 7;    /* auto / 900 kbps */
+        default: idx = 7; break;    /* auto / 900 kbps */
     }
+    /* 192k/24 的链路包率只能稳定到 500 kbps（每 10 ms 一包、两帧）；
+       900/1000 需要 200 包/s，实测超出空口能力。192k 下强制 500 上限，
+       与 TUI/WebUI 的选项过滤保持一致。 */
+    if (rate >= 192000U && idx > 6U)
+    {
+        idx = 6U;
+    }
+    return idx;
 }
 
 int codec_lhdc_setting_kbps(void)
@@ -211,16 +229,10 @@ int codec_lhdc_setting_mode_kbps(void){
 }
 
 void codec_lhdc_tick(void){
-    /* LHDC 192k 的全部码率固定 CPU0；96k/48k（含 900/1000）与
-       Controller/BTstack 同在 CPU1。
-       采样率变化需要重连并在 on_configuration 重建；这里兜底处理
-       核心不一致的情况（任务不能热迁移，只能停-删-重建，handle 不变）。 */
-    if (s_enc_task != NULL) {
-        const bool isolate = (lhdc_rate_hz >= 192000U);
-        const uint8_t want_core = isolate ? 0U : 1U;
-        if (s_enc_core != want_core) {
-            lhdc_move_encoder_task(want_core, isolate ? 8U : 6U);
-        }
+    /* LHDC 全部编码任务都在 CPU1（与 Controller/BTstack 同核）。
+       这里只处理旧固件遗留的“任务仍在 CPU0”的兜底迁移。 */
+    if (s_enc_task != NULL && s_enc_core != 1U) {
+        lhdc_move_encoder_task(1U, 6U);
     }
     if (s_enc_active) {
         return;   /* 编码任务拥有 handle，由它在空闲时应用 */
@@ -586,8 +598,8 @@ static void lhdc_encoder_task(void *arg)
         audio_slot_release(slot_idx);
 
         if (rc != LHDC_FRET_SUCCESS) {
-            /* 编码失败时立即 continue 会在 192k 下把 CPU0 打满并饿死
-               USB 任务（控制台失联、音频短音）。限速记录并让出 1 tick。 */
+            /* 编码失败时立即 continue 会在 192k 下把 CPU1 打满并饿死
+               HCI/BTstack。限速记录并让出 1 tick。 */
             static uint32_t s_encode_errors;
             if ((s_encode_errors++ & 0x3FU) == 0U) {
                 ULOG_LITE("LHDC encode error %ld (rate=%lu %u-bit)\n",
@@ -707,16 +719,11 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
 
     lhdc_pkt_reset();
 
-    /* 调度分组（按协商后的实际格式自动选择，无需重启/模式）：
-       - LHDC @192k（16/24bit，所有码率）：编码任务放 CPU0，优先级 8
-         （高于 USB/控制台），单独占一个核。Controller、BTstack 与其他
-         编码都在 CPU1。
-       - LHDC 96k/48k（含 900/1000）：编码器与 Controller、BTstack
-         同在 CPU1；CPU0 只留业务任务。
-       核心变化时重建任务；同核复用。 */
-    const bool isolate = (rate >= 192000U);
-    const uint8_t want_core = isolate ? 0U : 1U;
-    const UBaseType_t want_prio = isolate ? 8U : 6U;
+    /* 192k 的码率上限已收到 500 kbps，编码负载不再需要独占 CPU0。
+       LHDC 全部编码任务与 Controller、BTstack 同在 CPU1（优先级 6），
+       CPU0 留给 USB/控制台，减少双核之间的抢占和抖动。 */
+    const uint8_t want_core = 1U;
+    const UBaseType_t want_prio = 6U;
 
     if (s_enc_task != NULL && s_enc_core != want_core) {
         s_enc_active = false;
@@ -736,9 +743,8 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
             s_enc_task = NULL;
         } else {
             s_enc_core = want_core;
-            ULOG_LITE("LHDC: encoder task on CPU%u prio %u (%s)\n",
-                   (unsigned)want_core, (unsigned)want_prio,
-                   isolate ? "LHDC 192k isolated" : "normal group");
+            ULOG_LITE("LHDC: encoder task on CPU%u prio %u (shared group)\n",
+                   (unsigned)want_core, (unsigned)want_prio);
         }
     }
     if (s_enc_task == NULL) {
@@ -856,6 +862,17 @@ int codec_lhdc_live_kbps(void){
 static int lhdc_fill(a2dp_media_sending_context_t *context) {
     if (handleLHDC == NULL) return 0;
 
+    /* 发送失败后保留同一包；到重试时间就把 ready 清 0，让
+       audio_pump 重新 request can-send-now。此期间不要取新包，
+       否则会覆盖尚未发出的 codec_storage。 */
+    if (s_send_retry_pending) {
+        if (esp_timer_get_time() >= s_send_retry_at_us) {
+            s_send_retry_pending = false;
+            context->codec_ready_to_send = 0U;
+        }
+        return 0;
+    }
+
     /* 编码任务已接管：BTstack 只从包队列取已编码包。 */
     if (s_enc_active) {
         if (context->codec_ready_to_send != 0U) {
@@ -881,6 +898,8 @@ static int lhdc_fill(a2dp_media_sending_context_t *context) {
    SUSPEND 期间积累的旧包一次性灌给控制器。 */
 static void lhdc_flush(void)
 {
+    s_send_retries = 0U;
+    s_send_retry_pending = false;
     lhdc_pkt_reset();
     media_tracker.codec_xfer_active   = 0U;
     media_tracker.codec_xfer_data     = NULL;
@@ -894,11 +913,35 @@ static void lhdc_flush(void)
 static void lhdc_send(void) {
     uint8_t num_frames = media_tracker.codec_num_frames;
 
-    src_tx_pkts++;
-    a2dp_source_stream_send_media_payload_rtp(media_tracker.avdtp_cid,
-        media_tracker.local_seid, 0, media_tracker.rtp_timestamp,
+    const uint8_t rc = a2dp_source_stream_send_media_payload_rtp(
+        media_tracker.avdtp_cid, media_tracker.local_seid, 0,
+        media_tracker.rtp_timestamp,
         &media_tracker.codec_storage[0], media_tracker.codec_storage_count);
-    media_tracker.rtp_timestamp += (uint32_t) num_frames * lhdc_frame_samples;
+
+    if (rc != 0U) {
+        a2dp_source_note_send(rc);
+        if (++s_send_retries <= LHDC_SEND_RETRY_MAX) {
+            /* ACL 忙：包、时间戳和 ready 都保持不动，2 ms 后由
+               audio_pump 的 fill 重新 request can-send-now。 */
+            s_send_retry_pending = true;
+            s_send_retry_at_us = esp_timer_get_time() + 2000;
+            return;
+        }
+        /* 连续失败：这一包不要了，时间戳照常前进，避免永久卡死。 */
+        s_send_retries = 0U;
+        s_send_retry_pending = false;
+        media_tracker.rtp_timestamp +=
+            (uint32_t)num_frames * lhdc_frame_samples;
+        media_tracker.codec_storage_count = 0U;
+        media_tracker.codec_ready_to_send = 0U;
+        media_tracker.codec_num_frames = 0U;
+        return;
+    }
+
+    s_send_retries = 0U;
+    s_send_retry_pending = false;
+    a2dp_source_note_send(0U);
+    media_tracker.rtp_timestamp += (uint32_t)num_frames * lhdc_frame_samples;
 
     media_tracker.codec_storage_count = 0;
     media_tracker.codec_ready_to_send = 0;

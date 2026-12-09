@@ -387,6 +387,7 @@ fn lhdc_enc_lossy_jump_adust_process(
         out[i + 1] = estimate;
     }
 }
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_freq_shift(
     segment: &mut SegmentSettings,
     cutoff: i32,
@@ -566,6 +567,7 @@ pub fn lhdc_enc_freq_shift(
     avg
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_freq_shift_apply_encode(
     segment: &mut SegmentSettings,
     power_of_2_tbl: &mut [i32],

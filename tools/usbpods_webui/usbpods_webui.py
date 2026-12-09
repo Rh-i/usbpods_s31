@@ -920,6 +920,9 @@ class App:
         elif field == "lhdc":
             if value not in LHDC_MODES:
                 return False, "LHDC 码率无效"
+            # 192k 只保留到 500 kbps；固件也会做同样钳制。
+            if self.slot_cfg.get("lhdc_hz") == 192000 and isinstance(value, int) and value > 500:
+                value = 500
             commands.append(f"slotcfg {slot} lhdc {value}")
         elif field == "lhdc_hz":
             if value not in LHDC_HZ_MODES:
