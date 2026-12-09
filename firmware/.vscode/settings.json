@@ -1,10 +1,17 @@
 {
   "clangd.arguments": [
+    "--background-index",
+    "--query-driver=**",
     "--compile-commands-dir=${workspaceFolder}/build"
   ],
   "idf.currentSetup": "/home/rh/.espressif/v6.1.1/esp-idf",
-  "idf.port": "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_1C:29:04:D4:C4:A2-if00",
   "idf.openOcdConfigs": [
     "board/esp32s31-builtin.cfg"
-  ]
+  ],
+  "idf.flashType": "UART",
+  "idf.monitorPort": "/dev/ttyACM0",
+  "idf.customExtraVars": {
+    "IDF_TARGET": "esp32s31"
+  },
+  "clangd.path": "/home/rh/.espressif/tools/esp-clangd/esp-21.1.3_20260408/esp-clangd/bin/clangd"
 }
