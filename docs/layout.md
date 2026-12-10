@@ -39,6 +39,7 @@ third_party/           BTstack 子模块、FDK-AAC、ldacBT、lhdcv5
 ```sh
 git submodule update --init --recursive
 rustup target add riscv32imafc-unknown-none-elf
+cp tools/env/env_idf.example.sh tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
 . tools/env/env_idf.sh
 idf.py set-target esp32s31
 idf.py build

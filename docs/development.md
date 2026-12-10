@@ -91,7 +91,8 @@ command -v pw-cli pw-metadata wpctl
 3. 先生成一次编译数据库：
 
    ```sh
-   . tools/env/env_idf.sh        # 或自行 export IDF_PATH / source export.sh
+   cp tools/env/env_idf.example.sh tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
+   . tools/env/env_idf.sh
    idf.py set-target esp32s31
    idf.py build
    ```
@@ -113,6 +114,7 @@ command -v pw-cli pw-metadata wpctl
 ```sh
 git submodule update --init --recursive
 rustup target add riscv32imafc-unknown-none-elf
+cp tools/env/env_idf.example.sh tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
 . tools/env/env_idf.sh
 idf.py set-target esp32s31
 idf.py build

@@ -28,7 +28,8 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 ```sh
 git submodule update --init --recursive
 rustup target add riscv32imafc-unknown-none-elf
-. tools/env/env_idf.sh        # 或自行 export IDF_PATH 并 source export.sh
+cp tools/env/env_idf.example.sh tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
+. tools/env/env_idf.sh
 idf.py set-target esp32s31
 idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
@@ -162,6 +163,8 @@ root with ESP-IDF 6.1.x:
 
 ```sh
 git submodule update --init --recursive
+rustup target add riscv32imafc-unknown-none-elf
+cp tools/env/env_idf.example.sh tools/env/env_idf.sh
 . tools/env/env_idf.sh
 idf.py set-target esp32s31
 idf.py build
