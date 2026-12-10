@@ -13,5 +13,11 @@
   "idf.flashType": "UART",
   "idf.customExtraVars": {
     "IDF_TARGET": "esp32s31"
-  }
+  },
+  // CMake Tools 不是本工程的构建入口；ESP-IDF 扩展/ idf.py 才是。
+  "cmake.configureOnOpen": false,
+  "cmake.automaticReconfigure": false,
+  "cmake.configureOnEdit": false,
+  "cmake.useCMakePresets": "never",
+  "cmake.buildDirectory": "${workspaceFolder}/.cmake-tools"
 }

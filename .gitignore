@@ -99,3 +99,6 @@ env_idf.sh
 /hw_profile.json
 /.usbpods_defaults.sha256
 /sdkconfig.defaults.local
+
+# VS Code CMake Tools must not share the ESP-IDF build directory
+/.cmake-tools/

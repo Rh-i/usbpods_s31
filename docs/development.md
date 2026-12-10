@@ -4,13 +4,13 @@
 
 ## 1. 必需工具
 
-| 工具 | 版本/说明 |
-|---|---|
-| ESP-IDF | 6.1.x；`IDF_PATH` 指向其 checkout |
-| Python | 3.10+（WebUI/TUI/生成脚本）；ESP-IDF 自带 Python 也可 |
-| Rust | `cargo` 在 PATH；`rustup target add riscv32imafc-unknown-none-elf` |
-| Git | 支持 submodule；克隆用 `git clone --recursive` |
-| 串口驱动 | Linux 用内核 cdc_acm；Windows 用系统 usbser / Espressif USB-JTAG 驱动 |
+| 工具                    | 版本/说明                                                                   |
+| ----------------------- | --------------------------------------------------------------------------- |
+| ESP-IDF                 | 6.1.x；`IDF_PATH` 指向其 checkout                                         |
+| Python                  | 3.10+（WebUI/TUI/生成脚本）；ESP-IDF 自带 Python 也可                       |
+| Rust                    | `cargo` 在 PATH；`rustup target add riscv32imafc-unknown-none-elf`      |
+| Git                     | 支持 submodule；克隆用 `git clone --recursive`                            |
+| 串口驱动                | Linux 用内核 cdc_acm；Windows 用系统 usbser / Espressif USB-JTAG 驱动       |
 | PipeWire（Linux，可选） | TUI/WebUI 的主机格式切换与音量同步使用 `pw-cli`/`pw-metadata`/`wpctl` |
 
 一次性准备：
@@ -72,14 +72,12 @@ command -v pw-cli pw-metadata wpctl
   ```powershell
   rustup target add riscv32imafc-unknown-none-elf
   ```
-
 - USB Serial/JTAG 调试口（`303a:1001`）通常由 Windows 自动识别；设备管理器出现未知设备时，用 ESP-IDF 安装器附带的 Espressif USB-JTAG 驱动安装。产品 CDC（`cafe:7015`）使用系统 `usbser.sys`，正常会自动分配 `COMx`。
 - 运行 WebUI 不需要管理员权限，也不需要 pyserial / windows-curses：
 
   ```powershell
   py tools\usbpods_webui\usbpods_webui.py
   ```
-
 - 如果使用 TUI，需要 `py -m pip install -r tools\usbpods_tui\requirements.txt`（pyserial + windows-curses）。
 - 串口被别的程序占用（厂商工具、旧 WebUI/TUI）时，先关闭占用者。`--list` 可以查看当前 COM 口，`--port COM5` 可手动指定。
 - 浏览器 WebUI 默认只监听 `127.0.0.1:8765`；需要局域网访问时才用 `--listen 0.0.0.0`，并自行确认防火墙规则。
@@ -95,7 +93,6 @@ command -v pw-cli pw-metadata wpctl
    . tools/env/env_idf.sh
    idf.py build
    ```
-
 4. 生成 clangd 配置（不同机器工具链版本不同，`.clangd` 不提交）：
 
    ```sh
@@ -154,23 +151,24 @@ idf.py reconfigure
 
 以下内容由开发者本机生成或因人而异，已在 `.gitignore` 中忽略：
 
-| 路径/文件 | 原因 |
-|---|---|
-| `build/` | ESP-IDF 构建产物 |
-| `managed_components/` | 组件管理器按 `dependencies.lock` 生成 |
-| `sdkconfig`、`sdkconfig.old` | 可抛弃的生成配置；共享默认值在 `sdkconfig.defaults*` |
-| `hw_profile.json`、`.usbpods_defaults.sha256` | 由检测脚本/CMake 生成的本机硬件 profile 与 defaults 哈希 |
-| `target_override.cmake` | 仅由 `tools/target_switch.py` 在显式切换目标后生成 |
-| `sdkconfig.defaults.local` | 本机非关键配置覆盖 |
-| `.clangd` | 由 `tools/env/gen_clangd.py` 按本机工具链生成 |
-| `tools/env/env_idf.sh` | 本机 ESP-IDF 路径；模板是 `env_idf.example.sh` |
-| `.vscode/settings.json`、`.vscode/settings.local.json`、`.vscode/*.local.json` | 本机 IDE/ESP-IDF 扩展写入的路径和串口 |
-| `.cache/`、`__pycache__/`、`*.pyc` | 语言服务器/Python 缓存 |
-| `third_party/lhdcv5/target/` | Rust 构建产物 |
-| `.idea/`、`CMakeUserPresets.json` | 其他 IDE 的本机配置 |
+| 路径/文件                                                                            | 原因                                                     |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| `build/`                                                                           | ESP-IDF 构建产物                                         |
+| `managed_components/`                                                              | 组件管理器按 `dependencies.lock` 生成                  |
+| `sdkconfig`、`sdkconfig.old`                                                     | 可抛弃的生成配置；共享默认值在 `sdkconfig.defaults*`   |
+| `hw_profile.json`、`.usbpods_defaults.sha256`                                    | 由检测脚本/CMake 生成的本机硬件 profile 与 defaults 哈希 |
+| `target_override.cmake`                                                            | 仅由 `tools/target_switch.py` 在显式切换目标后生成     |
+| `sdkconfig.defaults.local`                                                         | 本机非关键配置覆盖                                       |
+| `.clangd`                                                                          | 由 `tools/env/gen_clangd.py` 按本机工具链生成          |
+| `tools/env/env_idf.sh`                                                             | 本机 ESP-IDF 路径；模板是 `env_idf.example.sh`         |
+| `.vscode/settings.json`、`.vscode/settings.local.json`、`.vscode/*.local.json` | 本机 IDE/ESP-IDF 扩展写入的路径和串口                    |
+| `.cache/`、`__pycache__/`、`*.pyc`                                             | 语言服务器/Python 缓存                                   |
+| `third_party/lhdcv5/target/`                                                       | Rust 构建产物                                            |
+| `.idea/`、`CMakeUserPresets.json`                                                | 其他 IDE 的本机配置                                      |
 
 ## 7. 常见问题
 
+- **CMakeLists 报 `include could not find ... /tools/cmake/project.cmake` 或 `/tools/cmake/toolchain.cmake`**：这是 VS Code 的 **CMake Tools** 在使用系统 CMake 配置 ESP-IDF 工程，进程环境里没有 `IDF_PATH`。本工程只由 ESP-IDF 扩展/`idf.py` 配置；工作区已设置 `cmake.configureOnOpen=false`、`cmake.automaticReconfigure=false`，并把 CMake Tools 的构建目录隔离到 `.cmake-tools/`。如果仍弹出，请在扩展面板里对 CMake Tools 选择“禁用（工作区）”，然后 Reload Window。不要用 CMake Tools 的 Configure/Build 按钮。
 - **`cargo` 未找到**：确认 Rust 安装并把 `~/.cargo/bin` 加入 PATH；ESP-IDF 构建的 LHDC 组件会调用 `cargo`。
 - **组件管理器下载失败**：需要网络访问 ESP Registry；`dependencies.lock` 固定版本，可重复构建。
 - **clangd 大量红波浪线**：先完整构建一次生成 `build/compile_commands.json`，再执行 `gen_clangd.py`；确认 VS Code 打开的是仓库根。
