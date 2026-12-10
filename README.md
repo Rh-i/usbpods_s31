@@ -28,15 +28,15 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 ```sh
 git submodule update --init --recursive
 rustup target add riscv32imafc-unknown-none-elf
-export IDF_PATH=/path/to/esp-idf
-. "$IDF_PATH/export.sh"
-cd firmware
+. tools/env/env_idf.sh        # 或自行 export IDF_PATH 并 source export.sh
 idf.py set-target esp32s31
 idf.py build
-idf.py -p /dev/ttyACM0 flash
+idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-`tools/env/env_idf.example.sh` 是可移植的环境脚本示例。本机的 `tools/env/env_idf.sh` 已被 `.gitignore` 忽略。
+仓库根目录就是 ESP-IDF 工程根，VS Code 的 ESP-IDF 扩展直接打开仓库根（不需要进入子目录）。`tools/env/env_idf.example.sh` 是可移植的环境脚本模板；本机的 `tools/env/env_idf.sh` 已被 `.gitignore` 忽略。
+
+串口权限（Linux 的 `dialout`/`uucp`/udev）、Windows 工具链、VS Code/clangd 生成和所有“每台机器不同、不要提交”的配置见 [docs/development.md](docs/development.md)。
 
 调试口是 USB Serial/JTAG（`303a:1001`）。产品 USB 是 `cafe:7015`，承载 UAC2、CDC 和 HID。
 
@@ -92,9 +92,10 @@ Windows 上没有 PipeWire：TUI 不会自动切主机格式，会按 `EVT USBRE
 ## 目录
 
 ```text
-firmware/  ESP-IDF 工程：main、components、src、third_party
-docs/      当前目录/布局/测试文档；历史资料在 docs/old/
-tools/     Linux TUI 和环境脚本
+CMakeLists.txt / main/ / components/ / src/ / third_party/   ESP-IDF 工程根
+partitions.csv, sdkconfig.defaults*, dependencies.lock       构建配置
+docs/      当前目录/布局/开发环境/测试文档；历史资料在 docs/old/
+tools/     WebUI、curses TUI、环境脚本、udev 规则
 LICENSES/  许可文本和第三方声明
 ```
 
@@ -155,14 +156,13 @@ The TUI reports the
 active PipeWire LHDC/LDAC accept per-slot manual sample rate and bit depth.
 SBC/AAC/AAC-ELD take 48 kHz/16-bit from USB and resample internally when the
 headset needs 44.1 kHz. No automatic host-source detection.
-A Linux curses TUI handles scanning, pairing, four slots, per-slot codec and TX
-settings, and volume. Build with ESP-IDF 6.1.x:
+A zero-dependency browser WebUI and a curses TUI handle scanning, pairing,
+four slots, per-slot codec and TX settings, and volume. Build at the repository
+root with ESP-IDF 6.1.x:
 
 ```sh
 git submodule update --init --recursive
-export IDF_PATH=/path/to/esp-idf
-. "$IDF_PATH/export.sh"
-cd firmware
+. tools/env/env_idf.sh
 idf.py set-target esp32s31
 idf.py build
 ```

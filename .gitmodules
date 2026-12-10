@@ -1,9 +1,9 @@
 [submodule "third_party/btstack"]
-	path = firmware/third_party/btstack
+	path = third_party/btstack
 	url = https://github.com/bluekitchen/btstack.git
-[submodule "firmware/third_party/fdk-aac"]
-	path = firmware/third_party/fdk-aac
+[submodule "third_party/fdk-aac"]
+	path = third_party/fdk-aac
 	url = https://github.com/mstorsjo/fdk-aac.git
-[submodule "firmware/third_party/ldacBT"]
-	path = firmware/third_party/ldacBT
+[submodule "third_party/ldacBT"]
+	path = third_party/ldacBT
 	url = https://github.com/EHfive/ldacBT.git
