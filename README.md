@@ -2,7 +2,9 @@
 
 ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通过 A2DP Source 把音频送到一副耳机。
 
-当前发布：**v1.0.3**。
+当前发布：**v1.0.4**。
+
+> v1.0.4：隔离 VS Code 的 CMake Tools，避免它用系统 CMake 在没有 `IDF_PATH` 的情况下配置本工程。v1.0.3 的 target/config 锁、N16R32/N32R16V 支持和换模组流程保持不变。
 
 > **换模组前必读**：[docs/development.md](docs/development.md) 的「5.1 目标与配置锁定」。
 > N16R32（16 MB Flash + 32 MB PSRAM）和 N32R16V（32 MB Flash + 16 MB PSRAM）的 Flash 配置不同。
