@@ -2,9 +2,16 @@
 
 ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通过 A2DP Source 把音频送到一副耳机。
 
+当前发布：**v1.0.3**。
+
+> **换模组前必读**：[docs/development.md](docs/development.md) 的「5.1 目标与配置锁定」。
+> N16R32（16 MB Flash + 32 MB PSRAM）和 N32R16V（32 MB Flash + 16 MB PSRAM）的 Flash 配置不同。
+> 不要手动改 menuconfig，也不要用 ESP-IDF 扩展的 Set Target；先运行 `tools/hw_detect.py`，
+> 再执行 `idf.py reconfigure`，随后正常 Build/Flash。
+
 ## 主要功能
 
-- ESP32-S31-WROOM-3，双核 RISC-V，USB High Speed，16 MB PSRAM，32 MB Flash
+- ESP32-S31-WROOM-3（N16R32），双核 RISC-V，USB High Speed，16 MB Flash，32 MB PSRAM
 - BTstack A2DP Source，BR/EDR
 - SBC、AAC-LC、Apple AAC-ELD、LDAC 330/660/990
 - LHDC V5：256/400/500/900/1000 kbps；192k/24 支持 900/1000（全部编码在 CPU1，高负载）
@@ -30,7 +37,6 @@ git submodule update --init --recursive
 rustup target add riscv32imafc-unknown-none-elf
 cp tools/env/env_idf.example.sh tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
 . tools/env/env_idf.sh
-idf.py set-target esp32s31
 idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```

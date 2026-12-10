@@ -1,0 +1,20 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "Default (development)",
+      "description": "Standard build: build/ and sdkconfig at the project root",
+      "binaryDir": "build",
+      "cacheVariables": {
+        "SDKCONFIG": "${sourceDir}/sdkconfig",
+        "IDF_TARGET": "esp32s31"
+      }
+    }
+  ]
+}

@@ -93,7 +93,6 @@ command -v pw-cli pw-metadata wpctl
    ```sh
    cp tools/env/env_idf.example.sh tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
    . tools/env/env_idf.sh
-   idf.py set-target esp32s31
    idf.py build
    ```
 
@@ -105,7 +104,9 @@ command -v pw-cli pw-metadata wpctl
    IDF_TOOLS_PATH=/opt/esp/tools python3 tools/env/gen_clangd.py
    ```
 
-.vscode/settings.json` 不提交（已忽略），因为 ESP-IDF 扩展会往里面写本机路径。仓库提供 `.vscode/settings.example.json`，复制成 `.vscode/settings.json` 使用；`idf.currentSetup`、`idf.espIdfPath`、`idf.toolsPath`、`idf.pythonBinPath`、`idf.port`、`idf.monitorPort`、`clangd.path` 等请放到 VS Code 用户设置（User Settings），不要提交。
+`.vscode/settings.json` 不提交（已忽略），因为 ESP-IDF 扩展会往里面写本机路径。仓库提供 `.vscode/settings.example.json`，复制成 `.vscode/settings.json` 使用；`idf.currentSetup`、`idf.espIdfPath`、`idf.toolsPath`、`idf.pythonBinPath`、`idf.port`、`idf.monitorPort`、`clangd.path` 等请放到 VS Code 用户设置（User Settings），不要提交。
+
+仓库根目录的 `CMakePresets.json` 固定了一个 `default` 配置，构建目录是 `build/`，`sdkconfig` 在根目录。ESP-IDF 6.1 的 `idf.py` 和 VS Code ESP-IDF 扩展会自动使用它，因此扩展的 Build/Flash 与命令行构建保持一致。不要用扩展里 “Create starter presets” 生成的模板；那种模板把 `sdkconfig` 放到 `build/default/`，而扩展又同时传 `-B build`，会导致 `kconfgen` 找不到 `build/default/sdkconfig`。需要个人配置时用被忽略的 `CMakeUserPresets.json`。
 
 ## 5. 构建与烧录
 
@@ -116,12 +117,38 @@ git submodule update --init --recursive
 rustup target add riscv32imafc-unknown-none-elf
 cp tools/env/env_idf.example.sh tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
 . tools/env/env_idf.sh
-idf.py set-target esp32s31
 idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
 Windows 把端口换成 `-p COM5`。产品口和调试口的区别见 2.2。
+
+### 5.1 目标与配置锁定
+
+顶层 `CMakeLists.txt` 把 `IDF_TARGET` 锁为 `esp32s31`。普通 Build/Flash/Debug 不需要额外操作；扩展的 Set Target 或 `idf.py set-target` 切到别的芯片会在改名 `sdkconfig` 之前被拒绝。确实需要切换时，在 ESP-IDF 终端运行：
+
+```sh
+python3 tools/target_switch.py <target>   # 按提示键入目标名确认
+python3 tools/target_switch.py esp32s31   # 恢复锁定
+```
+
+脚本会创建/删除根目录的 `target_override.cmake`（已忽略）。切换后扩展的 Build/Flash/Debug 直接使用新目标。
+
+Flash 容量由 `hw_profile.json` 决定（不存在时保守使用 16 MB）。首次连接板子或换模组后运行：
+
+```sh
+python3 tools/hw_detect.py --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*-if00
+# 没有板子/CI 时手动选择：
+python3 tools/hw_detect.py --profile N16R32
+python3 tools/hw_detect.py --profile N32R16V
+idf.py reconfigure
+```
+
+`cmake/verify_locked_config.cmake` 在每次 Build 时校验 `IDF_TARGET`、Flash、PSRAM、BT 和分区表关键项；`sdkconfig` 被 menuconfig 改坏时会直接失败。`sdkconfig.defaults*` 或 profile 变化时，旧 `sdkconfig` 会被自动删除并从 defaults 重建。PSRAM 容量由运行时探测，不需要按模组配置。
+
+不要设置 VS Code 的 `idf.sdkconfigDefaults`；defaults 链由 `CMakeLists.txt` 固定。个人非关键配置写 `sdkconfig.defaults.local`（已忽略）。`hw_detect.py` 会通过 esptool 复位芯片，运行前先关掉正在使用的 monitor/WebUI，端口优先用 `/dev/serial/by-id/` 下的调试口。
+
+不建议在每次 Build 时自动探测：扩展 Build 不保证把 `idf.port` 传给 CMake，而且探测会复位板子。确实需要时可加 `-DUSBPODS_HW_AUTODETECT=ON`；失败会回退到 16 MB 保守 profile。
 
 ## 6. 不提交的内容
 
@@ -131,7 +158,10 @@ Windows 把端口换成 `-p COM5`。产品口和调试口的区别见 2.2。
 |---|---|
 | `build/` | ESP-IDF 构建产物 |
 | `managed_components/` | 组件管理器按 `dependencies.lock` 生成 |
-| `sdkconfig`、`sdkconfig.old` | 每台机器的 menuconfig 结果；共享默认值在 `sdkconfig.defaults*` |
+| `sdkconfig`、`sdkconfig.old` | 可抛弃的生成配置；共享默认值在 `sdkconfig.defaults*` |
+| `hw_profile.json`、`.usbpods_defaults.sha256` | 由检测脚本/CMake 生成的本机硬件 profile 与 defaults 哈希 |
+| `target_override.cmake` | 仅由 `tools/target_switch.py` 在显式切换目标后生成 |
+| `sdkconfig.defaults.local` | 本机非关键配置覆盖 |
 | `.clangd` | 由 `tools/env/gen_clangd.py` 按本机工具链生成 |
 | `tools/env/env_idf.sh` | 本机 ESP-IDF 路径；模板是 `env_idf.example.sh` |
 | `.vscode/settings.json`、`.vscode/settings.local.json`、`.vscode/*.local.json` | 本机 IDE/ESP-IDF 扩展写入的路径和串口 |

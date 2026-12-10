@@ -93,3 +93,9 @@ CMakeUserPresets.json
 
 # local ESP-IDF environment
 env_idf.sh
+
+# USBPods locked-config generated inputs
+/target_override.cmake
+/hw_profile.json
+/.usbpods_defaults.sha256
+/sdkconfig.defaults.local
