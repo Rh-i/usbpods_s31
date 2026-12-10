@@ -24,11 +24,12 @@
 class BspLed final
 {
 public:
-  /** WS2812 配置 */
+  /** WS2812 配置。两路数据引脚驱动相同的颜色，兼容不同板子的 LED 引脚。 */
   struct Config
   {
-    int      gpio_num      = -1;                 ///< 数据引脚
-    uint32_t max_leds      = 1U;                 ///< 灯珠数量
+    int      gpio_num      = -1;                 ///< 主数据引脚
+    int      gpio_num_alt  = -1;                 ///< 第二数据引脚；-1 表示不启用
+    uint32_t max_leds      = 1U;                 ///< 每路灯珠数量
     uint32_t resolution_hz = 10U * 1000U * 1000U; ///< RMT 分辨率，WS2812 用 10 MHz
   };
 
@@ -61,8 +62,11 @@ public:
   Status off();
 
 private:
-  led_strip_handle_t _strip    = nullptr;
-  uint32_t           _max_leds = 0U;
+  static constexpr uint8_t kMaxStrips = 2U;
+
+  led_strip_handle_t _strips[kMaxStrips] = {};
+  uint8_t            _strip_count        = 0U;
+  uint32_t           _max_leds           = 0U;
 };
 
 #endif /* __USBPODS_BSP_LED_HPP__ */

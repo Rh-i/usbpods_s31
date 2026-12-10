@@ -19,6 +19,7 @@
 #include "tusb.h"
 #include "usb_descriptors.h"
 
+#include "esp_err.h"
 #include "esp_log.h"
 #include "esp_private/usb_phy.h"
 #include "device/usb/usb_serial.h"
@@ -104,9 +105,10 @@ int usb_device_init(void)
         .otg_speed  = USB_PHY_SPEED_HIGH,
     };
 
-    if (usb_new_phy(&phy_conf, &s_phy) != ESP_OK)
+    const esp_err_t phy_err = usb_new_phy(&phy_conf, &s_phy);
+    if (phy_err != ESP_OK)
     {
-        ESP_LOGE(TAG, "usb_new_phy failed");
+        ESP_LOGE(TAG, "usb_new_phy failed: %s", esp_err_to_name(phy_err));
         return -1;
     }
 

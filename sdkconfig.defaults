@@ -4,13 +4,16 @@ CONFIG_FREERTOS_ISR_STACKSIZE=4096
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 
-# ---- 分区：32 MB Flash，factory 4 MB + nvs + coredump + storage ----
+# ---- 分区：16 MB Flash 上限，factory 4 MB + nvs + coredump + storage ----
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
+# ---- 双核 S31：保持双核，避免被 menuconfig 改成单核 ----
+# CONFIG_FREERTOS_UNICORE is not set
+
 # ---- 崩溃取证 ----
+# ESP-IDF 6.1 起 coredump 固定使用 ELF 格式，不再提供数据格式选项。
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
-CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 
 # ---- CPU 双核占用率（idle run-time counter，ESP_TIMER 1 MHz）----
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y

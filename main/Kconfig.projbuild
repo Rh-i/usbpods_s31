@@ -1,12 +1,22 @@
 menu "USBPods S31 Board"
 
     config USBPODS_LED_GPIO
-        int "WS2812 GPIO number"
+        int "Primary WS2812 GPIO number"
         range 0 62
         default 37
         help
-            GPIO connected to the on-board WS2812. The S31 Korvo board uses
-            GPIO37; the S31 function core board uses GPIO60.
+            GPIO connected to the on-board WS2812. The status task drives this
+            pin and USBPODS_LED_GPIO_ALT together, so one firmware can light
+            either board's LED.
+
+    config USBPODS_LED_GPIO_ALT
+        int "Second WS2812 GPIO number (-1 disables)"
+        range -1 62
+        default 19
+        help
+            Optional second WS2812 data pin, driven with the same color as the
+            primary. The current S31 board uses GPIO19; the older board uses
+            GPIO37. Set to -1 to disable the second output.
 
     config USBPODS_LED_COUNT
         int "WS2812 pixel count"

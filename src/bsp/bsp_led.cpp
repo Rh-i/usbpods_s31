@@ -12,35 +12,60 @@ namespace
 
 const char *TAG = "bsp_led";
 
-/** @brief 把 esp_err_t 收敛成库内 Status，避免上层直接依赖 ESP-IDF 错误码 */
-Status from_esp_err(esp_err_t err)
-{
-  return (err == ESP_OK) ? Status::OK : Status::IO_ERROR;
-}
-
 } // namespace
 
 Status BspLed::init(const Config &cfg)
 {
+  _strip_count = 0U;
+  _max_leds    = 0U;
+  for (uint8_t i = 0U; i < kMaxStrips; ++i)
+  {
+    _strips[i] = nullptr;
+  }
+
   if (cfg.gpio_num < 0 || cfg.max_leds == 0U)
   {
     return Status::BAD_ARG;
   }
 
-  led_strip_config_t strip_config   = {};
-  strip_config.strip_gpio_num       = cfg.gpio_num;
-  strip_config.max_leds             = cfg.max_leds;
-  strip_config.led_model            = LED_MODEL_WS2812;
-
-  led_strip_rmt_config_t rmt_config = {};
-  rmt_config.resolution_hz          = cfg.resolution_hz;
-  rmt_config.flags.with_dma         = false;
-
-  const esp_err_t err = led_strip_new_rmt_device(&strip_config, &rmt_config, &_strip);
-  if (err != ESP_OK)
+  const int gpios[kMaxStrips] = {cfg.gpio_num, cfg.gpio_num_alt};
+  for (uint8_t i = 0U; i < kMaxStrips; ++i)
   {
-    ESP_LOGE(TAG, "RMT init failed on GPIO%d: %s", cfg.gpio_num, esp_err_to_name(err));
-    _strip = nullptr;
+    const int gpio = gpios[i];
+    if (gpio < 0)
+    {
+      continue;
+    }
+    if (i > 0U && gpio == cfg.gpio_num)
+    {
+      ESP_LOGW(TAG, "second WS2812 GPIO%d duplicates the primary pin; skipped", gpio);
+      continue;
+    }
+
+    led_strip_config_t strip_config = {};
+    strip_config.strip_gpio_num     = gpio;
+    strip_config.max_leds           = cfg.max_leds;
+    strip_config.led_model          = LED_MODEL_WS2812;
+
+    led_strip_rmt_config_t rmt_config = {};
+    rmt_config.resolution_hz          = cfg.resolution_hz;
+    rmt_config.flags.with_dma         = false;
+
+    led_strip_handle_t strip = nullptr;
+    const esp_err_t err = led_strip_new_rmt_device(&strip_config, &rmt_config, &strip);
+    if (err != ESP_OK)
+    {
+      ESP_LOGE(TAG, "RMT init failed on GPIO%d: %s", gpio, esp_err_to_name(err));
+      continue;
+    }
+
+    ESP_LOGI(TAG, "RMT ready on GPIO%d", gpio);
+    _strips[_strip_count++] = strip;
+  }
+
+  if (_strip_count == 0U)
+  {
+    ESP_LOGE(TAG, "no WS2812 initialized (primary GPIO%d)", cfg.gpio_num);
     return Status::IO_ERROR;
   }
 
@@ -50,7 +75,7 @@ Status BspLed::init(const Config &cfg)
 
 Status BspLed::set_rgb(uint32_t index, uint8_t red, uint8_t green, uint8_t blue)
 {
-  if (_strip == nullptr)
+  if (_strip_count == 0U)
   {
     return Status::NOT_INIT;
   }
@@ -58,41 +83,73 @@ Status BspLed::set_rgb(uint32_t index, uint8_t red, uint8_t green, uint8_t blue)
   {
     return Status::BAD_ARG;
   }
-  return from_esp_err(led_strip_set_pixel(_strip, index, red, green, blue));
+
+  Status status = Status::OK;
+  for (uint8_t i = 0U; i < _strip_count; ++i)
+  {
+    if (led_strip_set_pixel(_strips[i], index, red, green, blue) != ESP_OK &&
+        status == Status::OK)
+    {
+      status = Status::IO_ERROR;
+    }
+  }
+  return status;
 }
 
 Status BspLed::fill(uint8_t red, uint8_t green, uint8_t blue)
 {
-  if (_strip == nullptr)
+  if (_strip_count == 0U)
   {
     return Status::NOT_INIT;
   }
 
-  for (uint32_t index = 0U; index < _max_leds; ++index)
+  Status status = Status::OK;
+  for (uint8_t i = 0U; i < _strip_count; ++i)
   {
-    const Status status = set_rgb(index, red, green, blue);
-    if (status != Status::OK)
+    for (uint32_t index = 0U; index < _max_leds; ++index)
     {
-      return status;
+      if (led_strip_set_pixel(_strips[i], index, red, green, blue) != ESP_OK &&
+          status == Status::OK)
+      {
+        status = Status::IO_ERROR;
+      }
     }
   }
-  return Status::OK;
+  return status;
 }
 
 Status BspLed::refresh()
 {
-  if (_strip == nullptr)
+  if (_strip_count == 0U)
   {
     return Status::NOT_INIT;
   }
-  return from_esp_err(led_strip_refresh(_strip));
+
+  Status status = Status::OK;
+  for (uint8_t i = 0U; i < _strip_count; ++i)
+  {
+    if (led_strip_refresh(_strips[i]) != ESP_OK && status == Status::OK)
+    {
+      status = Status::IO_ERROR;
+    }
+  }
+  return status;
 }
 
 Status BspLed::off()
 {
-  if (_strip == nullptr)
+  if (_strip_count == 0U)
   {
     return Status::NOT_INIT;
   }
-  return from_esp_err(led_strip_clear(_strip));
+
+  Status status = Status::OK;
+  for (uint8_t i = 0U; i < _strip_count; ++i)
+  {
+    if (led_strip_clear(_strips[i]) != ESP_OK && status == Status::OK)
+    {
+      status = Status::IO_ERROR;
+    }
+  }
+  return status;
 }

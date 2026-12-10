@@ -22,18 +22,23 @@ Status board_init(void)
 {
   BspLed::Config led_config = {};
   led_config.gpio_num       = CONFIG_USBPODS_LED_GPIO;
+  led_config.gpio_num_alt   = CONFIG_USBPODS_LED_GPIO_ALT;
   led_config.max_leds       = CONFIG_USBPODS_LED_COUNT;
 
-  const Status status = bsp_led.init(led_config);
-  if (status != Status::OK)
+  /* LED 只用于状态显示，初始化失败不能阻断 USB 声卡和蓝牙启动。 */
+  const Status led_status = bsp_led.init(led_config);
+  if (led_status != Status::OK)
   {
-    ESP_LOGE(TAG, "WS2812 init failed on GPIO%d (status=%d)",
-             led_config.gpio_num, static_cast<int>(status));
-    return status;
+    ESP_LOGW(TAG, "WS2812 unavailable on GPIO%d/GPIO%d (status=%d); continuing",
+             led_config.gpio_num, led_config.gpio_num_alt,
+             static_cast<int>(led_status));
   }
-
-  ESP_LOGI(TAG, "WS2812 ready on GPIO%d, %u pixel(s)",
-           led_config.gpio_num, static_cast<unsigned>(led_config.max_leds));
+  else
+  {
+    ESP_LOGI(TAG, "WS2812 ready on GPIO%d + GPIO%d, %u pixel(s) each",
+             led_config.gpio_num, led_config.gpio_num_alt,
+             static_cast<unsigned>(led_config.max_leds));
+  }
 
   if (usb_device_init() != 0)
   {
