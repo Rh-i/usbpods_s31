@@ -655,10 +655,22 @@ static int find_remote_seid(uint8_t seid)
 
 void set_next_capablity_and_start_stream(void)
 {
-    /* 先把当前编码清掉：如果下面的 configure 全部失败，状态里不能再
-       留着一个“看起来已选中”的编码，否则 TUI/status 会显示 codec=X
-       而实际没有流。 */
-    cur_codec = CODEC_ID_NONE;
+    /* The shared codec packet pool is exclusive.  This function is also
+       used for media reopen and SET_CONFIGURATION-reject fallback, where
+       the old encoder task may still be alive and still own the pool.
+       Release it before selecting a different codec; release() is
+       idempotent and also clears any partial configuration. */
+    const uint8_t prev_codec = cur_codec;
+    if (prev_codec != CODEC_ID_NONE)
+    {
+        const codec_ops_t *old_ops = codec_by_id(prev_codec);
+        if (old_ops != NULL && old_ops->release != NULL)
+        {
+            old_ops->release();
+        }
+        cur_codec = CODEC_ID_NONE;
+    }
+
     for (int i = 0; codec_registry[i] != NULL; ++i)
     {
         const codec_ops_t *ops = codec_registry[i];
@@ -681,6 +693,15 @@ void set_next_capablity_and_start_stream(void)
         {
             return;
         }
+
+        /* configure() failed.  Release any partial state before trying the
+           next codec so the pool cannot stay owned by a failed attempt. */
+        const codec_ops_t *failed_ops = codec_by_id(ops->id);
+        if (failed_ops != NULL && failed_ops->release != NULL)
+        {
+            failed_ops->release();
+        }
+        cur_codec = CODEC_ID_NONE;
     }
 
     cur_codec = CODEC_ID_NONE;

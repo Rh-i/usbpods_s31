@@ -10,6 +10,7 @@
 #include "device/usb/usb_serial.h"
 #include "service/settings/pair_slots.h"
 
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -175,9 +176,25 @@ bool parse_mac(const char *text, uint8_t mac[6])
    不进入音频热路径。阻塞 console 任务约 1 秒。 */
 void console_print_tasks(void)
 {
-    static TaskStatus_t before[32];
-    static TaskStatus_t after[32];
-    const UBaseType_t max_tasks = (UBaseType_t)(sizeof(before) / sizeof(before[0]));
+    /* Two snapshots are only needed while the command runs.  Keeping them
+       out of .bss saves 2,304 B of internal SRAM; prefer PSRAM so the
+       diagnostic does not perturb the internal heap it reports on. */
+    const UBaseType_t max_tasks = 32;
+    const size_t snap_bytes = 2U * max_tasks * sizeof(TaskStatus_t);
+    TaskStatus_t *snap = heap_caps_malloc(
+        snap_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (snap == NULL)
+    {
+        snap = heap_caps_malloc(
+            snap_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (snap == NULL)
+    {
+        console_printf("tasks: out of memory\r\n");
+        return;
+    }
+    TaskStatus_t *before = snap;
+    TaskStatus_t *after = snap + max_tasks;
     const UBaseType_t n1 = uxTaskGetSystemState(before, max_tasks, NULL);
     const int64_t t0 = esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -216,5 +233,6 @@ void console_print_tasks(void)
                        (unsigned long)cpu,
                        (unsigned)after[i].usStackHighWaterMark);
     }
+    heap_caps_free(snap);
 }
 

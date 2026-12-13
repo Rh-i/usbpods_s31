@@ -16,6 +16,7 @@
 
 #include "codec.h"
 #include "codec_fdk.h"
+#include "codec_pkt_pool.h"
 #include "service/log/usbpods_log.h"
 #include "service/mode/bt_core_mode.h"
 #include "../a2dp_engine.h"
@@ -47,7 +48,7 @@ typedef struct
     uint8_t  data[ELD_PKT_MAX];
 } eld_pkt_t;
 
-static eld_pkt_t        s_eld_pkts[ELD_PKT_QUEUE];
+static eld_pkt_t        *s_eld_pkts;
 static volatile uint8_t s_eld_head;
 static volatile uint8_t s_eld_tail;
 static volatile uint8_t s_eld_count;
@@ -69,7 +70,7 @@ static eld_pkt_t *eld_pkt_peek(void)
 {
     eld_pkt_t *pkt = NULL;
     taskENTER_CRITICAL(&s_eld_mux);
-    if (s_eld_count > 0U)
+    if (s_eld_pkts != NULL && s_eld_count > 0U)
     {
         pkt = &s_eld_pkts[s_eld_tail];
     }
@@ -91,7 +92,7 @@ static void eld_pkt_consume(void)
 static void eld_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
 {
     taskENTER_CRITICAL(&s_eld_mux);
-    if (s_eld_count < ELD_PKT_QUEUE)
+    if (s_eld_pkts != NULL && s_eld_count < ELD_PKT_QUEUE)
     {
         eld_pkt_t *pkt = &s_eld_pkts[s_eld_head];
         pkt->len    = len;
@@ -470,7 +471,10 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
         aacEncClose(&handleAAC);
         handleAAC = NULL;
     }
-    if (aacEncOpen(&handleAAC, 0x03, 2) != AACENC_OK) {
+    /* 只打开 AAC 核心模块（0x01）。AAC-ELD 在 48k/256k 下 SBR 关闭；
+       打开 SBR 模块（0x03）会额外分配约 33 KB 内部工作区和 36 KB
+       PSRAM 动态池，挤压 FDK 需要的内部连续块。 */
+    if (aacEncOpen(&handleAAC, 0x01, 2) != AACENC_OK) {
         ULOG_ERR("AAC-ELD: aacEncOpen failed\n");
         return;
     }
@@ -502,6 +506,18 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
         return;
     }
 
+    /* aacEncOpen(0x01) 没有 SBR 模块，AACENC_SBR_MODE=0 的 setter 会
+       成为 no-op；48k/256k 的自动表仍会选 SBR off，但低码率下可能
+       自动打开 SBR。没有 hEnvEnc 时 SBR 编码路径会空指针解引用，
+       所以在 init 后读回实际模式，异常就 fail-fast。 */
+    const UINT sbr_active = aacEncoder_GetParam(handleAAC, AACENC_SBR_MODE);
+    if (sbr_active != 0U) {
+        ULOG_ERR("AAC-ELD: SBR unexpectedly active (%u)\n", (unsigned)sbr_active);
+        aacEncClose(&handleAAC);
+        handleAAC = NULL;
+        return;
+    }
+
     if (aacinf.frameLength != (INT)ELD_GRANULE_SAMPLES) {
         ULOG_ERR("AAC-ELD: unexpected frameLength %d (want 480)\n", (int)aacinf.frameLength);
         aacEncClose(&handleAAC);
@@ -522,10 +538,18 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
        10 ms 泵实测只有约 83 包/s（120% 欠载），5 ms 泵可稳定 100 AU/s。 */
     audio_timer_interval = 5;
     audio_slot_queue_configure_with_count((uint16_t)acc_num_simples, AUDIO_SLOT_COUNT_ELD);
+    s_eld_pkts = (eld_pkt_t *)codec_pkt_pool_acquire(
+        CODEC_PKT_OWNER_AACELD, sizeof(eld_pkt_t) * (size_t)ELD_PKT_QUEUE);
+    if (s_eld_pkts == NULL) {
+        ULOG_ERR("AAC-ELD: packet pool busy — aborting setup\n");
+        s_eld_active = false;
+        codec_fdk_release();
+        return;
+    }
     eld_pkt_reset();
     s_eld_active = true;
     const uint8_t eld_core = bt_core_mode_eld_core(bt_core_mode_load());
-    if (xTaskCreatePinnedToCore(aaceld_encoder_task, "eld_enc", 20480, NULL, 6,
+    if (xTaskCreatePinnedToCore(aaceld_encoder_task, "eld_enc", 16384, NULL, 6,
                                 &s_eld_task, eld_core) != pdPASS) {
         ULOG_ERR("AAC-ELD: encoder task create failed\n");
         s_eld_active = false;
@@ -545,6 +569,8 @@ static void aaceld_release(void)
 {
     aaceld_stop_task();
     codec_fdk_release();
+    codec_pkt_pool_release(CODEC_PKT_OWNER_AACELD);
+    s_eld_pkts = NULL;
 }
 
 int codec_aaceld_live_kbps(void)

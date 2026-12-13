@@ -52,7 +52,9 @@
 #define MAX_NR_CONTROLLER_SCO_PACKETS 3
 
 /* ---- 连接 / 通道数 ---- */
-#define MAX_NR_HCI_CONNECTIONS 2
+/* 同时只连接一副耳机：A2DP/AVRCP 共用一条 ACL，HCI 连接池 1 即可。
+   AVRCP 逻辑连接仍需要 2（target + controller），见下方。 */
+#define MAX_NR_HCI_CONNECTIONS 1
 #define MAX_NR_AVDTP_CONNECTIONS 1
 /* 每个 codec 家族惰性创建一个本地 stream endpoint 且从不 finalize：
    SBC/AAC/AAC-ELD/LDAC/LHDC 共 5 个。池子只有 3 时，同一开机周期里

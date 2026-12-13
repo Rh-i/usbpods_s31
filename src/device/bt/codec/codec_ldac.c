@@ -16,6 +16,7 @@
 #include "freertos/semphr.h"
 
 #include "codec.h"
+#include "codec_pkt_pool.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"   /* AUDIO_SLOT_COUNT_* */
 #include "device/usb/uac2.h"
@@ -53,7 +54,7 @@ typedef struct {
     uint8_t  data[LDAC_PKT_MAX];
 } ldac_pkt_t;
 
-static ldac_pkt_t      s_pktq[LDAC_PKT_QUEUE];
+static ldac_pkt_t      *s_pktq;
 static volatile uint8_t s_pkt_head;
 static volatile uint8_t s_pkt_tail;
 static volatile uint8_t s_pkt_count;
@@ -426,6 +427,13 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     const uint8_t *codec_info =
         a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information(packet);
 
+    s_pktq = (ldac_pkt_t *)codec_pkt_pool_acquire(
+        CODEC_PKT_OWNER_LDAC, sizeof(ldac_pkt_t) * (size_t)LDAC_PKT_QUEUE);
+    if (s_pktq == NULL) {
+        ULOG_ERR("LDAC: packet pool busy — aborting setup\n");
+        return;
+    }
+
     ldac_configuration.reconfigure = a2dp_subevent_signaling_media_codec_other_configuration_get_reconfigure(packet);
     ldac_configuration.sampling_frequency = convert_ldac_sampling_frequency(codec_info[6]);
     ldac_configuration.channel_mode = codec_info[7];
@@ -462,7 +470,7 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     if (s_enc_task == NULL) {
         /* LDAC 编码任务固定在 CPU1，与 Controller、BTstack 同核；
            LDAC 990@96 由独立任务编码，BTstack 只从包队列取包发送。 */
-        if (xTaskCreatePinnedToCore(ldac_encoder_task, "ldac_enc", 8192, NULL, 6,
+        if (xTaskCreatePinnedToCore(ldac_encoder_task, "ldac_enc", 4096, NULL, 6,
                                     &s_enc_task, 1) != pdPASS) {
             s_enc_task = NULL;
             ULOG_ERR("LDAC: encoder task create failed\n");
@@ -555,6 +563,8 @@ static void ldac_release(void){
     taskEXIT_CRITICAL(&s_pkt_mux);
     s_build_len = 0;
     s_build_frames = 0;
+    codec_pkt_pool_release(CODEC_PKT_OWNER_LDAC);
+    s_pktq = NULL;
 }
 
 /* ---- 已编码包队列 + core1 编码任务 ------------------------------------- */
@@ -563,7 +573,7 @@ static bool ldac_pkt_pop(ldac_pkt_t *out)
 {
     bool ok = false;
     taskENTER_CRITICAL(&s_pkt_mux);
-    if (s_pkt_count > 0U) {
+    if (s_pktq != NULL && s_pkt_count > 0U) {
         *out = s_pktq[s_pkt_tail];
         s_pkt_tail = (uint8_t)((s_pkt_tail + 1U) % LDAC_PKT_QUEUE);
         --s_pkt_count;
@@ -584,7 +594,7 @@ static void ldac_flush_build(void)
     s_build[0] = (uint8_t)s_build_frames;
 
     taskENTER_CRITICAL(&s_pkt_mux);
-    if (s_pkt_count < LDAC_PKT_QUEUE) {
+    if (s_pktq != NULL && s_pkt_count < LDAC_PKT_QUEUE) {
         ldac_pkt_t *pkt = &s_pktq[s_pkt_head];
         pkt->len = s_build_len;
         pkt->frames = s_build_frames;

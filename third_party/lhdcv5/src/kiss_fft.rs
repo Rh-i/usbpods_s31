@@ -102,7 +102,6 @@ fn kf_bfly2(f_out: &mut [Complex], fstride: usize, st: &mut State, mut m: i32) {
         }
     }
 }
-#[link_section = ".iram1.lhdc"]
 fn kf_bfly4(f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
     let mut scratch: [Complex; 6] = [Complex { r: 0, i: 0 }; 6];
     let tw = &mut st.twiddles;
@@ -175,7 +174,6 @@ fn kf_bfly4(f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
         }
     }
 }
-#[link_section = ".iram1.lhdc"]
 fn kf_bfly3(f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
     let mut k = m;
     let m2 = 2 * m;

@@ -410,7 +410,10 @@ def discover_port() -> str | None:
     ports = list_ports()
     for device, ids, desc in ports:
         if ids == f"{USB_VID}:{USB_PID}" or "USBPods S31" in desc:
-            return device
+            # Prefer the /dev/serial/by-id symlink on Linux: it survives
+            # ACM renumbering after a reboot/reflash.  On Windows (and
+            # when no symlink exists) fall back to the device path.
+            return _stable_path(device) or device
     # SetupAPI 失败时至少别把调试口当成产品口；多个未知 COM 口时不猜。
     unknown = [device for device, ids, desc in ports
                if "Espressif" not in desc and ids == "----:----"]

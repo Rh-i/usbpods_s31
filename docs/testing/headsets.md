@@ -347,3 +347,52 @@ LHDC CPU 热路径 bit-exact 优化、IRAM 补齐、16 包队列、AVRCP 延迟 
   递增假设去替换 Apple AAC-ELD 的毫秒时间线。
 - v1.0.5 同时恢复 MEM2/IRAM/PSRAM 遥测和 64 条事件 trace；WebUI 诊断页
   可标记/暂停/导出/清空。普通使用页提供断开和一键重连（断开后 650 ms 重连）。
+
+### 2026-12-13 内部 RAM 收敛（本地构建，未发布）
+
+- 目标：AAC-ELD 的安全指标是 `sram_largest`（最大连续块），不是总空闲；
+  v1.0.5 基线为 free 32,159 B、largest 31,744 B、min 32,016 B。
+- 落地：
+  1. 编码包队列：五个 codec 的独立队列 42,512 B 合并为一个 11,392 B 内部
+     共享池（`codec_pkt_pool`），owner 校验 + 各 codec release；SBC、AAC、
+     AAC-ELD 三种编码切换实测可播、持续 `push_drops=0`。LHDC/LDAC 路径
+     已编译，未在本机耳机上回归。`set_next_capablity_and_start_stream()`
+     在媒体重开和 SET_CONFIGURATION 拒绝回退前先 release 旧 codec，避免
+     旧 encoder 仍占池、新 codec acquire 失败后永久无声。
+  2. AAC-ELD `aacEncOpen` 0x03→0x01：SBR 模块未使用；实测内部工作区约
+     −51.8 KB，PSRAM −36,864 B；init 后读回 `AACENC_SBR_MODE`，非 0 则
+     fail-fast，避免低码率下 FDK 自动开 SBR 而 `hEnvEnc` 为空。
+  3. btstack 栈 32K→16K、eld_enc 20K→16K、status_led 4K→2K；实测 HWM
+     仍分别约 13.0K / 6.7K / 1.4K。
+  4. console `tasks` 快照从 .bss 2,304 B 改为按需 PSRAM（内部 fallback）。
+  5. WebUI 诊断页改为 512 KiB 可加分布 + heap_caps 口径说明 + 静态分类。
+- 回退（收益小、路径未验证）：CDC TX/RX 2K/512→4K/1K；usb/console/
+  settings 栈 3K→4K。评审指出 USB 24-bit/非 48k、UAC2 音量 NVS、console
+  `factory` 擦除等路径未被 AAC-ELD HWM 覆盖。
+- 实测（AAC-ELD 48k/16/256k，AirPods Pro）：free 32,159→140,119 B；
+  largest 31,744→73,728 B；min 32,016→108,040 B；static 182,960→149,568 B；
+  PSRAM 122,984→86,120 B；tx 33/s，持续 `push_drops=0`（连接瞬间主机已在
+  播放时累计值会增加，不是持续丢样）。
+- 未做：PCM arena 64K→48K（省 16K，但 LHDC 192k/24 slot 11→8、抖动余量
+  下降，风险高）；ISR 栈、UAC2 缓冲、FDK 大工作池保持不动。
+
+#### 2026-12-13 第二批（单耳机 / CDC PSRAM / LDAC 栈 / LHDC 冷 helper）
+
+- 假设同时只连接一副耳机：`MAX_NR_HCI_CONNECTIONS` 2→1，省 1,224 B；
+  A2DP/AVRCP 共用一条 ACL，AVRCP 逻辑连接仍保留 2。
+- CDC TX/RX 环（4,096 + 1,024 B）改为启动时 `heap_caps_malloc`
+  优先 PSRAM、内部 fallback；省 5,120 B 静态 SRAM，PSRAM 增加约 5.1 KB。
+- `ldac_enc` 栈 8,192→4,096；LDAC 990/96/24 实测 HWM 仍有 **2,144 B**
+  空闲，播放正常。
+- LHDC Rust 只保留 5 个热函数在 IRAM（`lhdc_enc_top`、
+  `lhdc_enc_freq_shift`、`lhdc_enc_lossy_frequency_operation`、
+  `lhdc_enc_nbyte_esti`、`kf_bfly5`），其余去掉
+  `#[link_section = ".iram1.lhdc"]`；`.iram1.lhdc` 20,458→14,754 B，
+  省 5,704 B IRAM（IRAM used 115,584→109,824）。`lhdcbench 96000 24 5`
+  实测 200 帧 278 ms（719 fps，5 ms 帧预算约 1.39 ms/帧），96k/24
+  余量充足；192k/24 未再验证（本版本不支持）。
+- 实测（LDAC 990/96/24，WF-1000XM4）：static 143,232 B，
+  IRAM 109,824 B，free 176,715 B，largest 110,592 B，min 144,636 B；
+  PSRAM used 5,224 B；CPU1 约 78%，`rates.push_drops=0`。
+- 注意：LHDC bench 会临时分配约 75 KB 内部工作区，会把 `sram_min`
+  拉低；这是诊断扰动，不是稳态占用。

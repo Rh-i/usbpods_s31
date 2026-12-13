@@ -580,7 +580,6 @@ pub fn lhdc_enc_freq_shift(
     avg
 }
 
-#[link_section = ".iram1.lhdc"]
 pub fn lhdc_freq_shift_apply_encode(
     segment: &mut SegmentSettings,
     power_of_2_tbl: &mut [i32],
@@ -905,7 +904,6 @@ fn lhdc_enc_lossy_freq_process(fdata_all_buffer: &mut fdata_all_buffer_struct, c
         }
     }
 }
-#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_lossy_freq_level(fdata_all_buffer: &mut fdata_all_buffer_struct, level: f32) -> i32 {
     let in_0 = &mut fdata_all_buffer.fdata_enc_buffer.lossy_fdata_buf;
     let cutoff = fdata_all_buffer.segment_cutoff;
@@ -1354,7 +1352,6 @@ fn encoded_data_encrypt(encoded_data: &mut [u32]) {
     }
 }
 
-#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_encode(
     input_buffer_top: &mut [i32],
     mut output_buffer_top: &mut [u8],

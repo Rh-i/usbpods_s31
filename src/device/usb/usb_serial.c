@@ -14,13 +14,17 @@
 #include "freertos/FreeRTOS.h"
 #include "tusb.h"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 
 static const char *TAG = "usb_serial";
 
 #define TXR_SZ 4096U   /* 2 的幂 */
 
-static uint8_t           s_txr[TXR_SZ];
+/* These rings are task-context only (never touched by an ISR or DMA), so
+   they live in PSRAM to keep 5 KiB of internal SRAM for audio.  The
+   fallback keeps the console working on boards without PSRAM. */
+static uint8_t          *s_txr;
 static volatile uint32_t s_txr_w;
 static volatile uint32_t s_txr_r;
 static volatile uint32_t s_tx_dropped;
@@ -29,14 +33,42 @@ static portMUX_TYPE      s_txr_mux = portMUX_INITIALIZER_UNLOCKED;
 /* CDC RX 只由 USB 任务从 TinyUSB 取出，放进这个环；控制台任务从环里读，
    避免两个任务同时碰 TinyUSB 的 CDC FIFO。 */
 #define RXR_SZ 1024U
-static uint8_t           s_rxr[RXR_SZ];
+static uint8_t          *s_rxr;
 static volatile uint32_t s_rxr_w;
 static volatile uint32_t s_rxr_r;
 static portMUX_TYPE      s_rxr_mux = portMUX_INITIALIZER_UNLOCKED;
 
+void usb_serial_init(void)
+{
+    if (s_txr == NULL)
+    {
+        s_txr = (uint8_t *)heap_caps_malloc(
+            TXR_SZ, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_txr == NULL)
+        {
+            s_txr = (uint8_t *)heap_caps_malloc(
+                TXR_SZ, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+    }
+    if (s_rxr == NULL)
+    {
+        s_rxr = (uint8_t *)heap_caps_malloc(
+            RXR_SZ, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_rxr == NULL)
+        {
+            s_rxr = (uint8_t *)heap_caps_malloc(
+                RXR_SZ, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+    }
+    if (s_txr == NULL || s_rxr == NULL)
+    {
+        ESP_LOGE(TAG, "CDC ring allocation failed");
+    }
+}
+
 void usb_serial_write(const char *data, size_t len)
 {
-    if (data == NULL || len == 0U)
+    if (data == NULL || len == 0U || s_txr == NULL)
     {
         return;
     }
@@ -61,14 +93,17 @@ void usb_serial_task(void)
     if (!tud_cdc_connected())
     {
         /* 没有终端：保持环形缓冲新鲜，避免旧日志在下次打开时涌出 */
-        portENTER_CRITICAL(&s_txr_mux);
-        s_txr_r = s_txr_w;
-        portEXIT_CRITICAL(&s_txr_mux);
+        if (s_txr != NULL)
+        {
+            portENTER_CRITICAL(&s_txr_mux);
+            s_txr_r = s_txr_w;
+            portEXIT_CRITICAL(&s_txr_mux);
+        }
         return;
     }
 
     /* RX：把 TinyUSB FIFO 搬进 RX 环（只在 USB 任务上下文执行） */
-    while (tud_cdc_available() > 0U)
+    while (s_rxr != NULL && tud_cdc_available() > 0U)
     {
         uint8_t  buf[64];
         uint32_t n = tud_cdc_read(buf, sizeof(buf));
@@ -93,7 +128,7 @@ void usb_serial_task(void)
     }
 
     bool wrote = false;
-    while (s_txr_r != s_txr_w)
+    while (s_txr != NULL && s_txr_r != s_txr_w)
     {
         const uint32_t room = tud_cdc_write_available();
         if (room == 0U)
@@ -125,7 +160,7 @@ void usb_serial_task(void)
 
 size_t usb_serial_read(char *buf, size_t len)
 {
-    if (buf == NULL || len == 0U)
+    if (buf == NULL || len == 0U || s_rxr == NULL)
     {
         return 0U;
     }
@@ -143,10 +178,13 @@ size_t usb_serial_read(char *buf, size_t len)
 
 bool usb_serial_available(void)
 {
-    bool has_data;
-    portENTER_CRITICAL(&s_rxr_mux);
-    has_data = (s_rxr_r != s_rxr_w);
-    portEXIT_CRITICAL(&s_rxr_mux);
+    bool has_data = false;
+    if (s_rxr != NULL)
+    {
+        portENTER_CRITICAL(&s_rxr_mux);
+        has_data = (s_rxr_r != s_rxr_w);
+        portEXIT_CRITICAL(&s_rxr_mux);
+    }
     return has_data;
 }
 

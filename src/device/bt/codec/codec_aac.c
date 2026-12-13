@@ -17,6 +17,7 @@
 
 #include "codec.h"
 #include "codec_fdk.h"
+#include "codec_pkt_pool.h"
 #include "btstack_run_loop.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"
@@ -102,7 +103,7 @@ typedef struct
     uint8_t  data[AAC_PKT_MAX];
 } aac_pkt_t;
 
-static aac_pkt_t         s_aac_q[AAC_PKT_QUEUE];
+static aac_pkt_t        *s_aac_q;
 static volatile uint8_t  s_aac_head;
 static volatile uint8_t  s_aac_tail;
 static volatile uint8_t  s_aac_count;
@@ -122,7 +123,7 @@ static aac_pkt_t *aac_pkt_peek(void)
 {
     aac_pkt_t *pkt = NULL;
     taskENTER_CRITICAL(&s_aac_mux);
-    if (s_aac_count > 0U)
+    if (s_aac_q != NULL && s_aac_count > 0U)
     {
         pkt = &s_aac_q[s_aac_tail];
     }
@@ -145,7 +146,7 @@ static bool aac_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
 {
     bool ok = false;
     taskENTER_CRITICAL(&s_aac_mux);
-    if (s_aac_count < AAC_PKT_QUEUE)
+    if (s_aac_q != NULL && s_aac_count < AAC_PKT_QUEUE)
     {
         aac_pkt_t *pkt = &s_aac_q[s_aac_head];
         pkt->len = len;
@@ -289,6 +290,8 @@ static void aac_release(void)
 {
     aac_stop_task();
     codec_fdk_release();
+    codec_pkt_pool_release(CODEC_PKT_OWNER_AAC);
+    s_aac_q = NULL;
 }
 
 /* ---- send ---- */
@@ -529,6 +532,14 @@ void codec_aac_on_configuration(const uint8_t *packet){
 
     audio_slot_queue_configure_with_count(acc_num_simples, AUDIO_SLOT_COUNT_AAC);
 
+    s_aac_q = (aac_pkt_t *)codec_pkt_pool_acquire(
+        CODEC_PKT_OWNER_AAC, sizeof(aac_pkt_t) * (size_t)AAC_PKT_QUEUE);
+    if (s_aac_q == NULL)
+    {
+        ULOG_ERR("AAC: packet pool busy — aborting setup\n");
+        codec_fdk_release();
+        return;
+    }
     aac_pkt_reset();
     s_aac_active = true;
     if (xTaskCreatePinnedToCore(aac_encoder_task, "aac_enc", 20480, NULL, 6,

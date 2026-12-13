@@ -15,6 +15,9 @@ extern "C"
 {
 #endif
 
+/** @brief 分配 CDC 环形缓冲（优先 PSRAM）；在创建任务前调用一次 */
+void usb_serial_init(void);
+
 /** @brief 非阻塞写入 CDC TX 环；满则丢最旧并计数 */
 void usb_serial_write(const char *data, size_t len);
 

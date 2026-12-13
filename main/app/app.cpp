@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 
 #include "board/board_cfg.hpp"
+#include "device/usb/usb_serial.h"
 #include "service/mode/input_mode.h"
 #include "service/mode/bt_core_mode.h"
 #include "tasks/task.hpp"
@@ -23,6 +24,10 @@ const char *TAG = "app";
 
 Status app_init(void)
 {
+  /* CDC rings are task-context only; allocate them from PSRAM before any
+     task can write console output. */
+  usb_serial_init();
+
   const input_mode_t boot_mode = input_mode_load();
   const bool use_i2s = (boot_mode == INPUT_MODE_I2S_UART) && input_mode_i2s_available();
   ESP_LOGI(TAG, "input mode=%s%s", input_mode_name(boot_mode),
@@ -33,7 +38,7 @@ Status app_init(void)
      - CPU1：Controller、BTstack 与全部编码任务（SBC/AAC/AAC-ELD/
        LDAC/LHDC，含 LHDC 192k 所有码率） */
   const BaseType_t created = xTaskCreatePinnedToCore(
-      status_led_task, "status_led", 4096, &bsp_led, 2, nullptr, 0);
+      status_led_task, "status_led", 2048, &bsp_led, 2, nullptr, 0);
   if (created != pdPASS)
   {
     ESP_LOGE(TAG, "create status_led task failed");
@@ -57,7 +62,7 @@ Status app_init(void)
            (unsigned)bt_core_mode_controller_core(bt_mode),
            (unsigned)bt_core_mode_btstack_core(bt_mode));
   const BaseType_t bt_created = xTaskCreatePinnedToCore(
-      btstack_task, "btstack", 32768, nullptr, 10, nullptr,
+      btstack_task, "btstack", 16384, nullptr, 10, nullptr,
       bt_core_mode_btstack_core(bt_mode));
   if (bt_created != pdPASS)
   {

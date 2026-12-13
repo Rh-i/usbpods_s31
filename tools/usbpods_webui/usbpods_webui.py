@@ -259,6 +259,11 @@ class App:
         self.q = queue.Queue()
         self.link_state = "offline"
         self.connected = False
+        # A bare /dev/ttyACM* path is not stable across re-enumeration
+        # (flash/reboot can move the product port from ACM1 to ACM3).
+        # Clear it so the retry loop re-discovers the by-id product port.
+        if self.port.startswith("/dev/ttyACM"):
+            self.port = ""
         self.log("串口断开，自动重试…")
 
     def start(self) -> None:

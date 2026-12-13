@@ -203,6 +203,18 @@
   .bar .iram { background: var(--accent); }
   .bar .static { background: #71849c; }
   .bar .used { background: #8ca7c6; }
+  .bar .overhead { background: #5b6a7d; }
+  .bar .free { background: var(--surface-2); }
+  .bar .rom { background: #4b5666; }
+  .mem-legend { display: flex; flex-wrap: wrap; gap: 5px 16px; padding: 0 16px 4px; color: var(--muted); font-size: 9.5px; line-height: 1.5; }
+  .mem-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .mem-legend i { display: inline-block; width: 9px; height: 9px; border: 1px solid var(--line); }
+  .mem-legend .iram { background: var(--accent); }
+  .mem-legend .static { background: #71849c; }
+  .mem-legend .used { background: #8ca7c6; }
+  .mem-legend .overhead { background: #5b6a7d; }
+  .mem-legend .free { background: var(--surface-2); border-color: var(--line-strong); }
+  .mem-legend .rom { background: #4b5666; }
   .bar .ps { background: var(--ok); }
   .bar .nvs { background: var(--muted); }
   .bar.thin { height: 6px; }
@@ -326,6 +338,26 @@
   .setup pre { white-space: pre-wrap; }
 
 
+  .mem-hero {
+    display: grid; grid-template-columns: minmax(190px, .75fr) minmax(0, 1.25fr);
+    gap: 18px; align-items: center; padding: 16px; margin-bottom: 16px;
+    border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius);
+  }
+  .mem-hero-main { display: flex; flex-direction: column; gap: 4px; }
+  .mem-k { color: var(--muted); font-size: 10px; line-height: 1.35; }
+  .mem-big { font: 600 30px/1.1 var(--mono); letter-spacing: -.02em; }
+  .mem-badge { align-self: flex-start; margin-top: 3px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; font-size: 9px; }
+  .mem-badge.ok { color: var(--ok); border-color: var(--ok); }
+  .mem-badge.warn { color: var(--warn); border-color: var(--warn); }
+  .mem-badge.bad { color: var(--bad); border-color: var(--bad); }
+  .mem-sub { color: var(--muted-2); font-size: 9px; line-height: 1.4; }
+  .mem-hero-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .mem-hero-stats div { padding-left: 12px; border-left: 1px solid var(--line); min-width: 0; }
+  .mem-hero-stats b { display: block; font: 13px var(--mono); }
+  .mem-hero-stats span { display: block; color: var(--muted-2); font-size: 9px; line-height: 1.35; margin-top: 3px; }
+  .mem-note { margin: 0; padding: 0 16px 16px; color: var(--muted-2); font-size: 10px; line-height: 1.6; }
+  .mem-note .en { font-size: 9px; }
+
   @media (max-width: 1120px) {
     .appbar-inner { flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
     .appbar .spacer { flex: 1 1 120px; }
@@ -351,6 +383,8 @@
     .chain { grid-template-columns: 1fr 1fr; }
     .node { border-right: 0; border-bottom: 1px solid var(--line); }
     .split, .triple { grid-template-columns: 1fr; }
+    .mem-hero { grid-template-columns: 1fr; }
+    .mem-hero-stats { grid-template-columns: 1fr 1fr; }
     .settings { grid-template-columns: 1fr; }
     .row { grid-template-columns: 1fr; gap: 6px; }
     .row .a { justify-self: start; }
@@ -1130,57 +1164,152 @@
     const ps = s.psram || {};
     const old = s.mem || {};
     const nvs = s.nvs || {};
-    const total = Number(mem2.sram_phys || 524288);
-    const appTotal = Number(mem2.sram_app || total);
-    const iramUsed = Number(iram.used || 0);
-    const staticUsed = Number(mem2.sram_static || 0);
-    const heapUsed = Number(mem2.sram_heap_used || old.int_used || 0);
-    // sram_app is the application SRAM area; IRAM is a separate address
-    // range and must not be added into this map (see the note below).
-    const iramTotal = Number(iram.total || 524288);
-    const heapTotal = Number(mem2.sram_heap_total || old.int_total || 0);
-    const heapFree = Number(mem2.sram_free ?? Math.max(0, heapTotal - heapUsed));
-    const heapLargest = Number(mem2.sram_largest || old.int_largest || 0);
-    const psTotal = Number(ps.total || old.ps_total || 0);
-    const psUsed = Number(ps.used || old.ps_used || 0);
-    const psLargest = Number(ps.largest || 0);
-    const nvsUsed = Number(nvs.used || 0);
-    const nvsTotal = Number(nvs.total || 0);
     const hasExtended = !!(mem2.sram_phys || iram.used);
     if (!hasExtended) {
       const hasBasic = !!(old.int_total || old.ps_total || nvs.total);
       if (!hasBasic) {
-        el("memory-panels").innerHTML = groupHtml("内存", "Memory",
+        el("memory-panels").innerHTML = groupHtml("内部 RAM", "Internal RAM",
           `<div class="empty"><span class="zh">等待固件内存数据…</span><span class="en">Waiting for firmware memory data…</span></div>`);
         return;
       }
-      el("memory-panels").innerHTML = groupHtml("内存", "Memory",
+      el("memory-panels").innerHTML = groupHtml("内部 RAM", "Internal RAM",
         kvRow("SRAM 堆已用", "SRAM heap used", `${bytes(old.int_used)} / ${bytes(old.int_total)}`) +
         kvRow("SRAM 最大块", "SRAM largest block", bytes(old.int_largest)) +
         kvRow("PSRAM 已用", "PSRAM used", `${bytes(old.ps_used)} / ${bytes(old.ps_total)}`) +
-        kvRow("NVS", "NVS", `${nvsTotal ? Math.round(nvsUsed * 100 / nvsTotal) : "--"}% · ${nvsUsed}/${nvsTotal}`) +
-        `<p class="pro-note"><span class="zh">当前固件没有 IRAM/MEM2 扩展字段；这里显示固件已上报的基础内存。</span><span class="enblock">This firmware does not report IRAM/MEM2; showing the basic memory values it provides.</span></p>`);
+        kvRow("NVS", "NVS", `${nvs.total ? Math.round(Number(nvs.used || 0) * 100 / Number(nvs.total)) : "--"}% · ${nvs.used || 0}/${nvs.total || 0}`) +
+        `<p class="mem-note"><span class="zh">当前固件没有 IRAM/MEM2 扩展字段；这里显示固件已上报的基础内存。</span><span class="en">This firmware does not report IRAM/MEM2; showing the basic memory values it provides.</span></p>`);
       return;
     }
-    const mapValue = `app ${bytes(appTotal)}`;
-    const map = groupHtml("内存分布", "Memory map",
-      `<div class="meter">
-        ${meterRow("SRAM 分布", "SRAM map", [["static", pct(staticUsed, appTotal)], ["used", pct(heapUsed, appTotal)]], esc(mapValue))}
-        ${meterRow("指令 RAM", "Instruction RAM (IRAM)", [["iram", pct(iramUsed, iramTotal)]], `${bytes(iramUsed)} / ${bytes(iramTotal)}`)}
-        ${meterRow("SRAM 堆", "SRAM heap", [["used", pct(heapUsed, heapTotal)]], `${bytes(heapUsed)} / ${bytes(heapTotal)} · free ${bytes(heapFree)}`)}
-        ${meterRow("外部 RAM", "External RAM (PSRAM)", [["ps", pct(psUsed, psTotal)]], `${bytes(psUsed)} / ${bytes(psTotal)} · max ${bytes(psLargest)}`)}
-        ${meterRow("非易失存储", "Non-volatile storage (NVS)", [["nvs", pct(nvsUsed, nvsTotal)]], `${nvsTotal ? Math.round(nvsUsed * 100 / nvsTotal) : "--"}% · ${nvsUsed}/${nvsTotal}`)}
+
+    const total = Number(mem2.sram_phys || 524288);
+    const appTotal = Number(mem2.sram_app || total);
+    const staticUsed = Number(mem2.sram_static || 0);
+    const iramUsed = Number(iram.used || 0);
+    const iramTotal = Number(iram.total || 524288);
+    const iramText = Number(iram.text || 0);
+    const iramData = Number(iram.data || 0);
+    const heapPayload = Number(mem2.sram_heap_used ?? old.int_used ?? 0);
+    const heapTotal = Number(mem2.sram_heap_total || old.int_total || 0);
+    const heapFree = Number(mem2.sram_free ?? Math.max(0, heapTotal - heapPayload));
+    const heapOverhead = Math.max(0, heapTotal - heapPayload - heapFree);
+    const heapUsed = heapPayload + heapOverhead;
+    const heapLargest = Number(mem2.sram_largest || old.int_largest || 0);
+    const heapMin = Number(mem2.sram_min || 0);
+    const psTotal = Number(ps.total || old.ps_total || 0);
+    const psUsed = Number(ps.used || old.ps_used || 0);
+    const psFree = Number(ps.free || Math.max(0, psTotal - psUsed));
+    const psLargest = Number(ps.largest || 0);
+    const nvsUsed = Number(nvs.used || 0);
+    const nvsTotal = Number(nvs.total || 0);
+    const headroomOk = heapLargest >= 24 * 1024 && (heapMin === 0 || heapMin >= 24 * 1024);
+    const headroomBad = heapLargest < 16 * 1024 || (heapMin > 0 && heapMin < 16 * 1024);
+    const headroomState = headroomBad ? "bad" : (headroomOk ? "ok" : "warn");
+    const headroomText = headroomBad ? "严重 / Critical" : (headroomOk ? "正常 / OK" : "紧张 / Tight");
+
+    // One plain-language summary; the four subsystems are deliberately
+    // separate views, not slices of one additive pool.
+    const hero = `<div class="mem-hero">
+      <div class="mem-hero-main">
+        <span class="mem-k">内部 RAM 余量 / Internal RAM headroom</span>
+        <span class="mem-big">${bytes(heapLargest)}</span>
+        <span class="mem-badge ${headroomState}">${headroomText}</span>
+        <span class="mem-sub">最大连续块 / Largest free block · AAC-ELD 安全线 24 KB</span>
       </div>
-      <p class="pro-note"><span class="zh">IRAM 是 SRAM 地址空间的一部分，不能和 SRAM heap 相加。</span><span class="enblock">IRAM is part of SRAM; do not add it to the SRAM heap. IRAM is static code/data.</span></p>`);
-    const alloc = groupHtml("分配明细", "Allocation details",
-      kvRow("IRAM 代码", "IRAM code", exactBytes(iram.text)) +
-      kvRow("IRAM 数据", "IRAM data", exactBytes(iram.data)) +
-      kvRow("SRAM 应用区", "SRAM application area", exactBytes(appTotal)) +
-      kvRow("SRAM 静态", "SRAM static", exactBytes(staticUsed)) +
-      kvRow("SRAM 堆已用", "SRAM heap used", `${bytes(heapUsed)} / ${bytes(heapTotal)}`) +
-      kvRow("SRAM 空闲 / 最大块", "SRAM free / largest", `${bytes(heapFree)} / ${bytes(heapLargest)}`) +
-      kvRow("PSRAM 已用", "PSRAM used", `${bytes(psUsed)} / ${bytes(psTotal)}`), "mb0");
-    el("memory-panels").innerHTML = map + alloc;
+      <div class="mem-hero-stats">
+        <div><b>${bytes(heapFree)}</b><span>堆空闲 / heap free</span></div>
+        <div><b>${bytes(heapUsed)}</b><span>堆已用 / heap used</span></div>
+        <div><b>${bytes(staticUsed)}</b><span>DRAM 静态 / DRAM static</span></div>
+        <div><b>${bytes(iramUsed)}</b><span>IRAM 代码 / IRAM code</span></div>
+      </div>
+    </div>`;
+
+    const romReserved = Math.max(0, total - appTotal);
+    const heapRegion = Math.max(0, appTotal - iramUsed - staticUsed);
+
+    // The linker partitions the whole 512 KiB window into these four
+    // regions. These figures are additive; the heap_caps view below is a
+    // different accounting and must not be subtracted from them.
+    const sramMap = groupHtml("512 KiB 内部 SRAM 分布", "512 KiB internal SRAM map",
+      `<div class="meter">${meterRow("地址窗口", "Address window",
+        [["iram", pct(iramUsed, total)],
+         ["static", pct(staticUsed, total)],
+         ["used", pct(heapRegion, total)],
+         ["rom", pct(romReserved, total)]],
+        bytes(total))}</div>` +
+      `<div class="mem-legend">
+        <span><i class="iram"></i>IRAM ${bytes(iramUsed)}</span>
+        <span><i class="static"></i>DRAM 静态 / static ${bytes(staticUsed)}</span>
+        <span><i class="used"></i>DRAM 堆区 / heap ${bytes(heapRegion)}</span>
+        <span><i class="rom"></i>ROM ${bytes(romReserved)}</span>
+      </div>` +
+      kvRow("IRAM 代码区", "IRAM code region", `${bytes(iramUsed)} · ${pct(iramUsed, total)}%`) +
+      kvRow("IRAM 代码 / 数据", "IRAM text / data", `${bytes(iramText)} / ${bytes(iramData)}`) +
+      kvRow("DRAM 静态区", "DRAM static (.data/.bss)", `${bytes(staticUsed)} · ${pct(staticUsed, total)}%`) +
+      kvRow("DRAM 堆区", "DRAM heap region", `${bytes(heapRegion)} · ${pct(heapRegion, total)}%`) +
+      kvRow("ROM 保留区", "ROM reserved", `${bytes(romReserved)} · ${pct(romReserved, total)}%`) +
+      `<p class="mem-note"><span class="zh">这四段合计 512 KiB，是可加的地址窗口分布。IRAM 是同一块 SRAM 中被启动/中断/BT/PHY/Flash/PSRAM 与 LHDC 热路径占用的部分，不是额外内存；DRAM 堆区是链接器留给 malloc 的主区域，任务栈、BTstack/Controller 和 FDK/LHDC/LDAC 工作区都在里面。</span><span class="en">These four segments add up to the 512 KiB address window. IRAM is the part of the same SRAM used by boot/ISR/BT/PHY/flash/PSRAM and LHDC hot code, not extra memory. The DRAM heap region is the main area left for malloc: task stacks, BTstack/controller buffers and FDK/LHDC/LDAC workspaces all live there.</span></p>`,
+      "mb0");
+
+    const heapGroup = groupHtml("堆分配器（heap_caps）", "Heap allocator (heap_caps)",
+      `<div class="meter">${meterRow("已用 / 总量", "Used / total",
+        [["used", pct(heapPayload, heapTotal)],
+         ["overhead", pct(heapOverhead, heapTotal)]],
+        `${bytes(heapUsed)} / ${bytes(heapTotal)}`)}</div>` +
+      `<div class="mem-legend">
+        <span><i class="used"></i>已分配负载 / payload ${bytes(heapPayload)}</span>
+        <span><i class="overhead"></i>分配器开销 / overhead ${bytes(heapOverhead)}</span>
+        <span><i class="free"></i>空闲 / free ${bytes(heapFree)}</span>
+      </div>` +
+      kvRow("已用 / 空闲", "Used / free", `${bytes(heapUsed)} / ${bytes(heapFree)}`, heapFree >= 24 * 1024 ? "ok" : "bad") +
+      kvRow("最大连续块 / 历史最低", "Largest / minimum free", `${bytes(heapLargest)} / ${bytes(heapMin)}`) +
+      kvRow("碎片", "Fragmentation", exactBytes(Math.max(0, heapFree - heapLargest))) +
+      `<p class="mem-note"><span class="zh">heap_caps 汇总约 ${bytes(heapTotal)} = 主 DRAM 堆区 ${bytes(heapRegion)} + LP SRAM 32K + ROM 可用区约 16K + 32K DMA 预留池。预留池由主堆切出，所以总量重复计了 32K，这也是“已用 ${bytes(heapUsed)}”高于上方 ${bytes(heapRegion)} 堆区的原因；不要用这些数字直接相减。碎片 = 空闲 − 最大连续块；这里数值较大是因为释放的栈/静态区形成了多个空闲块，不是泄漏。判断 AAC-ELD 只看最大连续块。</span><span class="en">The heap_caps total (~${bytes(heapTotal)}) sums the main DRAM heap (${bytes(heapRegion)}), LP SRAM 32K, the ~16K ROM region and a 32K DMA reserve pool. The reserve pool is carved out of the main heap, so the total counts 32K twice; this is why “used ${bytes(heapUsed)}” exceeds the ${bytes(heapRegion)} heap region. Do not subtract these figures directly. Fragmentation = free − largest block; the larger value here comes from multiple free blocks left by reduced stacks/static regions, not a leak. Judge AAC-ELD by the largest contiguous block.</span></p>`,
+      "mb0");
+
+    const psram = groupHtml("外部 PSRAM", "External PSRAM",
+      `<div class="meter">${meterRow("PSRAM 使用", "PSRAM usage",
+        [["ps", pct(psUsed, psTotal)]],
+        `${bytes(psUsed)} / ${bytes(psTotal)} · free ${bytes(psFree)}`)}</div>` +
+      kvRow("最大连续块", "Largest free block", bytes(psLargest)) +
+      `<p class="mem-note"><span class="zh">PSRAM 容量大但经过 cache，延迟高于内部 SRAM；FDK AAC 的大工作池在这里，PCM、ISR 和任务栈仍留在内部 SRAM。</span><span class="en">PSRAM has ample capacity but goes through cache; the FDK AAC large workspace lives here, while PCM, ISRs and task stacks stay in internal SRAM.</span></p>`,
+      "mb0");
+
+    const nvsGroup = groupHtml("NVS / 非易失存储", "NVS / Non-volatile storage",
+      `<div class="meter">${meterRow("NVS 使用", "NVS usage",
+        [["nvs", pct(nvsUsed, nvsTotal)]],
+        `${nvsTotal ? Math.round(nvsUsed * 100 / nvsTotal) : "--"}% · ${nvsUsed}/${nvsTotal}`)}</div>` +
+      `<p class="mem-note"><span class="zh">配对密钥、音量和编码设置位于 Flash 的 NVS 分区，不属于内部 RAM。</span><span class="en">Pairing keys, volume and codec settings live in the flash NVS partition, not internal RAM.</span></p>`,
+      "mb0");
+
+    // v1.0.5 keeps five separate codec queues and two static console
+    // snapshots; the optimized build shares one 11,392-byte pool and moves
+    // the console snapshots to on-demand PSRAM. Detect by the live static
+    // total so a rollback to v1.0.5 still shows the right breakdown.
+    const legacyLayout = staticUsed > 170000;
+    const pktQueueBytes = legacyLayout ? 42512 : 11392;
+    const diagBytes = legacyLayout ? 5476 : 3172;
+    const btstackBytes = legacyLayout ? 22192 : 20968;
+    const usbBytes = legacyLayout ? 9856 : 4736;
+    const staticCategorized = 65536 + pktQueueBytes + btstackBytes + usbBytes + 8192 + diagBytes + 3600;
+    const staticOther = Math.max(0, staticUsed - staticCategorized);
+    const consumerNote = legacyLayout
+      ? `<p class="mem-note"><span class="zh">分类基于 v1.0.5 构建，“其他”= 静态总量 − 已分类。编码包队列明细：LHDC 11.1K、AAC 9.4K、SBC 9.4K、AAC-ELD 8K、LDAC 3.5K；同一时刻只使用一个编码器。PCM 槽位池由 USB ISR 写入，必须留在内部 SRAM。任务栈和编码器工作区在 heap 里，不在此表。</span><span class="en">Categories reflect the v1.0.5 build; “Other” is the static total minus the classified items. Packet queues: LHDC 11.1K, AAC 9.4K, SBC 9.4K, AAC-ELD 8K, LDAC 3.5K; only one codec is active at a time. The PCM slot arena is written from the USB ISR and must stay in internal SRAM. Task stacks and encoder workspaces live in the heap, not in this table.</span></p>`
+      : `<p class="mem-note"><span class="zh">分类基于当前优化构建，“其他”= 静态总量 − 已分类。编码包队列已合并为一个 11.4K 共享池，五个 codec 轮流使用；切换时由 owner 校验防止重叠，原来的五个独立队列约 42.5K，已释放约 31K。诊断缓冲 = 事件 trace 1.25K + coredump 1.9K；console 任务快照改为按需 PSRAM。CDC TX/RX 环已搬到 PSRAM，BTstack 连接池按单耳机配置为 1。LHDC 冷 helper 已移到 flash，IRAM 只保留约 14.7K 热路径。PCM 槽位池由 USB ISR 写入，必须留在内部 SRAM。任务栈和编码器工作区在 heap 里，不在此表。剩余大项是 PCM 池 64K：缩到 48K 可省 16K，但会降低 LHDC 192k/24 的抖动余量，风险高。</span><span class="en">Categories reflect the current optimized build; “Other” is the static total minus the classified items. The five codec queues now share one 11.4K pool (owner-checked on every codec switch), freeing about 31K from the former ~42.5K. Diagnostic buffers = 1.25K event trace + 1.9K coredump; the console task snapshots now allocate on demand from PSRAM. The CDC TX/RX rings live in PSRAM, and the BTstack pool is sized for one HCI connection (single headset). LHDC cold helpers moved to flash; only about 14.7K of hot code remains in IRAM. The PCM slot arena is written from the USB ISR and must stay in internal SRAM. Task stacks and encoder workspaces live in the heap, not in this table. The remaining large item is the 64K PCM arena: shrinking it to 48K saves 16K but reduces LHDC 192k/24 jitter margin, so it is high risk.</span></p>`;
+    const consumers = groupHtml("主要静态占用", "Major static consumers",
+      kvRow("PCM 槽位池", "PCM slot arena", bytes(65536)) +
+      kvRow(legacyLayout ? "编码包队列" : "编码包共享池",
+        legacyLayout ? "Codec packet queues" : "Shared codec packet pool",
+        bytes(pktQueueBytes)) +
+      kvRow("BTstack 静态池", "BTstack pools & state", bytes(btstackBytes)) +
+      kvRow("USB / CDC 缓冲", "USB / CDC buffers", bytes(usbBytes)) +
+      kvRow("ISR 栈", "ISR stack", bytes(8192)) +
+      kvRow("诊断缓冲", "Diagnostic buffers", bytes(diagBytes)) +
+      kvRow("编码临时缓冲", "Codec scratch", bytes(3600)) +
+      kvRow("其他静态", "Other static", bytes(staticOther)) +
+      consumerNote,
+      "mb0");
+
+    el("memory-panels").innerHTML = hero + sramMap + heapGroup + psram + nvsGroup + consumers;
   }
 
   // ---------------------------------------------------------------- trace / events

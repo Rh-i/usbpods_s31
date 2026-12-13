@@ -19,6 +19,7 @@
 #include "service/log/usbpods_log.h"
 #include "service/settings/settings.h"
 #include "service/settings/pair_slots.h"
+#include "codec_pkt_pool.h"
 
 
 static avdtp_stream_endpoint_t *stream_endpoint_sbc;
@@ -76,7 +77,7 @@ typedef struct
     uint8_t  data[SBC_PKT_MAX];
 } sbc_pkt_t;
 
-static sbc_pkt_t         s_sbc_q[SBC_PKT_QUEUE];
+static sbc_pkt_t        *s_sbc_q;
 static volatile uint8_t  s_sbc_head;
 static volatile uint8_t  s_sbc_tail;
 static volatile uint8_t  s_sbc_count;
@@ -103,7 +104,7 @@ static sbc_pkt_t *sbc_pkt_peek(void)
 {
     sbc_pkt_t *pkt = NULL;
     taskENTER_CRITICAL(&s_sbc_mux);
-    if (s_sbc_count > 0U)
+    if (s_sbc_q != NULL && s_sbc_count > 0U)
     {
         pkt = &s_sbc_q[s_sbc_tail];
     }
@@ -126,7 +127,7 @@ static bool sbc_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
 {
     bool ok = false;
     taskENTER_CRITICAL(&s_sbc_mux);
-    if (s_sbc_count < SBC_PKT_QUEUE)
+    if (s_sbc_q != NULL && s_sbc_count < SBC_PKT_QUEUE)
     {
         sbc_pkt_t *pkt = &s_sbc_q[s_sbc_head];
         pkt->len = len;
@@ -498,6 +499,13 @@ void codec_sbc_on_configuration(const uint8_t *packet){
 
     audio_slot_queue_configure_with_count(btstack_sbc_encoder_num_audio_frames(), AUDIO_SLOT_COUNT_SBC);
 
+    s_sbc_q = (sbc_pkt_t *)codec_pkt_pool_acquire(
+        CODEC_PKT_OWNER_SBC, sizeof(sbc_pkt_t) * (size_t)SBC_PKT_QUEUE);
+    if (s_sbc_q == NULL)
+    {
+        ULOG_ERR("SBC: packet pool busy — aborting setup\n");
+        return;
+    }
     sbc_pkt_reset();
     s_sbc_active = true;
     if (xTaskCreatePinnedToCore(sbc_encoder_task, "sbc_enc", 8192, NULL, 6,
@@ -601,6 +609,8 @@ static bool sbc_available(void){
 static void sbc_release(void){
     /* BTstack's SBC encoder is static state — nothing to free. */
     sbc_stop_task();
+    codec_pkt_pool_release(CODEC_PKT_OWNER_SBC);
+    s_sbc_q = NULL;
 }
 
 int codec_sbc_bitpool(void)

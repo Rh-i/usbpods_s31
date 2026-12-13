@@ -35,6 +35,7 @@
 #include "lhdcv5BT.h"
 
 #include "codec.h"
+#include "codec_pkt_pool.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"
 #include "device/usb/uac2.h"
@@ -150,7 +151,7 @@ typedef struct {
     uint8_t  data[LHDC_PKT_DATA];
 } lhdc_pkt_t;
 
-static lhdc_pkt_t       s_pktq[LHDC_PKT_QUEUE];
+static lhdc_pkt_t      *s_pktq;
 static volatile uint8_t s_pkt_head;
 static volatile uint8_t s_pkt_tail;
 static volatile uint8_t s_pkt_count;
@@ -630,7 +631,7 @@ static lhdc_pkt_t *lhdc_pkt_peek(void)
 {
     lhdc_pkt_t *pkt = NULL;
     taskENTER_CRITICAL(&s_pkt_mux);
-    if (s_pkt_count > 0U) {
+    if (s_pktq != NULL && s_pkt_count > 0U) {
         pkt = &s_pktq[s_pkt_tail];
     }
     taskEXIT_CRITICAL(&s_pkt_mux);
@@ -763,7 +764,7 @@ static void lhdc_encoder_task(void *arg)
         }
 
         taskENTER_CRITICAL(&s_pkt_mux);
-        if (s_pkt_count < LHDC_PKT_QUEUE) {
+        if (s_pktq != NULL && s_pkt_count < LHDC_PKT_QUEUE) {
             lhdc_pkt_t *pkt = &s_pktq[s_pkt_head];
             pkt->data[0] = (uint8_t)((out_frames << 2) | LHDC_LATENCY_BITS);
             pkt->data[1] = s_tx_seq++;
@@ -861,6 +862,14 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
     ULOG_LITE("LHDC init stack HWM: %u words\n",
            (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
+    s_pktq = (lhdc_pkt_t *)codec_pkt_pool_acquire(
+        CODEC_PKT_OWNER_LHDC, sizeof(lhdc_pkt_t) * (size_t)LHDC_PKT_QUEUE);
+    if (s_pktq == NULL) {
+        ULOG_ERR("LHDC: packet pool busy — aborting setup\n");
+        lhdcv5BT_free_handle(handleLHDC);
+        handleLHDC = NULL;
+        return;
+    }
     lhdc_pkt_reset(true);
 
     /* 全部 LHDC 编码任务（含 192k/24 900/1000）与 Controller、BTstack
@@ -905,6 +914,8 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
             xSemaphoreGive(s_lhdc_lock);
         }
         s_enc_active = false;
+        codec_pkt_pool_release(CODEC_PKT_OWNER_LHDC);
+        s_pktq = NULL;
         return;
     }
 
@@ -974,6 +985,8 @@ static void lhdc_release(void){
         xSemaphoreGive(s_lhdc_lock);
     }
     lhdc_pkt_reset(true);
+    codec_pkt_pool_release(CODEC_PKT_OWNER_LHDC);
+    s_pktq = NULL;
 }
 
 void codec_lhdc_get_encode_stats(uint32_t *calls, uint32_t *avg_us,

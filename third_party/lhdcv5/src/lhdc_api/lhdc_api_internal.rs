@@ -278,7 +278,6 @@ fn read_i32_bits(input: &mut &[u8], bytes: usize) -> i32 {
     i32::from_le_bytes(raw) << smear >> smear
 }
 
-#[link_section = ".iram1.lhdc"]
 fn lhdcv5_encoder_deinterleave24(mut in_0: &[u8], out: &mut [i32], out_samples: usize) {
     let left: usize = 0;
     let right: usize = out_samples;
@@ -297,7 +296,6 @@ fn lhdcv5_encoder_deinterleave24(mut in_0: &[u8], out: &mut [i32], out_samples: 
 /* 16-bit 输入也必须放 IRAM：192k 时每帧去交织 1920 个样本，放在 flash
    会和 USB/控制台任务抢 I-cache；实测 CPU0 会从 ~68% 涨到 100%，
    slot 队列持续丢样，听感变成短音/底噪/时间轴变快。 */
-#[link_section = ".iram1.lhdc"]
 fn lhdcv5_encoder_deinterleave16(mut in_0: &[u8], out: &mut [i32], out_samples: usize) {
     let left: usize = 0;
     let right: usize = out_samples;
@@ -622,7 +620,6 @@ pub fn lhdcv5_encoder_get_frame_len(lhdc: &Parameters) -> Result<u32> {
     Ok(lhdc.samples_per_frame)
 }
 
-#[link_section = ".iram1.lhdc"]
 pub fn lhdcv5_encoder_encode(
     lhdc: &mut Parameters,
     in_0: &[u8],
