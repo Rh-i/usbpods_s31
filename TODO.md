@@ -36,8 +36,28 @@ LDAC/LHDC 编码器、音频 slot/pump、设置/NVS、双核任务布局、共�
 - 并行 RGB 在 S31 上可行（`fb_in_psram` + 内部 bounce buffer），但 640×480
   单帧 600 KB、双缓冲 1.2 MB PSRAM，且持续扫描占用 DMA/PSRAM；本用途不值得。
 
-建议面板：3.5" 320×480 或 4.0" 480×480 QSPI IPS，RGB565，带 GRAM；
-触摸可选（I2C 电容屏），至少保留一组按键/旋钮。
+建议面板：3.5" 320×480 QSPI IPS、4.0" 480×480 QSPI IPS，或 2.1" 480×480
+QSPI AMOLED，RGB565，带 GRAM；触摸可选（I2C 电容屏），至少保留一组按键/旋钮。
+
+### 选型/Pinmux 注意（S31）
+
+- QSPI 主 IOMUX 在 GPIO20–25（CLK/CS/D0–D3），**与 SDMMC slot0 冲突**
+  （CLK=24、CMD=25、D0–D3=20–23）。二者不能同时用主 IOMUX：
+  SD 改用 slot1（35–40），或 QSPI 用第二组 IOMUX（52–57，和 JTAG 共用），
+  或 QSPI 走 GPIO matrix。先查模组 datasheet 再画板。
+- `esp_lcd` 的 `quad_mode` 只对颜色数据生效；命令/参数仍是单线。
+  选 SH8601/CO5300/AXS15231B 这类“1-line command + 4-line data”的控制器；
+  要求 4-line 命令的 QSPI 屏需要自定义驱动。
+- 80 MHz 是 SPI 源上限，不是 PCB/面板保证。640×480 RGB565 全屏理论
+  约 15.4 ms（65 fps），480×20 局部刷新约 0.48 ms；单线 SPI 全屏约
+  61.4 ms（16 fps）。bring-up 先用 40–60 MHz，再视信号质量提速。
+- LVGL draw buffer **不要放 PSRAM**：SPI master 可能把它复制到内部临时
+  DMA buffer，或与 PSRAM 带宽冲突；保持内部 SRAM。
+- 真正的 640×480 QSPI 面板较少；优先 320×480 或 480×480。
+- 并行 RGB 用 GPIO8–19 + 33–36 数据、40/43/44/45 同步（约 20 针），
+  需要 600 KB/帧 PSRAM framebuffer + 内部 bounce buffer，持续 DMA；
+  开 `CONFIG_PM_ENABLE` 时还会持有 no-light-sleep 锁。只适合高刷/视频，
+  不适合本副机。
 
 ## 1. 板级与引脚
 
