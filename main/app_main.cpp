@@ -16,6 +16,7 @@
 #include "service/settings/tx_power.h"
 #include "service/mode/bt_core_mode.h"
 #include "service/system/cpu_stats.h"
+#include "service/system/audio_trace.h"
 #include "service/system/system.hpp"
 
 namespace
@@ -40,6 +41,7 @@ extern "C" void app_main(void)
   (void)bt_core_mode_load();
   tx_power_init();
   cpu_stats_init();
+  audio_trace_init();
 
   status = board_init();
   if (status != Status::OK)

@@ -1,551 +1,538 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="usbpods-token" content="{{TOKEN}}">
-<title>USBPods S31 控制台</title>
+<meta name="usbpods-version" content="{{VERSION}}">
+<title>USBPods S31</title>
 <style>
   :root {
     color-scheme: dark;
-    --bg: #080d1a;
-    --bg-grad: radial-gradient(1200px 600px at 15% -10%, #12315a55, transparent 60%),
-               radial-gradient(900px 500px at 100% 0%, #0f766e44, transparent 55%);
-    --panel: #0f1729;
-    --panel-2: #131e35;
-    --panel-3: #182643;
-    --line: #24314e;
-    --line-soft: #1c2740;
-    --text: #e9efff;
-    --muted: #93a2c4;
-    --muted-2: #6f7f9f;
-    --accent: #5eead4;
-    --accent-strong: #2dd4bf;
-    --accent-2: #60a5fa;
-    --ok: #34d399;
-    --warn: #fbbf24;
-    --danger: #fb7185;
-    --shadow: 0 18px 50px #02040b66;
-    --radius: 16px;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --bg: #0d0f12;
+    --surface: #14171b;
+    --surface-2: #181c21;
+    --surface-3: #20252c;
+    --line: #292f37;
+    --line-strong: #3a424d;
+    --text: #e9ebee;
+    --muted: #949ca7;
+    --muted-2: #69727e;
+    --accent: #7fa7d9;
+    --accent-soft: #182332;
+    --ok: #70bd8e;
+    --warn: #d5aa62;
+    --bad: #d47a7a;
+    --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    --radius: 10px;
   }
   html[data-theme="light"] {
     color-scheme: light;
-    --bg: #f2f5fb;
-    --bg-grad: radial-gradient(1000px 500px at 10% -10%, #bfdbfe88, transparent 60%),
-               radial-gradient(800px 400px at 100% 0%, #99f6e455, transparent 55%);
-    --panel: #ffffff;
-    --panel-2: #f7f9ff;
-    --panel-3: #eef3fc;
-    --line: #d8e1f2;
-    --line-soft: #e6ecf7;
-    --text: #101a2e;
-    --muted: #5a6b8c;
-    --muted-2: #7d8cab;
-    --accent: #0f766e;
-    --accent-strong: #0d9488;
-    --accent-2: #2563eb;
-    --ok: #059669;
-    --warn: #b45309;
-    --danger: #e11d48;
-    --shadow: 0 18px 40px #1e293b1a;
+    --bg: #f5f6f8;
+    --surface: #ffffff;
+    --surface-2: #f7f8fa;
+    --surface-3: #eef1f5;
+    --line: #e1e5ea;
+    --line-strong: #c4cbd4;
+    --text: #17191d;
+    --muted: #616976;
+    --muted-2: #8b929c;
+    --accent: #2f639f;
+    --accent-soft: #eaf1fa;
+    --ok: #2d7a50;
+    --warn: #8a6423;
+    --bad: #a83e3e;
   }
   * { box-sizing: border-box; }
   html, body { min-height: 100%; }
-  body {
-    margin: 0;
-    background: var(--bg-grad), var(--bg);
-    color: var(--text);
-    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI",
-          "Noto Sans SC", "Microsoft YaHei", sans-serif;
-    -webkit-font-smoothing: antialiased;
-  }
-  button, input, select { font: inherit; color: inherit; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+  button, select, input { font: inherit; color: inherit; }
   button { cursor: pointer; }
-  a { color: var(--accent-2); }
-  .mono { font-family: var(--mono); }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .muted { color: var(--muted); }
-  .wrap { max-width: 1440px; margin: 0 auto; padding: 18px 22px 40px; }
+  .dim { color: var(--muted-2); }
+  .en { display: block; color: var(--muted-2); font-size: 9.5px; font-weight: 400; line-height: 1.35; margin-left: 0; }
+  .enblock { display: block; color: var(--muted-2); font-size: 9.5px; font-weight: 400; line-height: 1.45; margin-top: 3px; }
+  .bi { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; line-height: 1.25; }
+  .bi.center { align-items: center; }
+  .dot { width: 7px; height: 7px; display: inline-block; background: var(--muted-2); }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.bad { background: var(--bad); }
+  [hidden] { display: none !important; }
 
-  header.top {
-    position: sticky; top: 0; z-index: 20;
-    backdrop-filter: blur(14px);
-    background: color-mix(in srgb, var(--bg) 78%, transparent);
-    border-bottom: 1px solid var(--line-soft);
+  /* app bar */
+  .appbar { background: var(--surface); border-bottom: 1px solid var(--line); }
+  .appbar-inner {
+    max-width: 1080px; min-height: 64px; margin: 0 auto; padding: 7px 24px;
+    display: flex; align-items: center; gap: 14px;
   }
-  .top-inner {
-    max-width: 1440px; margin: 0 auto; padding: 12px 22px;
-    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  .brand { display: flex; align-items: center; gap: 10px; flex: none; }
+  .mark { width: 27px; height: 27px; border: 1px solid var(--line-strong); display: grid; place-items: center; font: 700 10px var(--mono); color: var(--accent); }
+  .brand b { display: block; font-size: 13px; font-weight: 600; }
+  .brand small { display: block; color: var(--muted); font-size: 9.5px; line-height: 1.35; margin-top: 1px; }
+  .brand small .en { font-size: 8.5px; }
+  .conn { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .conn .state { color: var(--text); font-size: 12px; }
+  .port-chip {
+    display: inline-flex; align-items: center; gap: 8px; max-width: 330px; min-height: 38px;
+    padding: 5px 9px; border: 1px solid var(--line); background: transparent;
+    color: var(--muted); font-size: 11px; text-align: left;
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .logo {
-    width: 38px; height: 38px; border-radius: 12px;
-    background: linear-gradient(145deg, var(--accent), var(--accent-2));
-    display: grid; place-items: center; color: #04121a; font-weight: 800;
-    box-shadow: 0 8px 24px #2dd4bf44;
-  }
-  .brand h1 { font-size: 17px; margin: 0; letter-spacing: .2px; }
-  .brand small { display: block; color: var(--muted); font-weight: 400; font-size: 11px; }
-  .pill {
-    display: inline-flex; align-items: center; gap: 7px;
-    padding: 6px 12px; border-radius: 999px; font-size: 12px;
-    border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
-    white-space: nowrap;
-  }
-  .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted-2); }
-  .pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
-  .pill.ok .dot { background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 18%, transparent); }
-  .pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); }
-  .pill.warn .dot { background: var(--warn); }
-  .pill.bad { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
-  .pill.bad .dot { background: var(--danger); }
-  .spacer { flex: 1; }
-  .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .port-chip:hover { border-color: var(--line-strong); color: var(--text); }
+  .port-chip .path { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); }
+  .port-chip .role { display: inline-flex; flex-direction: column; align-items: flex-start; line-height: 1.3; color: var(--muted-2); }
+  .port-chip .bi { line-height: 1.3; }
+  .appbar .spacer { flex: 1; }
+  .mode { display: flex; min-height: 40px; border: 1px solid var(--line); background: var(--surface-2); }
+  .mode button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; border: 0; background: transparent; color: var(--muted); padding: 5px 12px; font-size: 12px; line-height: 1.25; }
+  .mode button + button { border-left: 1px solid var(--line); }
+  .mode button[aria-pressed="true"] { background: var(--surface-3); color: var(--text); }
+  .icon { width: 36px; height: 36px; border: 1px solid var(--line); background: transparent; color: var(--muted); padding: 0; }
+  .icon:hover, .mode button:hover { color: var(--text); border-color: var(--line-strong); }
 
-  .btn {
-    border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
-    padding: 8px 13px; border-radius: 10px; transition: .15s ease;
-    display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
-  }
-  .btn:hover { border-color: var(--accent); transform: translateY(-1px); }
-  .btn:active { transform: translateY(0); }
-  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .btn.primary {
-    background: linear-gradient(135deg, var(--accent), var(--accent-strong));
-    color: #04231f; border-color: transparent; font-weight: 700;
-  }
-  .btn.ghost { background: transparent; }
-  .btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
-  .btn.small { padding: 5px 9px; border-radius: 8px; font-size: 12px; }
-  .btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
-  .icon-btn { width: 36px; height: 36px; justify-content: center; padding: 0; }
+  .container { max-width: 1080px; margin: 0 auto; padding: 30px 24px 48px; }
+  .page-head { display: flex; align-items: flex-start; gap: 20px; margin-bottom: 22px; }
+  .page-kicker { color: var(--muted-2); font-size: 10px; line-height: 1.3; letter-spacing: .08em; text-transform: uppercase; margin-bottom: 7px; }
+  .page-kicker .en { font-size: 8.5px; letter-spacing: .08em; text-transform: uppercase; }
+  .page-head h1 { margin: 0; font-size: 28px; line-height: 1.15; font-weight: 650; letter-spacing: -.01em; }
+  .page-head .sub { margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.35; }
+  .page-head .sub .en { margin-top: 1px; }
+  .page-head .spacer { flex: 1; }
+  .page-head .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
-  .stats {
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px; margin: 18px 0;
-  }
-  .card {
-    background: linear-gradient(180deg, var(--panel-2), var(--panel));
-    border: 1px solid var(--line); border-radius: var(--radius);
-    box-shadow: var(--shadow); padding: 14px 16px; min-width: 0;
-  }
-  .card h3 {
-    margin: 0 0 8px; font-size: 11px; letter-spacing: .12em;
-    text-transform: uppercase; color: var(--muted-2); font-weight: 700;
-  }
-  .metric { font-size: 21px; font-weight: 700; letter-spacing: .2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .metric.small { font-size: 16px; }
-  .metric .unit { font-size: 11px; color: var(--muted); font-weight: 500; margin-left: 4px; }
-  .sub { color: var(--muted); font-size: 12px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .bar { height: 6px; background: var(--panel-3); border-radius: 999px; overflow: hidden; margin-top: 9px; }
-  .bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); border-radius: inherit; transition: width .35s ease; }
-  .bar.warn > i { background: linear-gradient(90deg, var(--warn), #fb923c); }
-  .bar.bad > i { background: linear-gradient(90deg, var(--danger), #f43f5e); }
-  .kv-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--muted); }
-  .kv-row b { color: var(--text); font-weight: 600; }
+  .group { border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius); overflow: hidden; margin-bottom: 16px; }
+  .group-head { display: flex; align-items: flex-start; gap: 8px; padding: 11px 16px; border-bottom: 1px solid var(--line); }
+  .group-head h2 { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.3; }
+  .group-head .en { font-size: 10px; }
+  .group-body { padding: 16px; }
+  .row { display: grid; grid-template-columns: minmax(120px, .8fr) minmax(0, 1.2fr) auto; gap: 16px; align-items: center; padding: 11px 16px; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .row { min-height: 54px; }
+  .row .k { color: var(--muted); font-size: 12.5px; line-height: 1.3; }
+  .row .k small { display: block; color: var(--muted-2); font-size: 9.5px; font-weight: 400; margin-top: 1px; }
+  .row .v { line-height: 1.4; min-width: 0; }
+  .row .v.mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .v .en { font-family: var(--sans); font-size: 9px; }
+  .row .v { font: 12px var(--mono); color: var(--text); }
+  .row .a { justify-self: end; }
+  .row-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
-  .main { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 16px; align-items: start; }
-  .panel {
-    background: linear-gradient(180deg, var(--panel-2), var(--panel));
-    border: 1px solid var(--line); border-radius: var(--radius);
-    box-shadow: var(--shadow); overflow: hidden;
-  }
-  .panel-head {
-    display: flex; align-items: center; gap: 10px;
-    padding: 14px 16px; border-bottom: 1px solid var(--line-soft);
-  }
-  .panel-head h2 { margin: 0; font-size: 14px; }
-  .panel-head .spacer { flex: 1; }
-  .panel-body { padding: 14px 16px; }
+  .btn { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-height: 38px; padding: 5px 12px; border: 1px solid var(--line-strong); background: transparent; border-radius: 7px; font-size: 12px; line-height: 1.25; text-align: center; }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #0c1420; font-weight: 650; }
+  .btn.primary:hover { color: #0c1420; opacity: .92; }
+  .btn.bad { color: var(--bad); }
+  .btn.small { min-height: 31px; padding: 4px 9px; font-size: 10.5px; }
+  .btn .en { font-size: 9px; }
 
-  .slot {
-    position: relative; border: 1px solid var(--line); border-radius: 13px;
-    background: var(--panel-2); padding: 11px 12px; margin-bottom: 9px;
-    cursor: pointer; transition: .15s ease;
+  /* simple */
+  .device-switch { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--surface); margin-bottom: 16px; }
+  .device-btn {
+    display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 8px; align-items: center;
+    min-height: 66px; padding: 10px 14px; border: 0; border-right: 1px solid var(--line);
+    background: transparent; text-align: left; color: var(--text);
   }
-  .slot:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
-  .slot.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
-  .slot.current::before {
-    content: ""; position: absolute; left: -1px; top: 12px; bottom: 12px; width: 3px;
-    background: var(--ok); border-radius: 3px;
-  }
-  .slot-top { display: flex; align-items: center; gap: 8px; }
-  .slot-no {
-    width: 25px; height: 25px; border-radius: 8px; display: grid; place-items: center;
-    background: var(--panel-3); color: var(--muted); font-weight: 700; font-size: 12px;
-    flex: none;
-  }
-  .slot.selected .slot-no { background: var(--accent); color: #04231f; }
-  .slot-name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .slot-mac { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 2px; }
-  .slot-flags { margin-left: auto; display: flex; gap: 5px; align-items: center; }
-  .tag {
-    font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--line);
-    color: var(--muted); white-space: nowrap;
-  }
-  .tag.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
-  .caps { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px; }
-  .cap { font-size: 10px; padding: 2px 6px; border-radius: 6px; background: var(--panel-3); color: var(--muted); }
-  .cap.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel-3)); }
-  .slot-actions { display: flex; gap: 6px; margin-top: 14px; flex-wrap: wrap; }
+  .device-btn:last-child { border-right: 0; }
+  .device-btn:hover { background: var(--surface-2); }
+  .device-btn[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 0 2px 0 var(--accent); }
+  .device-btn .n { color: var(--muted-2); font: 10px var(--mono); }
+  .device-btn .nm { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .device-btn .mt { display: block; color: var(--muted); font-size: 10px; line-height: 1.3; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .device-btn .mt .en { font-size: 9px; }
+  .device-btn[aria-selected="true"] .nm { color: var(--accent); }
+  .device-btn.empty .nm { color: var(--muted-2); }
 
-  .tabs { display: flex; gap: 4px; padding: 10px 12px 0; border-bottom: 1px solid var(--line-soft); flex-wrap: wrap; }
-  .tab {
-    border: 0; background: transparent; color: var(--muted); padding: 9px 13px 11px;
-    border-bottom: 2px solid transparent; border-radius: 8px 8px 0 0; font-weight: 600;
-  }
-  .tab:hover { color: var(--text); background: var(--panel-3); }
-  .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
-  .tab-panel { padding: 16px; display: none; }
-  .tab-panel.active { display: block; }
+  .simple-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  .quality { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .quality button { border: 1px solid var(--line); background: var(--surface-2); border-radius: 7px; padding: 10px 12px; text-align: left; line-height: 1.3; }
+  .quality button b { display: block; font-size: 12.5px; font-weight: 550; line-height: 1.3; }
+  .quality button small { display: block; color: var(--muted); font-size: 10px; line-height: 1.35; margin-top: 4px; }
+  .quality button small .en { font-size: 9px; }
+  .quality button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+  .quality button[aria-pressed="true"] b { color: var(--accent); }
+  .quality button:disabled { opacity: .45; cursor: not-allowed; }
+  .volume-row { display: grid; grid-template-columns: 1fr 58px; gap: 16px; align-items: center; }
+  .volume-row input { width: 100%; accent-color: var(--accent); }
+  .volume-row output { text-align: right; font: 12px var(--mono); color: var(--muted); }
+  .note { margin: 12px 0 0; color: var(--muted-2); font-size: 11px; line-height: 1.65; }
+  .simple-foot { display: flex; align-items: flex-start; gap: 9px; flex-wrap: wrap; color: var(--muted); font-size: 11px; margin-top: 4px; }
+  .simple-foot .bi { line-height: 1.3; }
+  .simple-foot .sep { color: var(--muted-2); align-self: center; }
 
-  .section { margin-bottom: 22px; }
-  .section:last-child { margin-bottom: 0; }
-  .section-title { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-  .section-title h4 { margin: 0; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted-2); }
-  .section-title .hint { font-size: 11px; color: var(--muted-2); font-weight: 400; text-transform: none; letter-spacing: 0; }
+  /* pro */
+  .pro-head { margin-bottom: 16px; }
+  .pro-head h1 { margin: 0; font-size: 24px; font-weight: 650; letter-spacing: -.01em; }
+  .pro-head p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+  .pro-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 16px; overflow: auto; }
+  .pro-tabs button {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+    border: 0; background: transparent; color: var(--muted); font-size: 12.5px; line-height: 1.25;
+    padding: 8px 12px 9px; border-bottom: 2px solid transparent; white-space: nowrap;
+  }
+  .pro-tabs button small { display: block; color: var(--muted-2); font-size: 9px; margin-left: 0; }
+  .pro-tabs button:hover { color: var(--text); }
+  .pro-tabs button[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
+  .chain { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--surface); margin-bottom: 16px; }
+  .node { padding: 13px 14px; border-right: 1px solid var(--line); min-width: 0; }
+  .node:last-child { border-right: 0; }
+  .node .lab { color: var(--muted); font-size: 10.5px; line-height: 1.3; }
+  .node .lab .en { font-size: 9px; }
+  .node .val { margin-top: 7px; font: 15px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .node .sub { margin-top: 4px; color: var(--muted); font-size: 10px; line-height: 1.55; }
+  .node.hot { background: var(--accent-soft); }
+  .node.hot .lab { color: var(--accent); }
+  .node .ok { color: var(--ok); }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  .triple { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; align-items: start; }
+  .kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; min-height: 36px; padding: 6px 16px; border-bottom: 1px solid var(--line); font-size: 11px; }
+  .kv:last-child { border-bottom: 0; }
+  .kv .k { color: var(--muted); line-height: 1.3; }
+  .kv .k .en { font-size: 9px; }
+  .kv .v { font-family: var(--mono); }
+  .kv.ok .v { color: var(--ok); }
+  .kv.bad .v { color: var(--bad); }
+  .meter { padding: 14px 16px 16px; }
+  .meter-row { display: grid; grid-template-columns: 132px minmax(0, 1fr) 168px; gap: 12px; align-items: center; padding: 8px 0; }
+  .meter-row .k { color: var(--muted); font-size: 10.5px; line-height: 1.3; white-space: normal; }
+  .meter-row .k .en { font-size: 9px; }
+  .meter-row .v { color: var(--muted); font: 10px var(--mono); text-align: right; line-height: 1.4; }
+  .bar { height: 9px; border: 1px solid var(--line); display: flex; background: var(--surface-2); }
+  .bar i { display: block; height: 100%; }
+  .bar .iram { background: var(--accent); }
+  .bar .static { background: #71849c; }
+  .bar .used { background: #8ca7c6; }
+  .bar .ps { background: var(--ok); }
+  .bar .nvs { background: var(--muted); }
+  .bar.thin { height: 6px; }
+  .pro-note { margin: 0; padding: 0 16px 16px; color: var(--muted-2); font-size: 10.5px; line-height: 1.6; }
 
-  .codec-row {
-    display: flex; align-items: center; gap: 12px; padding: 9px 10px;
-    border: 1px solid var(--line-soft); border-radius: 10px; margin-bottom: 7px;
-    background: var(--panel-2);
-  }
-  .codec-row.unsupported { opacity: .42; }
-  .codec-row .name { font-weight: 650; width: 74px; flex: none; }
-  .codec-row .desc { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .switch { position: relative; width: 42px; height: 23px; flex: none; }
-  .switch input { opacity: 0; width: 0; height: 0; }
-  .switch span {
-    position: absolute; inset: 0; border-radius: 999px; background: var(--panel-3);
-    border: 1px solid var(--line); transition: .18s;
-  }
-  .switch span::after {
-    content: ""; position: absolute; left: 3px; top: 2px; width: 17px; height: 17px;
-    border-radius: 50%; background: var(--muted); transition: .18s;
-  }
-  .switch input:checked + span { background: color-mix(in srgb, var(--accent) 30%, var(--panel-3)); border-color: var(--accent); }
-  .switch input:checked + span::after { left: 20px; background: var(--accent); }
-  .switch input:disabled + span { opacity: .4; }
+  .events { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+  .events-head { display: flex; align-items: center; gap: 9px; padding: 9px 14px; border-bottom: 1px solid var(--line); }
+  .events-head .t { color: var(--muted); font-size: 10.5px; letter-spacing: .02em; line-height: 1.3; }
+  .events-head .t .en { font-size: 9px; letter-spacing: 0; text-transform: none; }
+  .events-head .spacer { flex: 1; }
+  .events-body { max-height: 480px; overflow: auto; }
+  .ev { display: grid; grid-template-columns: 78px 70px minmax(0, 1fr) 174px; gap: 12px; align-items: center; padding: 7px 14px; border-bottom: 1px solid var(--line); font-size: 11px; }
+  .ev:last-child { border-bottom: 0; }
+  .ev .tm { font: 10px var(--mono); color: var(--muted); }
+  .ev .tag { font: 10px var(--mono); color: var(--muted); }
+  .ev .tag.usb { color: var(--accent); }
+  .ev .tag.bt { color: var(--ok); }
+  .ev .tag.enc { color: var(--warn); }
+  .ev .tag.drop { color: var(--bad); }
+  .ev .msg { line-height: 1.3; }
+  .ev .msg .en { font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ev .dt { color: var(--muted); font: 10px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .events.compact .events-body { max-height: 170px; }
 
-  .seg { display: flex; gap: 6px; flex-wrap: wrap; }
-  .seg button {
-    border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
-    padding: 6px 10px; border-radius: 8px; font-size: 12px; min-width: 46px;
-  }
-  .seg button:hover { border-color: var(--accent); color: var(--text); }
-  .seg button.active { background: var(--accent); color: #04231f; border-color: transparent; font-weight: 700; }
-  .seg button:disabled { opacity: .35; cursor: not-allowed; }
-  .field { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
-  .field > label { width: 104px; flex: none; color: var(--muted); font-size: 12px; }
+  .settings { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { color: var(--muted); font-size: 10.5px; line-height: 1.3; letter-spacing: 0; text-transform: none; }
+  .field label .en { font-size: 9px; }
+  .field select, .field input { height: 34px; border: 1px solid var(--line); background: var(--surface-2); border-radius: 6px; padding: 0 8px; font: 12px var(--mono); }
+  .field.wide { grid-column: 1 / -1; }
 
-  .scan-list { border: 1px solid var(--line-soft); border-radius: 10px; overflow: hidden; }
-  .scan-item {
-    display: flex; align-items: center; gap: 10px; padding: 10px 12px;
-    border-bottom: 1px solid var(--line-soft); cursor: pointer;
-  }
+  .notice { max-width: 1080px; margin: 16px auto 0; padding: 11px 13px; border: 1px solid var(--line); border-left: 3px solid var(--warn); background: var(--surface); border-radius: 7px; font-size: 12px; line-height: 1.35; }
+  .notice .en { font-size: 9.5px; }
+  .notice.bad { border-left-color: var(--bad); }
+  .setup { max-width: 1080px; margin: 12px auto 0; padding: 16px; border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius); }
+  .setup h3 { margin: 0 0 6px; font-size: 14px; line-height: 1.3; }
+  .setup h3 .en { font-size: 9.5px; }
+  .setup p { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  .setup p .en { font-size: 9.5px; }
+  .setup pre { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); background: var(--bg); overflow: auto; font: 11px/1.7 var(--mono); }
+
+  dialog { width: min(560px, calc(100vw - 30px)); padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; }
+  dialog::backdrop { background: #0009; }
+  .dialog-head { display: flex; align-items: center; gap: 8px; padding: 15px 17px; border-bottom: 1px solid var(--line); }
+  .dialog-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .dialog-head .en { margin-left: 6px; }
+  .dialog-head .spacer { flex: 1; }
+  .dialog-body { padding: 4px 0; }
+  .port-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 11px 17px; font-size: 12px; }
+  .port-row + .port-row { border-top: 1px solid var(--line); }
+  .port-row:hover { background: var(--surface-2); }
+  .port-row input { accent-color: var(--accent); }
+  .port-row .mono { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .port-row .meta { display: block; color: var(--muted); font-size: 10px; line-height: 1.4; margin-top: 3px; }
+  .port-row .meta .en { font-size: 9px; }
+  .port-row .bi { line-height: 1.25; }
+  .port-row .role { display: inline-flex; flex-direction: column; align-items: center; gap: 0; color: var(--ok); font-size: 10px; line-height: 1.3; border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px; white-space: nowrap; }
+  .port-row .role .en { font-size: 8px; }
+  .port-row .meta .en { margin-top: 1px; }
+  .port-row > span { line-height: 1.3; }
+  .port-row .role.debug { color: var(--warn); }
+  .port-row.disabled { opacity: .5; }
+  .dialog-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 17px; border-top: 1px solid var(--line); }
+  .dialog-foot .hintline { color: var(--muted-2); font-size: 10px; line-height: 1.3; }
+  .dialog-foot .hintline .en { font-size: 8.5px; }
+  .dialog-foot .spacer { flex: 1; }
+  .scan-tools { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; padding: 13px 17px; border-bottom: 1px solid var(--line); }
+  .scan-target { display: flex; flex-direction: column; gap: 2px; margin-left: auto; color: var(--muted); font-size: 10px; }
+  .scan-target .en { font-size: 8.5px; }
+  .scan-target select { min-width: 150px; height: 31px; border: 1px solid var(--line); background: var(--surface-2); border-radius: 6px; padding: 0 7px; font: 11px var(--mono); }
+  .scan-status { padding: 9px 17px; color: var(--muted); font-size: 10.5px; line-height: 1.35; }
+  .scan-status .en { font-size: 9px; }
+  .scan-list { max-height: 300px; overflow: auto; border-top: 1px solid var(--line); }
+  .scan-item { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 9px; align-items: center; padding: 10px 17px; border-bottom: 1px solid var(--line); font-size: 11.5px; }
   .scan-item:last-child { border-bottom: 0; }
-  .scan-item:hover { background: var(--panel-3); }
+  .scan-item:hover { background: var(--surface-2); }
   .scan-item input { accent-color: var(--accent); }
-  .scan-item .meta { flex: 1; min-width: 0; }
-  .scan-item .meta b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .scan-item .meta span { font-size: 11px; color: var(--muted); font-family: var(--mono); }
-  .empty { padding: 26px 10px; text-align: center; color: var(--muted-2); font-size: 13px; }
+  .scan-item b { display: block; font-size: 12px; font-weight: 550; }
+  .scan-item .meta { display: block; color: var(--muted); font: 10px var(--mono); margin-top: 2px; }
+  .empty { padding: 18px 17px; color: var(--muted-2); font-size: 11px; }
 
-  .diag-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
-  .diag-stat { border: 1px solid var(--line-soft); border-radius: 10px; padding: 9px 11px; background: var(--panel-2); }
-  .diag-stat span { display: block; font-size: 10px; color: var(--muted-2); text-transform: uppercase; letter-spacing: .08em; }
-  .diag-stat b { font-family: var(--mono); font-size: 14px; }
-  pre.console {
-    margin: 0; background: #050910; color: #c9d6f2; border: 1px solid var(--line);
-    border-radius: 10px; padding: 12px; max-height: 260px; overflow: auto;
-    font: 12px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word;
+  .btn:disabled, .seg button:disabled, .codec-row input:disabled { opacity: .38; cursor: not-allowed; }
+  .btn.primary:disabled { opacity: .32; }
+  .toast-wrap { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 7px; z-index: 50; pointer-events: none; }
+  .toast { max-width: 360px; padding: 9px 12px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); border-left: 3px solid var(--ok); border-radius: 7px; font-size: 11px; box-shadow: 0 8px 24px #0005; }
+  .toast.err { border-left-color: var(--bad); }
+
+  .kv-list .kv { min-height: 36px; }
+  .seg { display: flex; flex-wrap: wrap; gap: 4px; }
+  .seg button { min-height: 30px; padding: 3px 8px; border: 1px solid var(--line); background: var(--surface-2); border-radius: 6px; font: 10.5px var(--mono); color: var(--muted); }
+  .seg button:hover { border-color: var(--line-strong); color: var(--text); }
+  .seg button.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .codec-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) 40px; gap: 10px; align-items: center; min-height: 42px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 11px; }
+  .codec-row:last-child { border-bottom: 0; }
+  .codec-row .name { font-size: 11.5px; font-weight: 550; }
+  .codec-row .desc { color: var(--muted); font-size: 9.5px; line-height: 1.35; }
+  .codec-row.unsupported { opacity: .45; }
+  .switch { position: relative; width: 32px; height: 18px; display: inline-block; }
+  .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+  .switch span { display: block; width: 32px; height: 18px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface-3); }
+  .switch span::after { content: ""; display: block; width: 12px; height: 12px; margin: 2px; border-radius: 50%; background: var(--muted); transition: transform .15s, background .15s; }
+  .switch input:checked + span { border-color: var(--accent); background: var(--accent-soft); }
+  .switch input:checked + span::after { transform: translateX(14px); background: var(--accent); }
+  .config-field { padding: 11px 16px; border-bottom: 1px solid var(--line); }
+  .config-field:last-child { border-bottom: 0; }
+  .config-field .fl { color: var(--muted); font-size: 10.5px; line-height: 1.3; margin-bottom: 6px; }
+  .config-field .fl .en { font-size: 9px; }
+  .config-field .hint { margin-top: 5px; color: var(--muted-2); font-size: 9.5px; line-height: 1.4; }
+  .auto-host { display: flex; align-items: center; gap: 7px; margin-top: 9px; color: var(--muted); font-size: 10.5px; line-height: 1.3; }
+  .auto-host input { accent-color: var(--accent); }
+  .auto-host .en { font-size: 9px; }
+  .config-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 13px 16px; }
+  .device-btn[aria-selected="true"] .nm { color: var(--accent); }
+  .device-btn .cur { color: var(--accent); font-size: 8.5px; }
+  .device-btn .st { color: var(--muted); }
+  .device-btn.empty .st { color: var(--muted-2); }
+  .device-btn .st.ok { color: var(--ok); }
+  .simple-foot .err { color: var(--bad); }
+  .notice .zh, .setup .zh { display: block; }
+  .notice .en, .setup .en { font-size: 9.5px; }
+  .setup pre { white-space: pre-wrap; }
+
+
+  @media (max-width: 1120px) {
+    .appbar-inner { flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+    .appbar .spacer { flex: 1 1 120px; }
+    .mode { margin-left: auto; }
   }
-  html[data-theme="light"] pre.console { background: #0f172a; color: #dbe7ff; }
-
-  .log { max-height: 420px; overflow: auto; border: 1px solid var(--line-soft); border-radius: 10px; background: #050910; }
-  html[data-theme="light"] .log { background: #0f172a; }
-  .log-line { display: flex; gap: 10px; padding: 5px 12px; border-bottom: 1px solid #ffffff0d; font: 12px/1.5 var(--mono); color: #c9d6f2; }
-  .log-line:last-child { border-bottom: 0; }
-  .log-line .t { color: #64748b; flex: none; }
-  .log-line .x { white-space: pre-wrap; word-break: break-word; }
-
-  .volume { display: flex; align-items: center; gap: 10px; }
-  input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 20px; background: transparent; }
-  input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: 999px; background: var(--panel-3); }
-  input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none; width: 17px; height: 17px; border-radius: 50%;
-    background: var(--accent); margin-top: -5.5px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+  @media (max-width: 960px) {
+    .simple-grid { grid-template-columns: 1fr; }
+    .triple { grid-template-columns: 1fr 1fr; }
+    .chain { grid-template-columns: repeat(3, 1fr); }
+    .node:nth-child(3) { border-right: 0; }
+    .node:nth-child(n+4) { border-top: 1px solid var(--line); }
   }
-  input[type="range"]::-moz-range-track { height: 6px; border-radius: 999px; background: var(--panel-3); }
-  input[type="range"]::-moz-range-thumb { width: 17px; height: 17px; border: 0; border-radius: 50%; background: var(--accent); }
-  select {
-    background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
-    padding: 7px 10px; min-width: 120px;
-  }
-  .notice {
-    border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line));
-    background: color-mix(in srgb, var(--warn) 9%, var(--panel));
-    color: var(--text); border-radius: 10px; padding: 10px 12px; font-size: 12px;
-  }
-  .notice.info { border-color: color-mix(in srgb, var(--accent-2) 35%, var(--line)); background: color-mix(in srgb, var(--accent-2) 8%, var(--panel)); }
-  .mono-sm { font: 11px/1.5 var(--mono); color: var(--muted); }
-
-  .toast-wrap { position: fixed; right: 18px; bottom: 18px; z-index: 50; display: flex; flex-direction: column; gap: 8px; max-width: min(380px, 90vw); }
-  .toast {
-    background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent);
-    border-radius: 10px; padding: 10px 13px; box-shadow: var(--shadow); font-size: 13px;
-    animation: slide .18s ease; word-break: break-word;
-  }
-  .toast.err { border-left-color: var(--danger); }
-  @keyframes slide { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-
-  .offline-banner { display: none; margin: 0 0 14px; }
-  .offline-banner.show { display: block; }
-
-  footer.foot { color: var(--muted-2); font-size: 11px; padding: 18px 4px 0; display: flex; gap: 14px; flex-wrap: wrap; }
-
-  @media (max-width: 1080px) {
-    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .main { grid-template-columns: 1fr; }
-  }
-  @media (max-width: 620px) {
-    .wrap { padding: 12px 12px 30px; }
-    .top-inner { padding: 10px 12px; }
-    .stats { grid-template-columns: 1fr; }
-    .brand h1 { font-size: 15px; }
-    .field { flex-direction: column; align-items: flex-start; gap: 5px; }
-    .field > label { width: auto; }
-    .slot-actions .btn { flex: 1; justify-content: center; }
+  @media (max-width: 720px) {
+    .appbar-inner { height: auto; min-height: 64px; flex-wrap: wrap; padding: 8px 14px; gap: 8px; }
+    .conn { display: none; }
+    .container { padding: 22px 14px 40px; }
+    .page-head { flex-direction: column; gap: 12px; }
+    .page-head h1 { font-size: 24px; }
+    .device-switch { grid-template-columns: 1fr 1fr; }
+    .device-btn:nth-child(2) { border-right: 0; }
+    .device-btn:nth-child(n+3) { border-top: 1px solid var(--line); }
+    .quality { grid-template-columns: 1fr; }
+    .chain { grid-template-columns: 1fr 1fr; }
+    .node { border-right: 0; border-bottom: 1px solid var(--line); }
+    .split, .triple { grid-template-columns: 1fr; }
+    .settings { grid-template-columns: 1fr; }
+    .row { grid-template-columns: 1fr; gap: 6px; }
+    .row .a { justify-self: start; }
+    .ev { grid-template-columns: 64px 64px minmax(0, 1fr); }
+    .ev .dt { display: none; }
+    .meter-row { grid-template-columns: 116px minmax(0, 1fr); }
+    .meter-row .v { grid-column: 2; text-align: left; }
   }
 </style>
 </head>
-<body>
-<header class="top">
-  <div class="top-inner">
-    <div class="brand">
-      <div class="logo">S31</div>
-      <div>
-        <h1>USBPods S31 <span class="muted" style="font-weight:400">控制台</span></h1>
-        <small id="brand-sub">正在读取设备…</small>
-      </div>
-    </div>
-    <span id="link-pill" class="pill"><span class="dot"></span><span id="link-text">连接中</span></span>
-    <span id="demo-pill" class="pill warn" style="display:none"><span class="dot"></span>Demo 模拟</span>
+<body data-view="simple">
+<header class="appbar">
+  <div class="appbar-inner">
+    <div class="brand"><span class="mark">S31</span><span><b>USBPods S31</b><small><span class="zh">USB 蓝牙声卡</span><span class="en">Bluetooth audio</span></small></span></div>
+    <div class="conn"><span class="dot ok" id="top-dot"></span><span class="state" id="top-state">已连接 <span class="en">Connected</span></span></div>
+    <button class="port-chip" id="port-btn" type="button" title="选择串口 / Select port">
+      <span class="path" id="port-path">/dev/ttyACM0</span>
+      <span class="role" id="port-role"><span class="zh">产品端口</span><span class="en">Product port</span></span>
+    </button>
     <div class="spacer"></div>
-    <div class="toolbar">
-      <span id="refresh-dot" class="pill" title="自动刷新"><span class="dot"></span><span id="refresh-text">自动刷新</span></span>
-      <button class="btn small" data-act="refresh" title="立即重新读取全部状态">刷新</button>
-      <button class="btn small icon-btn" id="theme-btn" title="切换深/浅色" aria-label="切换主题">◐</button>
+    <div class="mode" role="group" aria-label="界面模式 / View mode">
+      <button type="button" data-view="simple" aria-pressed="true">普通使用 <span class="en">Normal use</span></button>
+      <button type="button" data-view="pro" aria-pressed="false">详细参数 <span class="en">Detailed parameters</span></button>
     </div>
+    <button class="icon" id="theme" type="button" title="切换明暗 / Toggle theme">◐</button>
   </div>
 </header>
 
-<div class="wrap">
-  <div id="offline-banner" class="notice offline-banner"></div>
+<div id="notice" class="notice" hidden></div>
+<section id="setup" class="setup" hidden>
+  <h3 id="setup-title"><span class="zh">需要设置串口权限</span><span class="en">Allow serial access</span></h3>
+  <p id="setup-desc"></p>
+  <pre id="setup-cmd"></pre>
+  <button class="btn small" type="button" data-copy>复制命令 <span class="en">Copy</span></button>
+  <button class="btn small" type="button" data-scene="online">重新检测 <span class="en">Retry</span></button>
+</section>
 
-  <section class="stats" aria-label="实时状态">
-    <div class="card">
-      <h3>连接</h3>
-      <div class="metric" id="stat-link">--</div>
-      <div class="sub" id="stat-link-sub">串口 --</div>
+<main class="container">
+  <section id="simple-view">
+    <div class="page-head">
+      <div>
+        <div class="page-kicker"><span class="zh">当前耳机</span><span class="en">Current headphone</span></div>
+        <h1 id="hero-name">MIRAGE</h1>
+        <div class="sub" id="hero-state"><span class="zh">已连接 · 播放中 · 槽位 3</span><span class="en">Connected · Playing · Slot 3</span></div>
+      </div>
+      <div class="spacer"></div>
+      <div class="actions">
+        <button class="btn" id="btn-scan" type="button">扫描新耳机 <span class="en">Scan for headphones</span></button>
+        <button class="btn primary" id="btn-connect" type="button">连接 <span class="en">Connect</span></button>
+        <button class="btn" id="btn-reconnect" type="button">重连 <span class="en">Reconnect</span></button>
+        <button class="btn bad" id="btn-disconnect" type="button">断开连接 <span class="en">Disconnect</span></button>
+      </div>
     </div>
-    <div class="card">
-      <h3>USB → 编码</h3>
-      <div class="metric small" id="stat-format">--</div>
-      <div class="sub" id="stat-format-sub">等待数据</div>
+
+    <div class="device-switch" id="device-switch"></div>
+
+    <div class="simple-grid">
+      <div>
+        <div class="group">
+          <div class="group-head"><h2>音质 <span class="en">Sound</span></h2></div>
+          <div class="group-body">
+            <div class="quality" id="quality-modes" role="group" aria-label="音质模式 / Sound mode">
+              <button type="button" data-quality="auto" aria-pressed="true"><b>自动 <span class="en">Auto</span></b><small><span class="zh">推荐</span><span class="en">Recommended</span></small></button>
+              <button type="button" data-quality="high" aria-pressed="false"><b>高音质 <span class="en">High quality</span></b><small><span class="zh">更耗电</span><span class="en">Uses more power</span></small></button>
+              <button type="button" data-quality="stable" aria-pressed="false"><b>稳定 <span class="en">Stable</span></b><small><span class="zh">干扰环境</span><span class="en">Noisy environment</span></small></button>
+            </div>
+            <p class="note" id="hero-summary"><span class="zh">自动选择适合耳机和环境的编码与码率。</span><span class="enblock">Auto picks the codec and bitrate for the headset and RF conditions.</span></p>
+          </div>
+        </div>
+        <div class="group" style="margin-bottom:0">
+          <div class="group-head"><h2>音量 <span class="en">Volume</span></h2></div>
+          <div class="group-body">
+            <div class="volume-row">
+              <input id="volume" type="range" min="0" max="100" value="46" aria-label="音量 / Volume">
+              <output id="volume-out">46%</output>
+            </div>
+            <p class="note" id="volume-note"><span class="zh">界面、耳机 AVRCP 和主机音量三处同步。</span><span class="enblock">3-way sync between the UI, headset AVRCP, and host volume.</span></p>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="group" style="margin-bottom:0">
+          <div class="group-head"><h2>连接与设备 <span class="en">Connection &amp; device</span></h2></div>
+          <div id="simple-connection"></div>
+        </div>
+      </div>
     </div>
-    <div class="card">
-      <h3>流 / 码率</h3>
-      <div class="metric" id="stat-stream">--</div>
-      <div class="sub" id="stat-stream-sub">--</div>
-    </div>
-    <div class="card">
-      <h3>音量 / TX</h3>
-      <div class="metric" id="stat-vol">--<span class="unit">%</span></div>
-      <div class="sub" id="stat-vol-sub">TX --</div>
-    </div>
-    <div class="card">
-      <h3>CPU0</h3>
-      <div class="metric" id="stat-cpu0">--<span class="unit">%</span></div>
-      <div class="bar" id="bar-cpu0"><i></i></div>
-      <div class="sub" id="stat-cpu0-sub">业务 / USB 核</div>
-    </div>
-    <div class="card">
-      <h3>CPU1</h3>
-      <div class="metric" id="stat-cpu1">--<span class="unit">%</span></div>
-      <div class="bar" id="bar-cpu1"><i></i></div>
-      <div class="sub" id="stat-cpu1-sub">Controller / BTstack / 编码</div>
-    </div>
-    <div class="card">
-      <h3>内部 RAM</h3>
-      <div class="metric small" id="stat-ram">--</div>
-      <div class="bar" id="bar-ram"><i></i></div>
-      <div class="sub" id="stat-ram-sub">--</div>
-    </div>
-    <div class="card">
-      <h3>PSRAM / NVS</h3>
-      <div class="metric small" id="stat-ps">--</div>
-      <div class="sub" id="stat-nvs">--</div>
-      <div class="bar" id="bar-ps"><i></i></div>
-    </div>
+    <div class="simple-foot" id="simple-foot" style="margin-top:16px"></div>
   </section>
 
-  <div class="main">
-    <section class="panel">
-      <div class="panel-head">
-        <h2>配对槽位</h2>
-        <div class="spacer"></div>
-        <button class="btn small" data-act="scan">扫描</button>
-      </div>
-      <div class="panel-body">
-        <div id="slots"></div>
-        <div class="slot-actions">
-          <button class="btn primary small" id="btn-connect">连接</button>
-          <button class="btn small" id="btn-disconnect">断开</button>
-          <button class="btn small" id="btn-rename">改名</button>
-          <button class="btn danger small" id="btn-forget">忘记</button>
-        </div>
-        <p class="mono-sm" style="margin:12px 0 0">点击槽位选择；连接使用所选槽位。编码/格式按槽位独立保存。</p>
-      </div>
-    </section>
+  <section id="pro-view" hidden>
+    <div class="pro-head">
+      <div class="page-kicker"><span class="zh">详细参数</span><span class="en">Detailed parameters</span></div>
+      <h1 id="pro-title">概览 <span class="en">Overview</span></h1>
+      <p>运行状态、诊断与编码设置。<span class="enblock">Live status, diagnostics and codec settings.</span></p>
+    </div>
+    <nav class="pro-tabs" aria-label="详细参数页面 / Detailed parameter pages">
+      <button type="button" data-pro-tab="overview" aria-current="page">概览 <small>Overview</small></button>
+      <button type="button" data-pro-tab="diagnostics">诊断 <small>Diagnostics</small></button>
+      <button type="button" data-pro-tab="codec">编码设置 <small>Codec settings</small></button>
+    </nav>
 
-    <section class="panel">
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="codec" role="tab">编码与格式</button>
-        <button class="tab" data-tab="scan" role="tab">扫描配对</button>
-        <button class="tab" data-tab="diag" role="tab">诊断</button>
-        <button class="tab" data-tab="log" role="tab">日志</button>
-      </nav>
+    <div data-pro-panel="overview">
+      <div class="chain" id="overview-chain"></div>
+      <div class="split" id="overview-groups"></div>
+    </div>
 
-      <div class="tab-panel active" id="tab-codec">
-        <div class="section">
-          <div class="section-title"><h4>编码开关</h4><span class="hint">开关下次连接生效</span></div>
-          <div id="codec-list"></div>
+    <div data-pro-panel="diagnostics" hidden>
+      <div id="memory-panels"></div>
+      <div class="events">
+        <div class="events-head">
+          <span class="t">事件记录 <span class="en">Event trace</span></span><span class="dim mono" style="font-size:10px" id="trace-count"></span>
+          <span class="spacer"></span>
+          <button class="btn small" type="button" id="trace-mark">标记 <span class="en">Mark</span></button>
+          <button class="btn small" type="button" id="trace-pause">暂停 <span class="en">Pause</span></button>
+          <button class="btn small" type="button" id="trace-export">导出 <span class="en">Export</span></button>
+          <button class="btn small" type="button" id="trace-clear">清空 <span class="en">Clear</span></button>
         </div>
-        <div class="section">
-          <div class="section-title"><h4>码率</h4><span class="hint">运行中生效；LHDC 192k 支持 900/1000（高负载）</span></div>
-          <div class="field">
-            <label>LDAC 码率</label>
-            <div class="seg" id="seg-ldac"></div>
-          </div>
-          <div class="field">
-            <label>LHDC 码率</label>
-            <div class="seg" id="seg-lhdc"></div>
-          </div>
-        </div>
-        <div class="section">
-          <div class="section-title"><h4>采样率 / 位深</h4><span class="hint">下次连接生效；LHDC 96k/192k 固定 24-bit</span></div>
-          <div class="field"><label>LDAC 采样率</label><div class="seg" id="seg-ldac-hz"></div></div>
-          <div class="field"><label>LDAC 位深</label><div class="seg" id="seg-ldac-bits"></div></div>
-          <div class="field"><label>LHDC 采样率</label><div class="seg" id="seg-lhdc-hz"></div></div>
-          <div class="field"><label>LHDC 位深</label><div class="seg" id="seg-lhdc-bits"></div></div>
-        </div>
-        <div class="section">
-          <div class="section-title"><h4>TX 功率</h4><span class="hint">下次连接生效，按槽位保存</span></div>
-          <div class="field"><label>功率</label><div class="seg" id="seg-tx"></div></div>
-        </div>
-        <div class="section">
-          <div class="section-title"><h4>主机 USB 格式</h4><span class="hint">Linux 自动；Windows 请到声音设置手动选择</span></div>
-          <div class="field">
-            <label>手动切换</label>
-            <div class="seg" id="seg-host"></div>
-          </div>
-          <div id="host-note" class="notice info" style="display:none"><span id="host-note-text"></span></div>
-        </div>
-        <div class="section">
-          <div class="section-title"><h4>音量</h4><span class="hint">AVRCP 绝对音量，与主机同步（Linux）</span></div>
-          <div class="volume">
-            <button class="btn small" data-act="volume_step" data-step="-5">−</button>
-            <input id="volume-range" type="range" min="0" max="100" step="1" value="0" aria-label="音量">
-            <button class="btn small" data-act="volume_step" data-step="5">+</button>
-            <span class="mono" id="volume-label" style="width:52px;text-align:right">--%</span>
-          </div>
-        </div>
+        <div class="events-body" id="events"></div>
       </div>
+    </div>
 
-      <div class="tab-panel" id="tab-scan">
-        <div class="section">
-          <div class="section-title"><h4>扫描耳机</h4><span class="hint" id="scan-hint">让耳机进入配对模式</span></div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-            <button class="btn primary" data-act="scan">开始扫描</button>
-            <select id="pair-slot" aria-label="配对目标槽位"></select>
-            <button class="btn" id="btn-pair">配对所选设备</button>
-          </div>
-          <div class="scan-list" id="scan-list"><div class="empty">还没有扫描结果</div></div>
-        </div>
-      </div>
+    <div data-pro-panel="codec" hidden>
+      <div id="codec-panels"></div>
+    </div>
+  </section>
+</main>
 
-      <div class="tab-panel" id="tab-diag">
-        <div class="section">
-          <div class="section-title"><h4>计数器</h4><span class="hint">push_drops / send_fails 稳定为佳</span></div>
-          <div class="diag-grid">
-            <div class="diag-stat"><span>tx_pkts</span><b id="diag-tx">--</b></div>
-            <div class="diag-stat"><span>push_drops</span><b id="diag-push">--</b></div>
-            <div class="diag-stat"><span>send_fails</span><b id="diag-fail">--</b></div>
-            <div class="diag-stat"><span>slot 队列深度</span><b id="diag-slot">--</b></div>
-            <div class="diag-stat"><span>USB RX 包计数</span><b id="diag-rxpkt">--</b></div>
-            <div class="diag-stat"><span>最大内部块</span><b id="diag-largest">--</b></div>
-          </div>
-        </div>
-        <div class="section">
-          <div class="section-title"><h4>固件诊断</h4><span class="hint">tasks 会阻塞控制台约 1 秒</span></div>
-          <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:10px">
-            <button class="btn small" data-diag="tasks">tasks 核心/CPU</button>
-            <button class="btn small" data-diag="stats">stats</button>
-            <button class="btn small" data-diag="store">store</button>
-            <button class="btn small" data-diag="btinfo">btinfo</button>
-            <button class="btn small" data-diag="rssi">rssi</button>
-            <button class="btn small" data-diag="codec">codec</button>
-            <button class="btn small" data-diag="slots">slots</button>
-            <button class="btn small" data-diag="metrics">metrics</button>
-          </div>
-          <pre class="console" id="diag-console">（选择上面的命令查看输出）</pre>
-        </div>
-        <div class="section">
-          <div class="section-title"><h4>串口</h4></div>
-          <div class="diag-grid">
-            <div class="diag-stat"><span>端口</span><b id="diag-port">--</b></div>
-            <div class="diag-stat"><span>后端</span><b id="diag-backend">--</b></div>
-            <div class="diag-stat"><span>最后接收</span><b id="diag-rx">--</b></div>
-            <div class="diag-stat"><span>状态</span><b id="diag-state">--</b></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="tab-panel" id="tab-log">
-        <div class="section">
-          <div class="section-title">
-            <h4>事件日志</h4>
-            <div class="spacer" style="flex:1"></div>
-            <button class="btn small" data-act="clear_logs">清空</button>
-          </div>
-          <div class="log" id="log"><div class="empty">暂无日志</div></div>
-        </div>
-      </div>
-    </section>
+<dialog id="port-dialog">
+  <div class="dialog-head">
+    <h2>选择串口 <span class="en">Select port</span></h2><span class="spacer"></span>
+    <button class="icon" id="port-close" type="button" title="关闭 / Close">×</button>
   </div>
+  <div class="dialog-body" id="port-list"></div>
+  <div class="dialog-foot">
+    <span class="hintline"><span class="zh">没有看到设备？检查 USB 线、FUSB 调试口和权限。</span><span class="en">Device missing? Check the USB cable, FUSB debug port and permissions.</span></span>
+    <span class="spacer"></span>
+    <button class="btn small" id="port-refresh" type="button">刷新 <span class="en">Refresh</span></button>
+    <button class="btn primary small" id="port-apply" type="button">使用此端口 <span class="en">Use port</span></button>
+  </div>
+</dialog>
 
-  <footer class="foot">
-    <span>USBPods S31 WebUI {{VERSION}}</span>
-    <span id="foot-platform">--</span>
-    <span>Linux 自动切换 PipeWire；Windows 需手动设置主机格式</span>
-    <span>与 TUI 二选一运行，避免同时占用 CDC 串口</span>
-  </footer>
-</div>
+<dialog id="scan-dialog">
+  <div class="dialog-head">
+    <h2>扫描耳机 <span class="en">Scan for headphones</span></h2><span class="spacer"></span>
+    <button class="icon" id="scan-close" type="button" title="关闭 / Close">×</button>
+  </div>
+  <div class="dialog-body">
+    <div class="scan-tools">
+      <button class="btn primary small" id="scan-start" type="button">开始扫描 <span class="en">Start scan</span></button>
+      <label class="scan-target"><span class="zh">配对到槽位</span><span class="en">Pair to slot</span>
+        <select id="scan-slot"></select>
+      </label>
+    </div>
+    <div class="scan-status" id="scan-status"></div>
+    <div class="scan-list" id="scan-list"></div>
+  </div>
+  <div class="dialog-foot">
+    <span class="hintline"><span class="zh">让耳机进入配对模式；扫描结果只保留本次会话。</span><span class="en">Put the headset in pairing mode; results last for this session.</span></span>
+    <span class="spacer"></span>
+    <button class="btn primary small" id="scan-pair" type="button">配对所选 <span class="en">Pair selected</span></button>
+  </div>
+</dialog>
 
 <div class="toast-wrap" id="toasts"></div>
 
 <script>
 (() => {
   "use strict";
+
   const TOKEN = document.querySelector('meta[name="usbpods-token"]').content;
+  const WEBUI_VERSION = document.querySelector('meta[name="usbpods-version"]').content;
   const $ = (sel) => document.querySelector(sel);
   const el = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
+
   const CODEC_ORDER = ["LDAC", "LHDC", "AAC-ELD", "AAC", "SBC"];
   const CODEC_BITS = { SBC: 1, AAC: 2, LDAC: 3, "AAC-ELD": 4, LHDC: 5 };
+  const CODEC_NAMES = { 1: "SBC", 2: "AAC", 3: "LDAC", 4: "AAC-ELD", 5: "LHDC" };
   const LDAC_MODES = ["auto", 330, 660, 990];
   const LHDC_MODES = ["auto", 256, 400, 500, 900, 1000];
   const LDAC_HZ = ["auto", 44100, 48000, 88200, 96000];
@@ -559,44 +546,231 @@
     { label: "96k/24", rate: 96000, bits: 24 },
     { label: "192k/24", rate: 192000, bits: 24 },
   ];
-  const STATE_LABEL = {
-    idle: "空闲", connecting: "连接中", connected: "已连接",
-    disconnecting: "断开中", offline: "串口离线",
+
+  const TRACE_EVENTS = {
+    BOOT: { zh: "启动", en: "Boot", tag: "usb", short: "BOOT" },
+    USB_MOUNT: { zh: "USB 挂载", en: "USB mounted", tag: "usb", short: "USB" },
+    USB_UMOUNT: { zh: "USB 卸载", en: "USB unmounted", tag: "usb", short: "USB" },
+    USB_SUSPEND: { zh: "USB 挂起", en: "USB suspended", tag: "usb", short: "USB" },
+    USB_RESUME: { zh: "USB 恢复", en: "USB resumed", tag: "usb", short: "USB" },
+    USB_ALT: { zh: "USB 格式切换", en: "USB format changed", tag: "usb", short: "USB" },
+    USB_START: { zh: "USB 音频开流", en: "USB audio start", tag: "usb", short: "USB" },
+    USB_STOP: { zh: "USB 音频停流", en: "USB audio stop", tag: "usb", short: "USB" },
+    PUMP_START: { zh: "音频泵启动", en: "Audio pump start", tag: "bt", short: "PUMP" },
+    PUMP_STOP: { zh: "音频泵停止", en: "Audio pump stop", tag: "bt", short: "PUMP" },
+    SILENCE_ON: { zh: "静音开始", en: "Silence on", tag: "bt", short: "SIL" },
+    SILENCE_OFF: { zh: "静音结束", en: "Silence off", tag: "bt", short: "SIL" },
+    AVDTP_START: { zh: "A2DP 启动", en: "A2DP start", tag: "bt", short: "AVDTP" },
+    AVDTP_START_OK: { zh: "A2DP 流启动", en: "A2DP stream started", tag: "bt", short: "AVDTP" },
+    AVDTP_SUSPEND: { zh: "A2DP 挂起", en: "A2DP suspend", tag: "bt", short: "AVDTP" },
+    AVDTP_RELEASE: { zh: "A2DP 释放", en: "A2DP release", tag: "bt", short: "AVDTP" },
+    ENC_OVER_BUDGET: { zh: "编码超预算", en: "Encode over budget", tag: "enc", short: "ENC" },
+    SLOT_DROP: { zh: "PCM 丢样", en: "PCM slot drop", tag: "drop", short: "DROP" },
+    PKTQ_FULL: { zh: "发送队列满", en: "Packet queue full", tag: "drop", short: "QUEUE" },
+    SEND_FAIL: { zh: "发送失败", en: "Send failure", tag: "drop", short: "SEND" },
+    RESUME_ATTEMPT: { zh: "恢复尝试", en: "Resume attempt", tag: "bt", short: "RESUME" },
+    MARK: { zh: "用户标记", en: "User mark", tag: "enc", short: "MARK" },
+    HEARTBEAT: { zh: "心跳", en: "Heartbeat", tag: "usb", short: "HB" },
+  };
+
+  const SERIAL_EN = {
+    idle: "Serial ready", connecting: "Connecting", connected: "Connected",
+    disconnecting: "Disconnecting", offline: "Serial offline",
   };
 
   let state = null;
+  let ports = [];
   let scanSel = null;
+  let tracePaused = false;
+  let traceCache = [];
   let volumeDragging = false;
   let volumeTimer = null;
-  let logSignature = "";
-  let lastTab = "codec";
-  try { lastTab = localStorage.getItem("usbpods.tab") || "codec"; } catch (e) {}
-  if (!["codec", "scan", "diag", "log"].includes(lastTab)) lastTab = "codec";
-  const isNarrow = () => window.matchMedia("(max-width: 620px)").matches;
+  let refreshing = false;
+  let lastErrorShown = "";
+  let lastTraceSig = "";
+  let lastScanSig = "";
+  let lastCodecSig = "";
 
-  // ---- 主题 ----
-  const applyTheme = (theme) => {
+  let view = "simple";
+  try { view = localStorage.getItem("usbpods.view") || "simple"; } catch (e) {}
+  if (!["simple", "pro"].includes(view)) view = "simple";
+  let proTab = "overview";
+  try { proTab = localStorage.getItem("usbpods.protab") || "overview"; } catch (e) {}
+  // Older builds had five tabs; fold signal into overview and memory/events
+  // into diagnostics so saved tabs still land somewhere useful.
+  if (proTab === "signal") proTab = "overview";
+  if (proTab === "memory" || proTab === "events") proTab = "diagnostics";
+  if (!["overview", "diagnostics", "codec"].includes(proTab)) proTab = "overview";
+
+  // ---------------------------------------------------------------- theme
+  function applyTheme(theme) {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem("usbpods.theme", theme); } catch (e) {}
-  };
+    el("theme").textContent = theme === "light" ? "◑" : "◐";
+  }
   let theme = "dark";
   try { theme = localStorage.getItem("usbpods.theme") || "dark"; } catch (e) {}
   applyTheme(theme);
-  el("theme-btn").addEventListener("click", () => {
-    applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  el("theme").addEventListener("click", () => {
+    applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
   });
 
-  // ---- 提示 ----
-  function toast(message, ok = true) {
-    const box = el("toasts");
-    const node = document.createElement("div");
-    node.className = "toast" + (ok ? "" : " err");
-    node.textContent = message;
-    box.appendChild(node);
-    setTimeout(() => node.remove(), ok ? 2600 : 4200);
+  // ---------------------------------------------------------------- helpers
+  const khz = (rate) => rate ? (rate / 1000).toFixed(0) + "k" : "--";
+  const pct = (used, total) => total ? Math.round(used * 100 / total) : 0;
+  const bytes = (n) => {
+    if (n == null || Number.isNaN(Number(n))) return "--";
+    n = Number(n);
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + "M";
+    if (n >= 1024) return Math.round(n / 1024) + "K";
+    return String(n);
+  };
+  const exactBytes = (n) => Number(n || 0).toLocaleString("en-US") + " B";
+  const clampPct = (n) => Math.max(0, Math.min(100, Number(n) || 0));
+  const barClass = (p) => p >= 90 ? "bad" : (p >= 70 ? "warn" : "");
+  const ms = (us) => us == null ? "--" : (Number(us) / 1000).toFixed(1) + " ms";
+  const kbps = (n) => n == null || Number(n) === 0 ? "--" : Number(n) + " kbps";
+  const codecName = (v) => {
+    if (typeof v === "number") return CODEC_NAMES[v] || "none";
+    return v && v !== "none" ? String(v) : "none";
+  };
+  const codecDisplay = (v) => {
+    const name = codecName(v);
+    return name === "none" ? "—" : name;
+  };
+  const slotOf = (s, n) => (s.slots || []).find((x) => x.n === Number(n)) || null;
+  const slotName = (slot) => slot && slot.used ? (slot.name || slot.mac || `槽位 ${slot.n}`) : "未配对";
+  const currentSlotOf = (s) => s.link && s.link.slot ? slotOf(s, s.link.slot) : null;
+  const selectedSlotOf = (s) => slotOf(s, s.selected_slot) || currentSlotOf(s) || (s.slots || [])[0] || null;
+  const connected = (s) => !!(s && s.link && s.link.connected);
+  const serialOffline = (s) => !!(s && s.serial && s.serial.state === "offline");
+  const bi = (zh, en, cls = "") => `<span class="bi ${cls}"><span class="zh">${esc(zh)}</span><span class="en">${esc(en)}</span></span>`;
+  const valueBi = (zh, en) => `<span class="v"><span class="zh">${esc(zh)}</span><span class="en">${esc(en)}</span></span>`;
+  const label = (zh, en) => `<span class="k">${esc(zh)}<small>${esc(en)}</small></span>`;
+
+  function uptime(tms) {
+    tms = Number(tms || 0);
+    const total = Math.floor(tms / 1000);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const sec = total % 60;
+    const milli = String(tms % 1000).padStart(3, "0");
+    return h > 0
+      ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}.${milli}`
+      : `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}.${milli}`;
   }
 
-  async function api(action, payload = {}) {
+  function eventInfo(ev) {
+    return TRACE_EVENTS[ev] || { zh: ev || "未知", en: ev || "Unknown", tag: "", short: "EVT" };
+  }
+
+  function traceDetail(e) {
+    const ev = e.ev;
+    if (ev === "HEARTBEAT") return `slot=${e.a} tx=${e.b} drop=${e.c}`;
+    if (ev === "USB_ALT") return e.b === 0x8000 ? "close" : `alt=${e.a} bits=${e.b} rate=${e.c}`;
+    if (ev === "SLOT_DROP") return `slots=${e.a} drops=${e.b}`;
+    if (ev === "ENC_OVER_BUDGET") return `bits=${e.a} enc=${e.b}us out=${e.c}B`;
+    if (ev === "PUMP_START" || ev === "SILENCE_ON" || ev === "SILENCE_OFF") return `rate=${e.b}`;
+    if (ev === "USB_START") return `flags=0x${Number(e.a || 0).toString(16)}`;
+    if (ev === "AVDTP_START_OK") return `codec=${codecName(e.a)}`;
+    return `a=${e.a} b=${e.b} c=${e.c}`;
+  }
+
+  function qualityMode(s, cfg) {
+    if (!cfg) return "";
+    const slot = selectedSlotOf(s);
+    const caps = slot ? (slot.caps || []) : [];
+    const hasLhdc = caps.includes("LHDC");
+    const hasLdac = caps.includes("LDAC");
+    // AAC/SBC are fixed 48k/16; there is no high/stable codec setting to
+    // select on such a headset. Treat it as the Auto baseline instead of
+    // showing a misleading "custom" mode.
+    if (!hasLhdc && !hasLdac) return "auto";
+
+    const modeFor = (prefix) => {
+      const rate = String(cfg[prefix] ?? "auto");
+      const hz = String(cfg[prefix + "_hz"] ?? "auto");
+      const bits = String(cfg[prefix + "_bits"] ?? "auto");
+      if (rate === "auto" && hz === "auto" && bits === "auto") return "auto";
+      const rateN = Number(rate), hzN = Number(hz), bitsN = Number(bits);
+      if (prefix === "lhdc") {
+        if (rateN >= 900 && hzN >= 96000 && bitsN === 24) return "high";
+        if (rateN === 500 && hzN === 48000 && bitsN === 16) return "stable";
+      } else {
+        if (rateN >= 990 && hzN >= 96000 && bitsN === 24) return "high";
+        if (rateN === 660 && hzN === 48000 && bitsN === 16) return "stable";
+      }
+      return "";
+    };
+
+    const codec = connected(s) ? String(s.link.codec || "") : "";
+    if (codec === "LHDC" && hasLhdc) return modeFor("lhdc");
+    if (codec === "LDAC" && hasLdac) return modeFor("ldac");
+    if (hasLhdc) {
+      const m = modeFor("lhdc");
+      if (m) return m;
+    }
+    if (hasLdac) {
+      const m = modeFor("ldac");
+      if (m) return m;
+    }
+    // Both applicable sets are fully Auto even if one has non-auto default
+    // values for the other codec.
+    if (hasLhdc && modeFor("lhdc") === "auto") return "auto";
+    if (hasLdac && modeFor("ldac") === "auto") return "auto";
+    return "";
+  }
+
+  function qualityText(mode) {
+    if (mode === "auto") return ["自动", "Auto", "自动选择编码与码率", "Auto selects codec and bitrate"];
+    if (mode === "high") return ["高音质", "High quality", "优先更高码率和采样率", "Prefer higher bitrate and sample rate"];
+    if (mode === "stable") return ["稳定", "Stable", "优先更低的码率和采样率", "Prefer lower bitrate and sample rate"];
+    return ["自定义", "Custom", "当前参数由详细参数页设置", "Current values come from the detailed settings"];
+  }
+
+  function splitMessage(message) {
+    const text = String(message || "");
+    const at = text.indexOf(" / ");
+    if (at > 0 && at < text.length - 3) {
+      return [text.slice(0, at), text.slice(at + 3)];
+    }
+    return [text, ""];
+  }
+
+  // ---------------------------------------------------------------- toast / api
+  const ACTION_EN = {
+    connect: "Connecting the selected slot…",
+    disconnect: "Disconnecting the current headset…",
+    scan: "Scanning for headphones…",
+    pair: "Pairing the selected device…",
+    forget: "Forgetting the slot…",
+    rename: "Renaming the slot…",
+    select_slot: "Slot selected",
+    volume: "Volume updated",
+    volume_step: "Volume updated",
+    slotcfg: "Configuration updated",
+    quality_preset: "Sound mode applied",
+    host_format: "Host format requested",
+    set_auto_host: "Automatic host format updated",
+    select_port: "Serial port updated",
+    refresh: "Refreshed",
+    trace_mark: "Event marked",
+    trace_clear: "Trace cleared",
+  };
+
+  function toast(message, ok = true, enFallback = "") {
+    const box = el("toasts");
+    if (!box) return;
+    let [zh, en] = splitMessage(message);
+    if (!en) en = enFallback;
+    const node = document.createElement("div");
+    node.className = "toast" + (ok ? "" : " err");
+    node.innerHTML = `<span class="zh">${esc(zh)}</span>${en ? `<span class="en">${esc(en)}</span>` : ""}`;
+    box.appendChild(node);
+    setTimeout(() => node.remove(), ok ? 2600 : 4500);
+  }
+
+  async function api(action, payload = {}, silent = false) {
     try {
       const response = await fetch("/api/action", {
         method: "POST",
@@ -604,464 +778,922 @@
         body: JSON.stringify(Object.assign({ action }, payload)),
       });
       const data = await response.json();
-      if (data.message) toast(data.message, data.ok);
-      if (data.ok) refresh();
+      if (!silent) {
+        const message = data.message || data.error;
+        if (message) toast(message, !!data.ok, data.ok ? (ACTION_EN[action] || "Done") : "Action failed");
+      }
+      if (data.ok) setTimeout(refresh, 120);
       return data;
     } catch (err) {
-      toast("请求失败：" + err, false);
+      if (!silent) toast("请求失败 / Request failed: " + err, false);
       return { ok: false };
     }
   }
 
-  // ---- 格式化 ----
-  const khz = (rate) => rate ? (rate / 1000).toFixed(0) + "k" : "--";
-  const pct = (used, total) => total ? Math.round(used * 100 / total) : 0;
-  const bytes = (n) => {
-    if (n >= 1048576) return (n / 1048576).toFixed(1) + "M";
-    if (n >= 1024) return Math.round(n / 1024) + "K";
-    return String(n);
-  };
-  const barClass = (percent) => percent >= 90 ? "bad" : (percent >= 70 ? "warn" : "");
+  // ---------------------------------------------------------------- top / notice
+  function setTop(s) {
+    const on = connected(s);
+    const off = serialOffline(s);
+    const dot = el("top-dot");
+    dot.className = "dot " + (on ? "ok" : off ? "bad" : "warn");
+    const zh = on ? `已连接 · 槽位 ${s.link.slot || "-"}` : (off ? "串口离线" : "串口就绪");
+    const en = on ? `Connected · Slot ${s.link.slot || "-"}` : (SERIAL_EN[s.serial.state] || "Serial");
+    el("top-state").innerHTML = `<span class="zh">${esc(zh)}</span><span class="en">${esc(en)}</span>`;
+    el("port-path").textContent = s.port || "自动";
+    const role = portRole(s);
+    el("port-role").innerHTML = `<span class="zh">${esc(role[0])}</span><span class="en">${esc(role[1])}</span>`;
+  }
 
-  // ---- 渲染 ----
-  function render() {
-    if (!state) return;
-    const s = state;
+  function portRole(s) {
+    const p = ports.find((x) => x.device === s.port || x.stable === s.port);
+    if (!s.port) return ["自动选择", "Auto select"];
+    if (!p) return ["串口", "Serial port"];
+    if (p.role === "debug") return ["调试端口", "Debug port"];
+    if (p.role === "control") return ["产品端口", "Product port"];
+    return ["串口", "Serial port"];
+  }
+
+  function renderNotice(s) {
+    const notice = el("notice");
+    const setup = el("setup");
+    const err = String((s.serial && s.serial.error) || "");
+    const offline = serialOffline(s);
+    if (!offline) {
+      notice.hidden = true;
+      setup.hidden = true;
+      lastErrorShown = "";
+      return;
+    }
+    const perm = /permission|eacces|errno 13|access is denied|拒绝访问|权限/i.test(err);
+    const msgZh = perm ? "无法打开串口：当前用户没有访问权限。" : "串口离线，正在自动重试。";
+    const msgEn = perm ? "Cannot open the serial port: permission denied." : "Serial port offline; retrying automatically.";
+    notice.hidden = false;
+    notice.className = "notice bad";
+    notice.innerHTML = `<span class="zh">${esc(msgZh)}${err ? " · " + esc(err) : ""}</span><span class="en">${esc(msgEn)}</span>`;
+    if (!perm) {
+      setup.hidden = true;
+      lastErrorShown = err;
+      return;
+    }
+    setup.hidden = false;
+    const win = !!(s.platform && String(s.platform.os).toLowerCase() === "windows");
+    if (win) {
+      el("setup-title").innerHTML = `<span class="zh">选择 USBPods 的产品 CDC 端口</span><span class="en">Select the product CDC port</span>`;
+      el("setup-desc").innerHTML = `<span class="zh">关闭占用 COM 口的 WebUI、TUI 或串口工具；确认 USBPods S31 使用 usbser.sys。调试口只用于烧录和日志。</span><span class="en">Close other tools using the COM port; verify that USBPods S31 uses usbser.sys. The debug port is for flashing and logs only.</span>`;
+      el("setup-cmd").textContent = "设备管理器 → 端口 (COM 和 LPT)\nUSBPods S31 → 属性 → 确认 usbser.sys\nEspressif USB JTAG/serial 不用于控制台";
+    } else {
+      el("setup-title").innerHTML = `<span class="zh">允许当前用户访问串口</span><span class="en">Allow serial access</span>`;
+      el("setup-desc").innerHTML = `<span class="zh">加入 dialout/uucp，或安装仓库提供的 udev 规则；修改后重新登录或重插设备。</span><span class="en">Add your user to dialout/uucp or install the udev rule, then log in again or replug.</span>`;
+      el("setup-cmd").textContent = 'sudo usermod -aG dialout "$USER"\n# 或 / or\nsudo cp tools/udev/99-usbpods.rules /etc/udev/rules.d/\nsudo udevadm control --reload-rules && sudo udevadm trigger\n# 若被 brltty 占用 / if brltty takes it：\nsudo systemctl stop brltty-udev.service';
+    }
+    lastErrorShown = err;
+  }
+
+  // ---------------------------------------------------------------- simple view
+  function renderSimple(s) {
+    const selected = selectedSlotOf(s);
+    const current = currentSlotOf(s);
+    const on = connected(s);
+    const cfg = s.cfg && s.cfg_slot === s.selected_slot ? s.cfg : null;
+    const mode = qualityMode(s, cfg);
+    const used = !!(selected && selected.used);
+    const caps = selected ? (selected.caps || []) : [];
+    const hasHiRes = caps.includes("LHDC") || caps.includes("LDAC");
+
+    el("hero-name").textContent = used ? slotName(selected) : "未配对";
+    let stateZh = "空槽位";
+    let stateEn = "Empty slot";
+    if (selected && selected.used) {
+      if (current && current.n === selected.n && on) {
+        const playing = !!(s.link && s.link.playing);
+        stateZh = `已连接 · ${playing ? "播放中" : "待机"} · 槽位 ${selected.n}`;
+        stateEn = `Connected · ${playing ? "Playing" : "Standby"} · Slot ${selected.n}`;
+      } else {
+        stateZh = `已配对 · 未连接 · 槽位 ${selected.n}`;
+        stateEn = `Paired · Offline · Slot ${selected.n}`;
+      }
+    } else if (selected) {
+      stateZh = `空槽位 · 槽位 ${selected.n}`;
+      stateEn = `Empty slot · Slot ${selected.n}`;
+    }
+    el("hero-state").innerHTML = `<span class="zh">${esc(stateZh)}</span><span class="en">${esc(stateEn)}</span>`;
+
+    if (!used) {
+      el("hero-summary").innerHTML = `<span class="zh">选择一个槽位，扫描并配对耳机后即可使用。</span><span class="enblock">Select a slot, scan and pair a headset to begin.</span>`;
+    } else if (!hasHiRes) {
+      el("hero-summary").innerHTML = `<span class="zh">当前耳机没有 LHDC/LDAC 高码率模式；高音质与稳定模式不可用。</span><span class="enblock">This headset has no LHDC/LDAC high-bitrate mode; High quality and Stable are unavailable.</span>`;
+    } else if (!cfg) {
+      el("hero-summary").innerHTML = `<span class="zh">正在读取槽位配置…</span><span class="enblock">Reading slot configuration…</span>`;
+    } else {
+      const q = qualityText(mode);
+      el("hero-summary").innerHTML = `<span class="zh">${esc(q[2])}。</span><span class="enblock">${esc(q[3])}.</span>`;
+    }
+
+    // actions
+    el("btn-scan").disabled = serialOffline(s);
+    const connectedToSelected = !!(on && current && selected && current.n === selected.n);
+    el("btn-connect").hidden = !used || connectedToSelected;
+    el("btn-connect").disabled = !used || serialOffline(s);
+    // Keep a visible disconnect action for the selected/current headset even
+    // while a reconnect is in progress.  This also lets the user stop the
+    // firmware's user-disconnect retry path before the link comes up.
+    el("btn-disconnect").hidden = !(on || used);
+    el("btn-disconnect").disabled = serialOffline(s);
+    el("btn-reconnect").hidden = !(on || used);
+    el("btn-reconnect").disabled = serialOffline(s);
+
+    // device cards
+    const cards = (s.slots || []).map((slot) => {
+      const isSel = slot.n === s.selected_slot;
+      const isCur = slot.n === (s.link && s.link.slot);
+      let metaZh = "", metaEn = "";
+      if (slot.used && isCur && on) {
+        const playing = !!(s.link && s.link.playing);
+        metaZh = `${(slot.caps || []).join("/") || "—"} · ${playing ? "播放中" : "已连接"}`;
+        metaEn = playing ? "Playing" : "Connected";
+      } else if (slot.used) {
+        metaZh = `${(slot.caps || []).join("/") || "—"} · 未连接`;
+        metaEn = "Offline";
+      }
+      const nameHtml = slot.used ? esc(slotName(slot)) : `<span class="zh">未配对</span><span class="en">Unpaired</span>`;
+      const metaHtml = slot.used
+        ? `<span class="mt"><span class="zh">${esc(metaZh)}</span><span class="en">${esc(metaEn)}</span></span>`
+        : "";
+      return `<button class="device-btn ${slot.used ? "" : "empty"}" type="button" data-slot="${slot.n}" aria-selected="${isSel}">
+        <span class="n">${slot.n}</span><span><span class="nm">${nameHtml}</span>${metaHtml}</span>
+      </button>`;
+    }).join("");
+    el("device-switch").innerHTML = cards;
+
+    // quality
+    document.querySelectorAll("#quality-modes [data-quality]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.quality === mode));
+      b.disabled = !used || (b.dataset.quality !== "auto" && !hasHiRes);
+    });
+
+    // volume
+    const vol = (s.link && s.link.volume != null) ? s.link.volume : 0;
+    const range = el("volume");
+    if (!volumeDragging && document.activeElement !== range) range.value = String(vol);
+    el("volume-out").textContent = vol + "%";
+    if (s.platform && s.platform.host_volume) {
+      el("volume-note").innerHTML = `<span class="zh">界面、耳机 AVRCP 和主机音量三处同步。</span><span class="enblock">3-way sync between the UI, headset AVRCP, and host volume.</span>`;
+    } else {
+      el("volume-note").innerHTML = `<span class="zh">界面与耳机 AVRCP 同步；主机音量由系统控制。</span><span class="enblock">UI and headset AVRCP are synced; host volume is controlled by the OS.</span>`;
+    }
+
+    renderSimpleConnection(s, selected, current);
+    renderSimpleFooter(s, selected, current);
+  }
+
+  function renderSimpleConnection(s, selected, current) {
     const m = s.metrics || {};
     const line = s.link || {};
-    const slot = (s.slots || [])[s.selected_slot - 1] || null;
-    const cfg = s.cfg;
-    const cfgReady = cfg && s.cfg_slot === s.selected_slot;
+    const on = connected(s);
+    const rate = (s.rates || {});
+    const curName = current && current.used ? slotName(current) : (selected && selected.used ? slotName(selected) : "—");
+    const headphoneHtml = on
+      ? `<span class="v">${esc(curName)} · ${esc(codecDisplay(line.codec))}</span>`
+      : (selected && selected.used ? valueBi(`${slotName(selected)} · 未连接`, "Offline") : `<span class="v">—</span>`);
+    const usbHtml = m.usb_rate
+      ? `<span class="v">${esc(khz(m.usb_rate))} / ${esc(m.usb_bits || "?")} bit</span>`
+      : valueBi("等待主机", "Waiting");
+    const bt = on ? `${codecDisplay(line.codec)} · ${kbps(m.kbps)}` : "—";
+    const play = on
+      ? (line.playing ? ["播放中", "Playing"] : (line.stream ? ["已开流", "Streaming"] : ["待机", "Standby"]))
+      : ["未连接", "Offline"];
+    const sync = s.platform && s.platform.host_volume
+      ? valueBi("界面 / 耳机 / 主机", "UI / headset / host")
+      : valueBi("界面 / 耳机", "UI / headset");
+    const syncSide = s.platform && s.platform.host_volume
+      ? bi("三处同步", "3-way sync", "center")
+      : bi("系统控制主机音量", "Host volume by OS", "center");
+    const actionName = (current && current.used) ? slotName(current) : (selected && selected.used ? slotName(selected) : "");
+    const disconnectRow = actionName
+      ? `<div class="row">${label("连接操作", "Connection action")}<span class="v">${esc(actionName)}</span><span class="a row-actions"><button class="btn small" type="button" data-reconnect-current>重连 <span class="en">Reconnect</span></button><button class="btn small bad" type="button" data-disconnect-current>断开 <span class="en">Disconnect</span></button></span></div>`
+      : "";
+    const rows = [
+      `<div class="row">${label("耳机", "Headphone")}${headphoneHtml}<span class="a"><span class="dot ${on ? "ok" : ""}"></span></span></div>`,
+      `<div class="row">${label("USB 输入", "USB input")}${usbHtml}<span class="a dim">UAC2</span></div>`,
+      `<div class="row">${label("蓝牙链路", "Bluetooth link")}<span class="v">${esc(bt)}</span><span class="a dim">${rate.tx_pkts != null ? rate.tx_pkts + " pkt/s" : "--"}</span></div>`,
+      `<div class="row">${label("播放状态", "Playback")}${valueBi(play[0], play[1])}<span class="a dim">A2DP</span></div>`,
+      `<div class="row">${label("音量同步", "Volume sync")}${sync}<span class="a dim">${syncSide}</span></div>`,
+      `<div class="row">${label("界面版本", "WebUI version")}<span class="v">${esc(WEBUI_VERSION)}</span><span class="a dim">WebUI</span></div>`,
+      `<div class="row">${label("串口", "Serial port")}<span class="v mono">${esc(s.port || "自动")}</span><span class="a"><button class="btn small" type="button" data-open-port>更改 <span class="en">Change</span></button></span></div>`,
+      disconnectRow,
+    ];
+    el("simple-connection").innerHTML = rows.join("");
+  }
 
-    // 顶部
-    const connected = !!line.connected;
-    const pill = el("link-pill");
-    pill.className = "pill " + (connected ? "ok" : (s.serial.state === "offline" ? "bad" : "warn"));
-    el("link-text").textContent = connected
-      ? `已连接 · 槽位 ${line.slot || "-"}`
-      : (s.serial.label || "未连接");
-    el("brand-sub").textContent = `${s.port || "未找到串口"} · ${s.platform.os} / ${s.platform.backend}`;
-    el("demo-pill").style.display = s.demo ? "" : "none";
-    el("foot-platform").textContent = `平台 ${s.platform.os} · 主机格式${s.platform.host_control ? "自动" : "手动"}`;
+  function renderSimpleFooter(s, selected, current) {
+    const m = s.metrics || {};
+    const on = connected(s);
+    const linkZh = on ? "电脑已连接" : serialOffline(s) ? "串口离线" : "等待连接";
+    const linkEn = on ? "Connected" : serialOffline(s) ? "Serial offline" : "Waiting";
+    const usbZh = m.usb_rate ? `USB ${khz(m.usb_rate)} / ${m.usb_bits || "?"} bit` : "USB 等待主机";
+    const usbEn = m.usb_rate ? "USB audio format" : "Waiting for host";
+    const codecZh = on ? `蓝牙 ${codecDisplay(s.link.codec)}` : "蓝牙未连接";
+    const codecEn = on ? `Bluetooth ${codecDisplay(s.link.codec)}` : "Bluetooth offline";
+    el("simple-foot").innerHTML =
+      `<span class="dot ${on ? "ok" : serialOffline(s) ? "bad" : ""}"></span>` +
+      bi(linkZh, linkEn) + `<span class="sep">·</span>` +
+      bi(usbZh, usbEn) + `<span class="sep">·</span>` +
+      bi(codecZh, codecEn);
+  }
 
-    // 离线横幅
-    const banner = el("offline-banner");
-    if (s.serial.state === "offline") {
-      banner.classList.add("show");
-      banner.textContent = `串口离线：${s.serial.error || "正在自动重试"}。请确认 USB 控制台 cafe:7015 已连接。`;
-    } else {
-      banner.classList.remove("show");
+  // ---------------------------------------------------------------- pro chrome
+  const PRO_TITLES = {
+    overview: ["概览", "Overview"],
+    diagnostics: ["诊断", "Diagnostics"],
+    codec: ["编码设置", "Codec settings"],
+  };
+
+  function setView(next) {
+    view = next;
+    document.body.dataset.view = view;
+    document.querySelectorAll(".mode button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
+    el("simple-view").hidden = view !== "simple";
+    el("pro-view").hidden = view !== "pro";
+    try { localStorage.setItem("usbpods.view", view); } catch (e) {}
+    if (view === "pro") {
+      setProTab(proTab);
+      if (state) renderPro(state);
     }
-
-    // 状态卡
-    el("stat-link").textContent = connected
-      ? `槽位 ${line.slot || "-"}` : (s.serial.label || "--");
-    el("stat-link-sub").textContent = connected
-      ? `${line.codec === "none" ? "无编码" : line.codec} · ${line.mac || ""}` : "等待连接";
-    el("stat-format").textContent = m.usb_rate
-      ? `${khz(m.usb_rate)}/${m.usb_bits || "?"}bit → ${khz(m.codec_rate)}/${m.codec_bits || "?"}bit`
-      : "--";
-    el("stat-format-sub").textContent = m.usb_ch
-      ? `${m.usb_ch}ch USB · ${m.req_rate ? `请求 ${khz(m.req_rate)}/${m.req_bits || "?"}bit` : "无请求"}`
-      : "等待数据";
-    const isSbc = (line.codec === "SBC");
-    el("stat-stream").textContent = isSbc
-      ? `bitpool ${m.sbc_bp || "--"}`
-      : (m.kbps ? `${m.kbps} kbps` : "--");
-    el("stat-stream-sub").textContent = connected
-      ? `${line.stream ? "播放中" : "待机"} · ${line.playing ? "A2DP playing" : "A2DP idle"}` : "未连接";
-    el("stat-vol").innerHTML = `${line.volume ?? "--"}<span class="unit">%</span>`;
-    el("stat-vol-sub").textContent = `TX ${s.tx_mode === "auto" ? "自动" : (s.tx_mode + " dBm")} · NVS ${s.nvs.total ? Math.round(s.nvs.used * 100 / s.nvs.total) + "%" : "--"}`;
-
-    const cpu0 = m.cpu0 || 0, cpu1 = m.cpu1 || 0;
-    el("stat-cpu0").innerHTML = `${cpu0}<span class="unit">%</span>`;
-    el("stat-cpu1").innerHTML = `${cpu1}<span class="unit">%</span>`;
-    setBar("bar-cpu0", cpu0);
-    setBar("bar-cpu1", cpu1);
-    /* 统一布局：全部编码器（含 LHDC 192k）都在 CPU1；CPU0 只跑 USB/控制台。 */
-    el("stat-cpu0-sub").textContent = "业务 / USB 核";
-    el("stat-cpu1-sub").textContent = "Controller / BTstack / 编码";
-
-    const mem = s.mem || {};
-    const ramPct = pct(mem.int_used, mem.int_total);
-    el("stat-ram").textContent = mem.int_total
-      ? `${ramPct}% · ${bytes(mem.int_used)} / ${bytes(mem.int_total)}` : "--";
-    el("stat-ram-sub").textContent = mem.int_largest ? `最大块 ${bytes(mem.int_largest)}` : "--";
-    setBar("bar-ram", ramPct);
-    const psPct = pct(mem.ps_used, mem.ps_total);
-    el("stat-ps").textContent = mem.ps_total
-      ? `${psPct}% · ${bytes(mem.ps_used)} / ${bytes(mem.ps_total)}` : "--";
-    setBar("bar-ps", psPct);
-    el("stat-nvs").textContent = s.nvs.total
-      ? `NVS ${Math.round(s.nvs.used * 100 / s.nvs.total)}% · ${s.nvs.used}/${s.nvs.total} 条` : "NVS --";
-
-    // 刷新指示
-    el("refresh-text").textContent = s.serial.last_rx != null
-      ? `自动刷新 · ${s.serial.last_rx}s` : "自动刷新";
-
-    renderSlots(s);
-    renderCodec(s, cfg, cfgReady);
-    renderScan(s);
-    renderDiag(s);
-    renderLogs(s);
-    renderVolume(s);
-    updateButtons(s);
   }
 
-  function setBar(id, percent) {
-    const node = el(id);
-    if (!node) return;
-    node.classList.remove("warn", "bad");
-    const cls = barClass(percent);
-    if (cls) node.classList.add(cls);
-    const fill = node.querySelector("i");
-    if (fill) fill.style.width = Math.max(0, Math.min(100, percent)) + "%";
+  function setProTab(tab) {
+    proTab = tab;
+    document.querySelectorAll(".pro-tabs button[data-pro-tab]").forEach((b) => {
+      b.setAttribute("aria-current", b.dataset.proTab === tab ? "page" : "false");
+    });
+    document.querySelectorAll("[data-pro-panel]").forEach((p) => { p.hidden = p.dataset.proPanel !== tab; });
+    const t = PRO_TITLES[tab] || PRO_TITLES.overview;
+    el("pro-title").innerHTML = `<span class="zh">${t[0]}</span><span class="en">${t[1]}</span>`;
+    try { localStorage.setItem("usbpods.protab", tab); } catch (e) {}
   }
 
-  function renderSlots(s) {
-    const box = el("slots");
-    const slots = s.slots || [];
-    box.innerHTML = slots.map((slot) => {
-      const used = slot.used;
-      const selected = slot.n === s.selected_slot;
-      const caps = (slot.caps || []).map((cap) => {
-        const on = !used || !s.cfg || s.cfg_slot !== slot.n ? true : codecOn(s.cfg, cap);
-        return `<span class="cap ${on ? "on" : ""}">${esc(cap)}</span>`;
-      }).join("");
-      const name = used ? (slot.name || "（未命名）") : "（空）";
-      return `
-        <div class="slot ${selected ? "selected" : ""} ${slot.cur ? "current" : ""}" data-slot="${slot.n}" role="button" tabindex="0">
-          <div class="slot-top">
-            <div class="slot-no">${slot.n}</div>
-            <div style="min-width:0;flex:1">
-              <div class="slot-name">${esc(name)}</div>
-              <div class="slot-mac">${used ? esc(slot.mac) : "--"}</div>
-            </div>
-            <div class="slot-flags">
-              ${slot.cur ? '<span class="tag ok">当前</span>' : ""}
-              ${used ? "" : '<span class="tag">空</span>'}
-            </div>
-          </div>
-          ${used ? `<div class="caps">${caps || '<span class="cap">能力未知</span>'}</div>` : ""}
-        </div>`;
+  // ---------------------------------------------------------------- pro render
+  function chainHtml(s) {
+    const m = s.metrics || {};
+    const r = s.rates || {};
+    const current = currentSlotOf(s);
+    const name = current && current.used ? slotName(current) : "—";
+    const codec = codecDisplay(s.link && s.link.codec);
+    const rx = r.rx_bytes != null ? bytes(r.rx_bytes) + "/s" : "--";
+    const drops = r.push_drops != null ? r.push_drops : "--";
+    const pktq = r.pktq != null ? r.pktq : "—";
+    const encAvg = r.enc_avg_us != null ? ms(r.enc_avg_us) : "--";
+    const encMax = r.enc_max_us != null ? ms(r.enc_max_us) : "--";
+    const tx = r.tx_pkts != null ? r.tx_pkts : "--";
+    const playing = !!(s.link && s.link.playing);
+    const streaming = !!(s.link && s.link.stream);
+    const isLhdc = codec === "LHDC";
+    const encLines = [];
+    if (isLhdc && r.enc_avg_us != null) encLines.push(`enc ${encAvg} / ${encMax}`);
+    if (r.pktq != null) encLines.push(`pktq ${esc(pktq)}`);
+    const encSub = encLines.length ? encLines.join("<br>") : "active";
+    const a2dpSub = r.pktq != null ? `packets/s<br>pktq ${esc(pktq)}` : "packets/s";
+    return [
+      `<div class="node"><div class="lab"><span class="zh">USB 主机</span><span class="en">USB host</span></div><div class="val">${m.usb_rate ? `${khz(m.usb_rate)} / ${m.usb_bits || "?"}` : "--"}</div><div class="sub">${m.usb_ch || "?"} ch USB<br>RX ${esc(rx)}</div></div>`,
+      `<div class="node"><div class="lab"><span class="zh">PCM 队列</span><span class="en">PCM ring</span></div><div class="val">${m.slot_ready != null ? m.slot_ready : "--"}</div><div class="sub">ready slots<br>drops/s <span class="${Number(drops) ? "bad" : "ok"}">${esc(drops)}</span></div></div>`,
+      `<div class="node ${codec === "LHDC" ? "hot" : ""}"><div class="lab"><span class="zh">编码器</span><span class="en">Encoder</span></div><div class="val">${esc(codec)}${m.kbps ? " " + m.kbps : ""}</div><div class="sub">${encSub}</div></div>`,
+      `<div class="node"><div class="lab"><span class="zh">A2DP 链路</span><span class="en">A2DP link</span></div><div class="val">${esc(tx)} /s</div><div class="sub">${a2dpSub}</div></div>`,
+      `<div class="node"><div class="lab"><span class="zh">耳机</span><span class="en">Sink</span></div><div class="val">${esc(name)}</div><div class="sub">${esc(codec)}<br><span class="${streaming || playing ? "ok" : ""}">${playing ? "playing" : streaming ? "streaming" : "standby"}</span></div></div>`,
+    ].join("");
+  }
+
+  function kvRow(zh, en, value, cls = "") {
+    return `<div class="kv ${cls}"><span class="k"><span class="zh">${esc(zh)}</span><span class="en">${esc(en)}</span></span><span class="v">${value}</span></div>`;
+  }
+
+  function groupHtml(zh, en, body, cls = "") {
+    return `<div class="group ${cls}"><div class="group-head"><h2>${esc(zh)} <span class="en">${esc(en)}</span></h2></div>${body}</div>`;
+  }
+
+  function renderPro(s) {
+    el("overview-chain").innerHTML = chainHtml(s);
+
+    const m = s.metrics || {};
+    const r = s.rates || {};
+    const st = s.stats || {};
+    const tx = r.tx_pkts != null ? r.tx_pkts : "--";
+    const rx = r.rx_pkts != null ? r.rx_pkts : "--";
+    const drops = r.push_drops != null ? r.push_drops : "--";
+    const fails = r.send_fails != null ? r.send_fails : "--";
+    const pktq = r.pktq != null ? r.pktq : "--";
+    const encAvg = r.enc_avg_us != null ? ms(r.enc_avg_us) : "--";
+    const encMax = r.enc_max_us != null ? ms(r.enc_max_us) : "--";
+
+    // Rows whose source is absent on the current firmware should be omitted,
+    // not shown as a wall of "--" placeholders.
+    let keyBody =
+      kvRow("处理器 0/1", "CPU0/1", `${m.cpu0 ?? "--"}% / ${m.cpu1 ?? "--"}%`) +
+      kvRow("丢样 / 发送失败", "Drops / send failures", `${esc(drops)} / ${esc(fails)}`, (Number(drops) || Number(fails)) ? "bad" : "ok") +
+      kvRow("PCM 槽位", "PCM slots", `${m.slot_ready ?? "--"}`);
+    if (codecDisplay(s.link && s.link.codec) === "LHDC" && r.enc_avg_us != null) {
+      keyBody = kvRow("处理器 0/1", "CPU0/1", `${m.cpu0 ?? "--"}% / ${m.cpu1 ?? "--"}%`) +
+        kvRow("编码耗时", "Encode time", `${encAvg} / ${encMax}`) +
+        kvRow("超时帧 4.5/5 ms", "Over-budget frames", `${r.enc_over4_5 ?? "--"} / ${r.enc_over5 ?? "--"}`) +
+        kvRow("丢样 / 发送失败", "Drops / send failures", `${esc(drops)} / ${esc(fails)}`, (Number(drops) || Number(fails)) ? "bad" : "ok") +
+        kvRow("PCM 槽位", "PCM slots", `${m.slot_ready ?? "--"}`);
+    }
+    let transportBody =
+      kvRow("RTP 包率", "RTP rate", `${esc(tx)} pkt/s`) +
+      kvRow("编码负载", "Encoded payload", kbps(m.kbps)) +
+      kvRow("主机 / 编码时钟", "Host / codec clock", `${khz(m.usb_rate)} / ${khz(m.codec_rate)}`) +
+      kvRow("USB 包率", "USB packet rate", `${esc(rx)} pkt/s`);
+    if (r.pktq != null) {
+      transportBody = kvRow("RTP 包率", "RTP rate", `${esc(tx)} pkt/s`) +
+        kvRow("编码负载", "Encoded payload", kbps(m.kbps)) +
+        kvRow("包队列", "Packet queue", esc(pktq)) +
+        kvRow("主机 / 编码时钟", "Host / codec clock", `${khz(m.usb_rate)} / ${khz(m.codec_rate)}`) +
+        kvRow("USB 包率", "USB packet rate", `${esc(rx)} pkt/s`);
+    }
+    const key = groupHtml("关键指标", "Key metrics", keyBody);
+    const transport = groupHtml("传输", "Transport", transportBody);
+    el("overview-groups").innerHTML = key + transport;
+
+    renderMemory(s);
+    renderEvents(s);
+    renderCodec(s);
+  }
+
+  // ---------------------------------------------------------------- memory
+  function meterRow(zh, en, segments, value) {
+    const bars = segments.map(([cls, p]) => `<i class="${cls}" style="width:${clampPct(p)}%"></i>`).join("");
+    return `<div class="meter-row"><span class="k"><span class="zh">${esc(zh)}</span><span class="en">${esc(en)}</span></span><span class="bar">${bars}</span><span class="v">${value}</span></div>`;
+  }
+
+  function renderMemory(s) {
+    const mem2 = s.mem2 || {};
+    const iram = s.iram || {};
+    const ps = s.psram || {};
+    const old = s.mem || {};
+    const nvs = s.nvs || {};
+    const total = Number(mem2.sram_phys || 524288);
+    const appTotal = Number(mem2.sram_app || total);
+    const iramUsed = Number(iram.used || 0);
+    const staticUsed = Number(mem2.sram_static || 0);
+    const heapUsed = Number(mem2.sram_heap_used || old.int_used || 0);
+    // sram_app is the application SRAM area; IRAM is a separate address
+    // range and must not be added into this map (see the note below).
+    const iramTotal = Number(iram.total || 524288);
+    const heapTotal = Number(mem2.sram_heap_total || old.int_total || 0);
+    const heapFree = Number(mem2.sram_free ?? Math.max(0, heapTotal - heapUsed));
+    const heapLargest = Number(mem2.sram_largest || old.int_largest || 0);
+    const psTotal = Number(ps.total || old.ps_total || 0);
+    const psUsed = Number(ps.used || old.ps_used || 0);
+    const psLargest = Number(ps.largest || 0);
+    const nvsUsed = Number(nvs.used || 0);
+    const nvsTotal = Number(nvs.total || 0);
+    const hasExtended = !!(mem2.sram_phys || iram.used);
+    if (!hasExtended) {
+      const hasBasic = !!(old.int_total || old.ps_total || nvs.total);
+      if (!hasBasic) {
+        el("memory-panels").innerHTML = groupHtml("内存", "Memory",
+          `<div class="empty"><span class="zh">等待固件内存数据…</span><span class="en">Waiting for firmware memory data…</span></div>`);
+        return;
+      }
+      el("memory-panels").innerHTML = groupHtml("内存", "Memory",
+        kvRow("SRAM 堆已用", "SRAM heap used", `${bytes(old.int_used)} / ${bytes(old.int_total)}`) +
+        kvRow("SRAM 最大块", "SRAM largest block", bytes(old.int_largest)) +
+        kvRow("PSRAM 已用", "PSRAM used", `${bytes(old.ps_used)} / ${bytes(old.ps_total)}`) +
+        kvRow("NVS", "NVS", `${nvsTotal ? Math.round(nvsUsed * 100 / nvsTotal) : "--"}% · ${nvsUsed}/${nvsTotal}`) +
+        `<p class="pro-note"><span class="zh">当前固件没有 IRAM/MEM2 扩展字段；这里显示固件已上报的基础内存。</span><span class="enblock">This firmware does not report IRAM/MEM2; showing the basic memory values it provides.</span></p>`);
+      return;
+    }
+    const mapValue = `app ${bytes(appTotal)}`;
+    const map = groupHtml("内存分布", "Memory map",
+      `<div class="meter">
+        ${meterRow("SRAM 分布", "SRAM map", [["static", pct(staticUsed, appTotal)], ["used", pct(heapUsed, appTotal)]], esc(mapValue))}
+        ${meterRow("指令 RAM", "Instruction RAM (IRAM)", [["iram", pct(iramUsed, iramTotal)]], `${bytes(iramUsed)} / ${bytes(iramTotal)}`)}
+        ${meterRow("SRAM 堆", "SRAM heap", [["used", pct(heapUsed, heapTotal)]], `${bytes(heapUsed)} / ${bytes(heapTotal)} · free ${bytes(heapFree)}`)}
+        ${meterRow("外部 RAM", "External RAM (PSRAM)", [["ps", pct(psUsed, psTotal)]], `${bytes(psUsed)} / ${bytes(psTotal)} · max ${bytes(psLargest)}`)}
+        ${meterRow("非易失存储", "Non-volatile storage (NVS)", [["nvs", pct(nvsUsed, nvsTotal)]], `${nvsTotal ? Math.round(nvsUsed * 100 / nvsTotal) : "--"}% · ${nvsUsed}/${nvsTotal}`)}
+      </div>
+      <p class="pro-note"><span class="zh">IRAM 是 SRAM 地址空间的一部分，不能和 SRAM heap 相加。</span><span class="enblock">IRAM is part of SRAM; do not add it to the SRAM heap. IRAM is static code/data.</span></p>`);
+    const alloc = groupHtml("分配明细", "Allocation details",
+      kvRow("IRAM 代码", "IRAM code", exactBytes(iram.text)) +
+      kvRow("IRAM 数据", "IRAM data", exactBytes(iram.data)) +
+      kvRow("SRAM 应用区", "SRAM application area", exactBytes(appTotal)) +
+      kvRow("SRAM 静态", "SRAM static", exactBytes(staticUsed)) +
+      kvRow("SRAM 堆已用", "SRAM heap used", `${bytes(heapUsed)} / ${bytes(heapTotal)}`) +
+      kvRow("SRAM 空闲 / 最大块", "SRAM free / largest", `${bytes(heapFree)} / ${bytes(heapLargest)}`) +
+      kvRow("PSRAM 已用", "PSRAM used", `${bytes(psUsed)} / ${bytes(psTotal)}`), "mb0");
+    el("memory-panels").innerHTML = map + alloc;
+  }
+
+  // ---------------------------------------------------------------- trace / events
+  function renderEvents(s) {
+    const live = Array.isArray(s.trace) ? s.trace : [];
+    if (!tracePaused) traceCache = live.slice();
+    const list = tracePaused && traceCache.length ? traceCache : live;
+    const total = s.trace_total != null ? s.trace_total : list.length;
+    const hasTrace = total > 0 || list.length > 0;
+    ["trace-mark", "trace-pause", "trace-export", "trace-clear"].forEach((id) => {
+      const button = el(id);
+      if (button) button.disabled = !hasTrace;
+    });
+    el("trace-count").innerHTML = !hasTrace
+      ? `<span class="zh">当前没有事件记录</span><span class="en">No event trace available</span>`
+      : (tracePaused
+        ? `<span class="zh">已暂停 · ${list.length}/${total}</span><span class="en">Paused · ${list.length}/${total}</span>`
+        : `<span class="zh">最后 ${list.length} 条 / 共 ${total} 条 · 心跳 1 Hz</span><span class="en">Last ${list.length} of ${total} · heartbeat 1 Hz</span>`);
+    const box = el("events");
+    if (!list.length) {
+      box.innerHTML = `<div class="empty"><span class="zh">当前固件或当前会话没有事件记录。</span><span class="en">No event trace from this firmware or session.</span></div>`;
+      lastTraceSig = "";
+      return;
+    }
+    const sig = list.length + ":" + list[list.length - 1].seq + ":" + tracePaused;
+    if (sig === lastTraceSig) return;
+    lastTraceSig = sig;
+    const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
+    box.innerHTML = list.map((e) => {
+      const info = eventInfo(e.ev);
+      return `<div class="ev"><span class="tm">${uptime(e.t)}</span><span class="tag ${esc(info.tag)}">${esc(info.short)}</span><span class="msg"><span class="zh">${esc(info.zh)}</span><span class="en">${esc(info.en)}</span></span><span class="dt">${esc(traceDetail(e))}</span></div>`;
     }).join("");
+    if (atBottom || tracePaused) box.scrollTop = box.scrollHeight;
   }
 
+  // ---------------------------------------------------------------- codec
   function codecOn(cfg, name) {
     const bit = CODEC_BITS[name];
-    return !bit || !(cfg.codec_dis & (1 << bit));
+    return !bit || !(Number(cfg.codec_dis) & (1 << bit));
   }
 
-  function renderCodec(s, cfg, cfgReady) {
-    const slot = (s.slots || [])[s.selected_slot - 1];
+  const cfgRate = (value) => {
+    if (String(value) === "auto") return "Auto";
+    return value ? khz(Number(value)) : "--";
+  };
+  const cfgBits = (value) => String(value) === "auto" ? "Auto" : (value ? `${value} bit` : "--");
+  const cfgSummary = (value, hz, bits) =>
+    `${String(value) === "auto" ? "Auto" : `${value} kbps`} · ${cfgRate(hz)}/${cfgBits(bits)}`;
+
+  function segButtons(field, values, current, supported, labelFn, disabledFn) {
+    return `<div class="seg">${values.map((value) => {
+      const active = String(current) === String(value);
+      const label = labelFn ? labelFn(value) : (value === "auto"
+        ? `<span class="zh">自动</span><span class="en">Auto</span>`
+        : esc(String(value)));
+      const disabled = !supported || (disabledFn && disabledFn(value));
+      return `<button type="button" data-cfg-field="${esc(field)}" data-cfg-value="${esc(String(value))}" class="${active ? "active" : ""}" ${disabled ? "disabled" : ""}>${label}</button>`;
+    }).join("")}</div>`;
+  }
+
+  function configField(zh, en, field, values, current, supported, labelFn, disabledFn) {
+    return `<div class="config-field"><div class="fl"><span class="zh">${esc(zh)}</span><span class="en">${esc(en)}</span></div>${segButtons(field, values, current, supported, labelFn, disabledFn)}</div>`;
+  }
+
+  function renderCodec(s) {
+    const slot = selectedSlotOf(s);
     const caps = slot ? (slot.caps || []) : [];
     const supported = (name) => name === "SBC" || caps.length === 0 || caps.includes(name);
-    const box = el("codec-list");
+    const cfg = s.cfg && s.cfg_slot === s.selected_slot ? s.cfg : null;
+    const cfgSig = cfg ? JSON.stringify(cfg) : "none";
+    const sig = `${s.selected_slot}|${slot ? slot.used : false}|${cfgSig}|${(caps || []).join(",")}|${s.auto_host}|${s.tx_mode}|${s.link && s.link.connected}|${s.link && s.link.codec}|${(s.metrics || {}).codec_rate}|${(s.metrics || {}).codec_bits}`;
+    if (sig === lastCodecSig) return;
+    lastCodecSig = sig;
     if (!slot || !slot.used) {
-      box.innerHTML = '<div class="empty">所选槽位为空，请先配对耳机</div>';
-      ["seg-ldac", "seg-lhdc", "seg-ldac-hz", "seg-ldac-bits", "seg-lhdc-hz", "seg-lhdc-bits", "seg-tx", "seg-host"].forEach((id) => { el(id).innerHTML = ""; });
+      el("codec-panels").innerHTML = groupHtml("编码与格式", "Codec & format",
+        `<div class="empty"><span class="zh">所选槽位为空，请先扫描并配对耳机。</span><span class="en">The selected slot is empty; scan and pair a headset first.</span></div>`);
       return;
     }
-    if (!cfgReady) {
-      box.innerHTML = '<div class="empty">正在读取槽位配置…</div>';
+    if (!cfg) {
+      el("codec-panels").innerHTML = groupHtml("编码与格式", "Codec & format",
+        `<div class="empty"><span class="zh">正在读取槽位配置…</span><span class="en">Reading slot configuration…</span></div>`);
       return;
     }
-    box.innerHTML = CODEC_ORDER.map((name) => {
+    const rows = CODEC_ORDER.map((name) => {
       const ok = supported(name);
       const on = codecOn(cfg, name);
-      const desc = name === "LHDC"
-        ? `${cfg.lhdc === "auto" ? "自动" : cfg.lhdc + " kbps"} · ${cfg.lhdc_hz === "auto" ? "auto" : khz(cfg.lhdc_hz)}/${cfg.lhdc_bits === "auto" ? "auto" : cfg.lhdc_bits + "bit"}`
-        : name === "LDAC"
-          ? `${cfg.ldac === "auto" ? "自动" : cfg.ldac + " kbps"} · ${cfg.ldac_hz === "auto" ? "auto" : khz(cfg.ldac_hz)}/${cfg.ldac_bits === "auto" ? "auto" : cfg.ldac_bits + "bit"}`
-          : name === "SBC" ? "强制基线，不可关闭" : "固定 48k/16 输入";
       const locked = name === "SBC";
-      return `
-        <div class="codec-row ${ok ? "" : "unsupported"}">
-          <span class="name">${name}</span>
-          <span class="desc">${ok ? esc(desc) : "耳机不支持"}</span>
-          <label class="switch" title="${locked ? "SBC 不能关闭" : (on ? "关闭" : "开启")}">
-            <input type="checkbox" data-codec="${name}" ${on ? "checked" : ""} ${(!ok || locked) ? "disabled" : ""}>
-            <span></span>
-          </label>
-        </div>`;
+      let desc = "Fixed 48k / 16 bit";
+      if (name === "LHDC") desc = cfgSummary(cfg.lhdc, cfg.lhdc_hz, cfg.lhdc_bits);
+      if (name === "LDAC") desc = cfgSummary(cfg.ldac, cfg.ldac_hz, cfg.ldac_bits);
+      const descHtml = ok
+        ? esc(desc)
+        : `<span class="zh">耳机不支持</span><span class="en">Not supported</span>`;
+      return `<div class="codec-row ${ok ? "" : "unsupported"}"><span class="name">${name}</span><span class="desc">${descHtml}</span><label class="switch"><input type="checkbox" data-codec="${name}" ${on ? "checked" : ""} ${(!ok || locked) ? "disabled" : ""}><span></span></label></div>`;
     }).join("");
 
-    renderSeg("seg-ldac", LDAC_MODES, cfg.ldac, "ldac", supported("LDAC"));
-    renderSeg("seg-lhdc", LHDC_MODES, cfg.lhdc, "lhdc", supported("LHDC"));
-    renderSeg("seg-ldac-hz", LDAC_HZ, cfg.ldac_hz, "ldac_hz", supported("LDAC"), khz);
-    renderSeg("seg-ldac-bits", LDAC_BITS, cfg.ldac_bits, "ldac_bits", supported("LDAC"), (v) => v === "auto" ? "auto" : v + "bit");
-    renderSeg("seg-lhdc-hz", LHDC_HZ, cfg.lhdc_hz, "lhdc_hz", supported("LHDC"), khz);
-    renderSeg("seg-lhdc-bits", LHDC_BITS, cfg.lhdc_bits, "lhdc_bits", supported("LHDC"), (v) => v === "auto" ? "auto" : v + "bit");
-    if (Number(cfg.lhdc_hz) >= 96000) {
-      const bit16 = el("seg-lhdc-bits").querySelector('[data-cfg-value="16"]');
-      if (bit16) {
-        bit16.disabled = true;
-        bit16.title = "LHDC 96k/192k 只有 24-bit profile";
+    const lhdcHz = Number(cfg.lhdc_hz);
+    const lhdcBits = Number(cfg.lhdc_bits);
+    const fieldHtml = [
+      configField("LHDC 码率", "LHDC bitrate", "lhdc", LHDC_MODES, cfg.lhdc, supported("LHDC")),
+      configField("LHDC 采样率", "LHDC sample rate", "lhdc_hz", LHDC_HZ, cfg.lhdc_hz, supported("LHDC"),
+        (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : khz(Number(v)),
+        (v) => lhdcBits === 16 && (Number(v) === 96000 || Number(v) === 192000)),
+      configField("LHDC 位深", "LHDC bit depth", "lhdc_bits", LHDC_BITS, cfg.lhdc_bits, supported("LHDC"),
+        (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " bit",
+        (v) => lhdcHz >= 96000 && Number(v) === 16),
+      configField("LDAC 码率", "LDAC bitrate", "ldac", LDAC_MODES, cfg.ldac, supported("LDAC")),
+      configField("LDAC 采样率", "LDAC sample rate", "ldac_hz", LDAC_HZ, cfg.ldac_hz, supported("LDAC"),
+        (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : khz(Number(v))),
+      configField("LDAC 位深", "LDAC bit depth", "ldac_bits", LDAC_BITS, cfg.ldac_bits, supported("LDAC"),
+        (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " bit"),
+      configField("发射功率", "Transmit power", "tx", TX_MODES, cfg.tx, true,
+        (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " dBm"),
+    ].join("");
+
+    let hostHtml = "";
+    if (s.platform && s.platform.host_control) {
+      const hostButtons = HOST_FORMATS.map((f) =>
+        `<button type="button" data-host-rate="${f.rate}" data-host-bits="${f.bits}">${f.label}</button>`).join("");
+      hostHtml = `<div class="config-field"><div class="fl"><span class="zh">主机输入格式</span><span class="en">Host input format</span></div>
+        <div class="seg">${hostButtons}</div>
+        <label class="auto-host"><input type="checkbox" id="auto-host" ${s.auto_host ? "checked" : ""}> <span class="bi"><span class="zh">自动切换主机格式</span><span class="en">Auto-select host format</span></span></label>
+        <div class="hint"><span class="zh">收到固件格式请求后会通过 PipeWire 调整主机格式。</span><span class="en">Adjusts the PipeWire host format when the firmware requests it.</span></div></div>`;
+    } else {
+      hostHtml = `<div class="config-field"><div class="fl"><span class="zh">主机输入格式</span><span class="en">Host input format</span></div>
+        <div class="hint"><span class="zh">请在 Windows 声音设置中选择 USBPods S31 的采样率和位深。</span><span class="en">Select the USBPods S31 sample rate and bit depth in Windows sound settings.</span></div></div>`;
+    }
+
+    const left = groupHtml("编码与格式", "Codec & format",
+      `<div class="group-body"><div class="codec-list">${rows}</div></div>` +
+      fieldHtml + hostHtml +
+      `<div class="config-actions"><button class="btn primary" type="button" data-device-action="connect">连接 <span class="en">Connect</span></button>
+        <button class="btn bad" type="button" data-device-action="disconnect">断开 <span class="en">Disconnect</span></button>
+        <button class="btn" type="button" data-device-action="scan">扫描 <span class="en">Scan</span></button></div>`);
+
+    const active = groupHtml("当前配置", "Active configuration",
+      kvRow("生效编码", "Effective codec", esc(codecDisplay(s.link && s.link.codec))) +
+      kvRow("采样率", "Sample rate", s.link && s.link.connected ? khz((s.metrics || {}).codec_rate) : "--") +
+      kvRow("位深", "Bit depth", s.link && s.link.connected ? `${(s.metrics || {}).codec_bits || "?"} bit` : "--") +
+      kvRow("LHDC 配置", "LHDC setting", esc(cfgSummary(cfg.lhdc, cfg.lhdc_hz, cfg.lhdc_bits))) +
+      kvRow("LDAC 配置", "LDAC setting", esc(cfgSummary(cfg.ldac, cfg.ldac_hz, cfg.ldac_bits))) +
+      kvRow("发射功率", "Transmit power", String(cfg.tx) === "auto" ? "Auto" : `${esc(String(cfg.tx))} dBm`));
+
+    const manage = groupHtml("设备管理", "Device management",
+      `<div class="group-body"><div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn small" type="button" data-device-action="rename">改名 <span class="en">Rename</span></button>
+        <button class="btn small bad" type="button" data-device-action="forget">忘记 <span class="en">Forget</span></button>
+        <button class="btn small" type="button" data-device-action="scan">扫描新耳机 <span class="en">Scan for headphones</span></button>
+      </div></div>`);
+
+    el("codec-panels").innerHTML = `<div class="split">${left}<div>${active}${manage}</div></div>`;
+  }
+
+  // ---------------------------------------------------------------- render entry
+  function render() {
+    if (!state) return;
+    setTop(state);
+    renderNotice(state);
+    renderSimple(state);
+    if (view === "pro") renderPro(state);
+    else renderEvents(state);
+    if (el("scan-dialog").open) renderScan(state);
+  }
+
+  // ---------------------------------------------------------------- ports
+  async function loadPorts() {
+    try {
+      const res = await fetch("/api/ports", { cache: "no-store" });
+      const data = await res.json();
+      if (!data.ok) return;
+      ports = data.ports || [];
+      if (state) setTop(state);
+      if (el("port-dialog").open) renderPortList();
+    } catch (e) {
+      // The main state loop still works; the dialog will show an empty list.
+    }
+  }
+
+  function renderPortList() {
+    const current = (state && state.port) || "";
+    const known = ports.some((p) => p.device === current || p.stable === current);
+    const rows = [];
+    rows.push(`<label class="port-row"><input type="radio" name="port" value="auto" ${!known ? "checked" : ""}>
+      <span><span class="zh">自动选择 USBPods 控制台</span><span class="en">Auto-select the USBPods console</span><span class="meta"><span class="zh">拔插后按 VID/PID 重新查找；当前端口消失时会自动重连</span><span class="en">Rescan by VID/PID after replug; reconnects when the current port disappears.</span></span></span>
+      <span class="role"><span class="zh">推荐</span><span class="en">Recommended</span></span></label>`);
+    if (!ports.length) {
+      rows.push(`<div class="empty"><span class="zh">没有发现串口</span><span class="en">No serial ports found</span></div>`);
+    }
+    for (const p of ports) {
+      const debug = p.role === "debug";
+      const access = p.accessible === false ? `<span class="zh"> · 无权限</span><span class="en"> · no access</span>` : "";
+      const roleZh = debug ? "仅调试" : p.role === "control" ? "控制台" : "未知";
+      const roleEn = debug ? "Debug only" : p.role === "control" ? "Console" : "Unknown";
+      rows.push(`<label class="port-row ${debug ? "disabled" : ""}"><input type="radio" name="port" value="${esc(p.device)}" ${known && current === p.device ? "checked" : ""} ${debug ? "disabled" : ""}>
+        <span><span class="mono">${esc(p.device)}</span><span class="meta">${esc(p.desc || p.id || "")}${access}</span></span>
+        <span class="role ${debug ? "debug" : ""}"><span class="zh">${roleZh}</span><span class="en">${roleEn}</span></span></label>`);
+      // The debug port's by-id path is never a console either; do not offer it.
+      if (!debug && p.stable && p.stable !== p.device) {
+        rows.push(`<label class="port-row"><input type="radio" name="port" value="${esc(p.stable)}" ${current === p.stable ? "checked" : ""}>
+          <span><span class="mono">${esc(p.stable)}</span><span class="meta"><span class="zh">稳定路径，ACM 编号变化时推荐</span><span class="en">Stable by-id path; recommended when ACM numbers change.</span></span></span>
+          <span class="role"><span class="zh">稳定</span><span class="en">Stable</span></span></label>`);
       }
     }
-    if (Number(cfg.lhdc_bits) === 16) {
-      [96000, 192000].forEach((hz) => {
-        const node = el("seg-lhdc-hz").querySelector(`[data-cfg-value="${hz}"]`);
-        if (node) {
-          node.disabled = true;
-          node.title = "16-bit 只支持到 48k";
-        }
-      });
-    }
-    renderSeg("seg-tx", TX_MODES, cfg.tx, "tx", true, (v) => v === "auto" ? "自动" : v + " dBm");
-
-    const hostBox = el("seg-host");
-    hostBox.innerHTML = HOST_FORMATS.map((f) =>
-      `<button data-host-rate="${f.rate}" data-host-bits="${f.bits}" ${s.platform.host_control ? "" : "disabled"}>${f.label}</button>`
-    ).join("");
-    const note = el("host-note");
-    const noteText = el("host-note-text");
-    if (s.platform.host_control) {
-      note.style.display = "";
-      note.className = "notice info";
-      noteText.textContent = s.auto_host
-        ? "已开启自动切换：收到固件 EVT USBREQ 后会调用 pw-cli / pw-metadata 调整主机格式。"
-        : "自动切换已关闭。手动按钮仍可用；请在下方先开启自动或手动点击目标格式。";
-    } else {
-      note.style.display = "";
-      note.className = "notice";
-      noteText.textContent = "Windows 没有 PipeWire：请到 声音设置 → USBPods S31 → 高级 手动选择采样率/位深。24-bit 编码必须与编码器一致。";
-    }
-    renderAutoHost(s);
+    el("port-list").innerHTML = rows.join("");
   }
 
-  function renderSeg(id, values, current, field, supported, labelFn) {
-    const box = el(id);
-    if (!box) return;
-    box.innerHTML = values.map((value) => {
-      const active = String(current) === String(value);
-      const label = labelFn ? labelFn(value) : (value === "auto" ? "自动" : String(value));
-      return `<button data-cfg-field="${field}" data-cfg-value="${esc(String(value))}" class="${active ? "active" : ""}" ${supported ? "" : "disabled"}>${esc(label)}</button>`;
-    }).join("");
+  function openPortDialog() {
+    renderPortList();
+    el("port-dialog").showModal();
+    loadPorts().then(renderPortList);
   }
 
-  function renderAutoHost(s) {
-    const box = el("host-note");
-    if (!s.platform.host_control) return;
-    if (!el("auto-host-wrap")) {
-      const wrap = document.createElement("label");
-      wrap.id = "auto-host-wrap";
-      wrap.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--muted)";
-      wrap.innerHTML = '<input type="checkbox" id="auto-host-check" style="accent-color:var(--accent)"> 自动切换主机格式';
-      box.appendChild(wrap);
-      el("auto-host-check").addEventListener("change", (e) => {
-        api("set_auto_host", { value: e.target.checked });
-      });
-    }
-    const check = el("auto-host-check");
-    if (check && document.activeElement !== check) check.checked = !!s.auto_host;
-  }
-
-  function renderVolume(s) {
-    const value = (s.link && s.link.volume != null) ? s.link.volume : 0;
-    const range = el("volume-range");
-    if (!volumeDragging && document.activeElement !== range) range.value = String(value);
-    el("volume-label").textContent = value + "%";
+  // ---------------------------------------------------------------- scan
+  function fillScanSlots() {
+    const select = el("scan-slot");
+    if (!select) return;
+    const active = state ? (state.selected_slot || 1) : 1;
+    select.innerHTML = [1, 2, 3, 4].map((n) => `<option value="${n}">${n}</option>`).join("");
+    select.value = String(active);
   }
 
   function renderScan(s) {
-    const box = el("scan-list");
     const scan = s.scan || {};
     const devices = scan.devices || [];
-    el("scan-hint").textContent = scan.active ? "扫描中…让耳机进入配对模式" : (devices.length ? `发现 ${devices.length} 个设备` : "让耳机进入配对模式");
-    if (!devices.length) {
-      box.innerHTML = `<div class="empty">${scan.active ? "扫描中…" : "还没有扫描结果"}</div>`;
+    const active = !!scan.active;
+    if (!devices.some((d) => d.mac === scanSel)) scanSel = devices.length ? devices[0].mac : null;
+    el("scan-status").innerHTML = active
+      ? `<span class="zh">扫描中…让耳机进入配对模式</span><span class="en">Scanning… put the headset in pairing mode.</span>`
+      : `<span class="zh">${devices.length ? `发现 ${devices.length} 个设备` : "还没有扫描结果"}</span><span class="en">${devices.length ? `${devices.length} device(s) found` : "No results yet"}</span>`;
+    el("scan-pair").disabled = !scanSel;
+    // Do not rebuild the radio list every second: it steals focus while the
+    // user is choosing a scanned device.
+    const sig = `${active}|${devices.map((d) => `${d.mac}:${d.name || ""}`).join(",")}`;
+    if (sig === lastScanSig) return;
+    lastScanSig = sig;
+    el("scan-list").innerHTML = devices.length
+      ? devices.map((d) => `<label class="scan-item"><input type="radio" name="scan-device" value="${esc(d.mac)}" ${d.mac === scanSel ? "checked" : ""}>
+          <span><b>${esc(d.name || d.mac)}</b><span class="meta">${esc(d.mac)}</span></span></label>`).join("")
+      : `<div class="empty"><span class="zh">${active ? "扫描中…" : "点击“开始扫描”"}</span><span class="en">${active ? "Scanning…" : "Click Start scan"}</span></div>`;
+  }
+
+  function openScan() {
+    fillScanSlots();
+    renderScan(state || {});
+    el("scan-dialog").showModal();
+    if (state && !(state.scan && state.scan.devices && state.scan.devices.length)) {
+      api("scan", {}, true);
+    }
+  }
+
+  // ---------------------------------------------------------------- actions
+  function selectedSlot() {
+    return state ? selectedSlotOf(state) : null;
+  }
+
+  function doConnect() {
+    if (!state) return;
+    const slot = selectedSlot();
+    if (!slot || !slot.used) { toast("请选择已配对耳机 / Select a paired headset", false); return; }
+    api("connect", { slot: slot.n });
+  }
+
+  function doDisconnect() {
+    if (!state) return;
+    if (serialOffline(state)) {
+      toast("串口离线，无法发送断开命令 / Serial offline; disconnect unavailable", false);
       return;
     }
-    if (!scanSel || !devices.some((d) => d.mac === scanSel)) scanSel = devices[0].mac;
-    box.innerHTML = devices.map((d) => `
-      <label class="scan-item">
-        <input type="radio" name="scan-device" value="${esc(d.mac)}" ${d.mac === scanSel ? "checked" : ""}>
-        <div class="meta"><b>${esc(d.name || d.mac)}</b><span>${esc(d.mac)}</span></div>
-      </label>`).join("");
-    box.querySelectorAll("input[name=scan-device]").forEach((node) => {
-      node.addEventListener("change", () => { scanSel = node.value; });
+    const target = currentSlotOf(state) || selectedSlotOf(state);
+    const name = target && target.used ? slotName(target) : "当前耳机";
+    if (confirm(`断开与 ${name} 的连接？\nDisconnect from ${name}?`)) api("disconnect");
+  }
+
+  async function doReconnect() {
+    if (!state) return;
+    if (serialOffline(state)) {
+      toast("串口离线，无法重连 / Serial offline; reconnect unavailable", false);
+      return;
+    }
+    const target = currentSlotOf(state) || selectedSlotOf(state);
+    if (!target || !target.used) {
+      toast("没有可重连的耳机 / No paired headset to reconnect", false);
+      return;
+    }
+    const name = slotName(target);
+    toast(`正在重连 ${name} / Reconnecting ${name}`, true);
+    await api("disconnect", {}, true);
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    await api("connect", { slot: target.n }, true);
+    toast(`已请求重连 ${name} / Reconnect requested`, true);
+  }
+
+  function doQuality(mode) {
+    if (!state) return;
+    const slot = selectedSlot();
+    if (!slot || !slot.used) { toast("请选择已配对耳机 / Select a paired headset", false); return; }
+    api("quality_preset", { slot: slot.n, mode });
+  }
+
+  function doRename() {
+    if (!state) return;
+    const slot = selectedSlot();
+    if (!slot || !slot.used) return;
+    const name = prompt(`槽位 ${slot.n} 新名称\nNew name:`, slot.name || "");
+    if (name != null && name.trim()) api("rename", { slot: slot.n, name: name.trim() });
+  }
+
+  function doForget() {
+    if (!state) return;
+    const slot = selectedSlot();
+    if (!slot || !slot.used) return;
+    if (confirm(`忘记槽位 ${slot.n}？会删除链路密钥。\nForget slot ${slot.n}?`)) {
+      api("forget", { slot: slot.n });
+    }
+  }
+
+  function doPair() {
+    if (!state || !scanSel) return;
+    const slot = Number(el("scan-slot").value);
+    const target = slotOf(state, slot);
+    const device = ((state.scan || {}).devices || []).find((d) => d.mac === scanSel);
+    if (target && target.used && target.mac !== scanSel &&
+        !confirm(`槽位 ${slot} 已有 ${target.name || target.mac}，覆盖配对？\nOverwrite the pairing?`)) return;
+    api("pair", { slot, mac: scanSel }).then((r) => {
+      if (r && r.ok) el("scan-dialog").close();
     });
   }
 
-  function renderDiag(s) {
-    const st = s.stats || {};
-    el("diag-tx").textContent = st.tx_pkts ?? "--";
-    el("diag-push").textContent = st.push_drops ?? "--";
-    el("diag-fail").textContent = st.send_fails ?? "--";
-    const mm = s.metrics || {};
-    el("diag-slot").textContent = mm.slot_ready ?? "--";
-    el("diag-rxpkt").textContent = mm.rx_pkts ?? "--";
-    el("diag-largest").textContent = (s.mem && s.mem.int_largest) ? bytes(s.mem.int_largest) : "--";
-    el("diag-port").textContent = s.port || "--";
-    el("diag-backend").textContent = s.platform.backend || "--";
-    el("diag-rx").textContent = s.serial.last_rx != null ? s.serial.last_rx + "s 前" : "--";
-    el("diag-state").textContent = s.serial.label || "--";
-    const text = s.diag && s.diag.text ? s.diag.text : "（选择上面的命令查看输出）";
-    const pre = el("diag-console");
-    if (pre.textContent !== text) pre.textContent = text;
-  }
+  // ---------------------------------------------------------------- events / bindings
+  document.querySelectorAll(".mode button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+  document.querySelectorAll(".pro-tabs button[data-pro-tab]").forEach((b) => b.addEventListener("click", () => setProTab(b.dataset.proTab)));
 
-  function renderLogs(s) {
-    const logs = s.logs || [];
-    const signature = logs.length + ":" + (logs.length ? logs[logs.length - 1].t + logs[logs.length - 1].text : "");
-    if (signature === logSignature) return;
-    logSignature = signature;
-    const box = el("log");
-    if (!logs.length) {
-      box.innerHTML = '<div class="empty">暂无日志</div>';
+  el("port-btn").addEventListener("click", openPortDialog);
+  document.querySelectorAll("[data-open-port]").forEach((b) => b.addEventListener("click", openPortDialog));
+  el("port-close").addEventListener("click", () => el("port-dialog").close());
+  el("port-refresh").addEventListener("click", async (e) => {
+    const button = e.currentTarget;
+    button.innerHTML = '已刷新 <span class="en">Refreshed</span>';
+    await loadPorts();
+    renderPortList();
+    setTimeout(() => { button.innerHTML = '刷新 <span class="en">Refresh</span>'; }, 900);
+  });
+  el("port-apply").addEventListener("click", async (e) => {
+    const picked = document.querySelector('input[name="port"]:checked');
+    const path = picked ? picked.value : "";
+    const result = await api("select_port", { port: path === "auto" ? "" : path });
+    if (result.ok) {
+      el("port-dialog").close();
+      await loadPorts();
+    }
+  });
+  el("port-dialog").addEventListener("click", (e) => { if (e.target === el("port-dialog")) el("port-dialog").close(); });
+
+  el("btn-scan").addEventListener("click", openScan);
+  el("scan-close").addEventListener("click", () => el("scan-dialog").close());
+  el("scan-start").addEventListener("click", () => api("scan", {}, true));
+  el("scan-pair").addEventListener("click", doPair);
+  el("scan-dialog").addEventListener("click", (e) => { if (e.target === el("scan-dialog")) el("scan-dialog").close(); });
+  el("scan-list").addEventListener("change", (e) => {
+    const radio = e.target.closest('input[name="scan-device"]');
+    if (radio) scanSel = radio.value;
+  });
+  el("btn-connect").addEventListener("click", doConnect);
+  el("btn-disconnect").addEventListener("click", doDisconnect);
+  el("btn-reconnect").addEventListener("click", doReconnect);
+
+  el("quality-modes").addEventListener("click", (e) => {
+    const button = e.target.closest("[data-quality]");
+    if (button && !button.disabled) doQuality(button.dataset.quality);
+  });
+
+  el("volume").addEventListener("pointerdown", () => { volumeDragging = true; });
+  window.addEventListener("pointerup", () => { volumeDragging = false; });
+  el("volume").addEventListener("input", (e) => {
+    const value = Number(e.target.value);
+    el("volume-out").textContent = value + "%";
+    clearTimeout(volumeTimer);
+    volumeTimer = setTimeout(() => api("volume", { pct: value }, true), 260);
+  });
+
+  el("trace-mark").addEventListener("click", () => api("trace_mark"));
+  el("trace-pause").addEventListener("click", () => {
+    tracePaused = !tracePaused;
+    el("trace-pause").innerHTML = tracePaused ? '继续 <span class="en">Resume</span>' : '暂停 <span class="en">Pause</span>';
+    if (!tracePaused) traceCache = (state && state.trace) ? state.trace.slice() : [];
+    lastTraceSig = "";
+    if (state) renderEvents(state);
+  });
+  el("trace-clear").addEventListener("click", () => {
+    if (confirm("清空事件记录？\nClear the trace?")) {
+      api("trace_clear");
+      traceCache = [];
+      lastTraceSig = "";
+    }
+  });
+  el("trace-export").addEventListener("click", () => {
+    const data = {
+      exported_at: new Date().toISOString(),
+      version: state ? state.version : WEBUI_VERSION,
+      port: state ? state.port : "",
+      trace: (tracePaused ? traceCache : (state ? state.trace : [])) || [],
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "usbpods-trace.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  document.addEventListener("click", (e) => {
+    const openPort = e.target.closest("[data-open-port]");
+    if (openPort) {
+      openPortDialog();
       return;
     }
-    const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
-    box.innerHTML = logs.map((entry) =>
-      `<div class="log-line"><span class="t">${esc(entry.t)}</span><span class="x">${esc(entry.text)}</span></div>`
-    ).join("");
-    if (atBottom) box.scrollTop = box.scrollHeight;
-  }
-
-  function updateButtons(s) {
-    const slot = (s.slots || [])[s.selected_slot - 1];
-    const used = !!(slot && slot.used);
-    el("btn-connect").disabled = !used;
-    el("btn-disconnect").disabled = !s.link.connected;
-    el("btn-rename").disabled = !used;
-    el("btn-forget").disabled = !used;
-    el("btn-pair").disabled = !(s.scan && (s.scan.devices || []).length);
-  }
-
-  // ---- 刷新 ----
-  async function refresh() {
-    try {
-      const response = await fetch("/api/state", { cache: "no-store" });
-      state = await response.json();
-      render();
-    } catch (err) {
-      el("offline-banner").classList.add("show");
-      el("offline-banner").textContent = "无法连接 WebUI 服务，请确认 python 进程仍在运行。";
-    }
-  }
-
-  // ---- 交互 ----
-  document.addEventListener("click", (event) => {
-    const tab = event.target.closest("[data-tab]");
-    if (tab) {
-      lastTab = tab.dataset.tab;
-      try { localStorage.setItem("usbpods.tab", lastTab); } catch (e) {}
-      document.querySelectorAll(".tab").forEach((n) => n.classList.toggle("active", n === tab));
-      document.querySelectorAll(".tab-panel").forEach((n) => n.classList.toggle("active", n.id === "tab-" + lastTab));
+    const reconnect = e.target.closest("[data-reconnect-current]");
+    if (reconnect) {
+      doReconnect();
       return;
     }
-    const act = event.target.closest("[data-act]");
-    if (act) {
-      const action = act.dataset.act;
-      if (action === "volume_step") {
-        api("volume_step", { step: Number(act.dataset.step) });
-      } else if (action === "refresh") {
-        api("refresh");
-      } else {
-        api(action);
-      }
+    const disconnect = e.target.closest("[data-disconnect-current]");
+    if (disconnect) {
+      doDisconnect();
       return;
     }
-    const cfgBtn = event.target.closest("[data-cfg-field]");
-    if (cfgBtn) {
-      const raw = cfgBtn.dataset.cfgValue;
+    const device = e.target.closest(".device-btn[data-slot]");
+    if (device && state) {
+      api("select_slot", { slot: Number(device.dataset.slot) }, true);
+      return;
+    }
+    const cfg = e.target.closest("[data-cfg-field]");
+    if (cfg && state) {
+      const raw = cfg.dataset.cfgValue;
       const value = (raw === "auto" || raw === "") ? raw : Number(raw);
-      api("slotcfg", { slot: state.selected_slot, field: cfgBtn.dataset.cfgField, value });
+      api("slotcfg", { slot: state.selected_slot, field: cfg.dataset.cfgField, value });
       return;
     }
-    const hostBtn = event.target.closest("[data-host-rate]");
-    if (hostBtn) {
-      api("host_format", { rate: Number(hostBtn.dataset.hostRate), bits: Number(hostBtn.dataset.hostBits) });
+    const host = e.target.closest("[data-host-rate]");
+    if (host) {
+      api("host_format", { rate: Number(host.dataset.hostRate), bits: Number(host.dataset.hostBits) });
       return;
     }
-    const diagBtn = event.target.closest("[data-diag]");
-    if (diagBtn) {
-      api("diagnostics", { kind: diagBtn.dataset.diag });
-      return;
-    }
-    const slotNode = event.target.closest(".slot[data-slot]");
-    if (slotNode) {
-      api("select_slot", { slot: Number(slotNode.dataset.slot) });
+    const dev = e.target.closest("[data-device-action]");
+    if (dev) {
+      const action = dev.dataset.deviceAction;
+      if (action === "connect") doConnect();
+      else if (action === "disconnect") doDisconnect();
+      else if (action === "rename") doRename();
+      else if (action === "forget") doForget();
+      else if (action === "scan") openScan();
     }
   });
 
-  document.addEventListener("keydown", (event) => {
-    const slotNode = event.target.closest(".slot[data-slot]");
-    if (slotNode && (event.key === "Enter" || event.key === " ")) {
-      event.preventDefault();
-      api("select_slot", { slot: Number(slotNode.dataset.slot) });
-    }
-  });
-
-  document.addEventListener("change", (event) => {
-    const codec = event.target.closest("[data-codec]");
-    if (codec) {
+  document.addEventListener("change", (e) => {
+    const codec = e.target.closest("[data-codec]");
+    if (codec && state) {
       api("slotcfg", {
         slot: state.selected_slot, field: "codec",
         codec: codec.dataset.codec.toLowerCase(), value: codec.checked ? "on" : "off",
       });
     }
-    const scan = event.target.closest("input[name=scan-device]");
-    if (scan) scanSel = scan.value;
-  });
-
-  el("btn-connect").addEventListener("click", () => {
-    if (state) api("connect", { slot: state.selected_slot });
-  });
-  el("btn-disconnect").addEventListener("click", () => {
-    if (state && confirm("断开当前耳机？")) api("disconnect");
-  });
-  el("btn-rename").addEventListener("click", () => {
-    if (!state) return;
-    const slot = (state.slots || [])[state.selected_slot - 1];
-    const name = prompt(`槽位 ${state.selected_slot} 新名称：`, slot ? slot.name : "");
-    if (name != null && name.trim()) api("rename", { slot: state.selected_slot, name: name.trim() });
-  });
-  el("btn-forget").addEventListener("click", () => {
-    if (state && confirm(`忘记槽位 ${state.selected_slot}？会删除链路密钥。`)) {
-      api("forget", { slot: state.selected_slot });
+    if (e.target.id === "auto-host") {
+      api("set_auto_host", { value: e.target.checked });
     }
   });
-  el("btn-pair").addEventListener("click", () => {
-    if (!state) return;
-    const target = Number(el("pair-slot").value);
-    if (!scanSel) { toast("先扫描并选择一个设备", false); return; }
-    const device = (state.scan.devices || []).find((d) => d.mac === scanSel);
-    const slot = (state.slots || [])[target - 1];
-    if (slot && slot.used && slot.mac !== scanSel &&
-        !confirm(`槽位 ${target} 已有 ${slot.name || slot.mac}，覆盖配对？`)) return;
-    api("pair", { slot: target, mac: scanSel });
+
+  el("setup").querySelector("[data-copy]").addEventListener("click", async (e) => {
+    const button = e.currentTarget;
+    const text = el("setup-cmd").textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      button.innerHTML = '已复制 <span class="en">Copied</span>';
+    } catch (err) {
+      button.innerHTML = '复制失败 <span class="en">Failed</span>';
+    }
   });
-  el("volume-range").addEventListener("pointerdown", () => { volumeDragging = true; });
-  window.addEventListener("pointerup", () => { volumeDragging = false; });
-  el("volume-range").addEventListener("input", (event) => {
-    const value = Number(event.target.value);
-    el("volume-label").textContent = value + "%";
-    clearTimeout(volumeTimer);
-    volumeTimer = setTimeout(() => api("volume", { pct: value }), 260);
+  el("setup").querySelector("[data-scene]").addEventListener("click", (e) => {
+    const button = e.currentTarget;
+    button.innerHTML = '重新检测 <span class="en">Retrying</span>';
+    api("select_port", { port: state ? (state.port || "") : "" }, true);
+    setTimeout(() => { button.innerHTML = '重新检测 <span class="en">Retry</span>'; }, 1200);
   });
 
-  function fillPairSlots() {
-    const select = el("pair-slot");
-    if (select.options.length === 4) return;
-    select.innerHTML = [1, 2, 3, 4].map((n) => `<option value="${n}">槽位 ${n}</option>`).join("");
+  // ---------------------------------------------------------------- polling
+  async function refresh() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const res = await fetch("/api/state", { cache: "no-store" });
+      state = await res.json();
+      render();
+    } catch (err) {
+      const notice = el("notice");
+      notice.hidden = false;
+      notice.className = "notice bad";
+      notice.innerHTML = `<span class="zh">无法连接 WebUI 服务，请确认 python 进程仍在运行。</span><span class="en">Cannot reach the WebUI server; check that the Python process is running.</span>`;
+    } finally {
+      refreshing = false;
+    }
   }
 
-  // 恢复标签页
-  document.querySelectorAll(".tab").forEach((n) => n.classList.toggle("active", n.dataset.tab === lastTab));
-  document.querySelectorAll(".tab-panel").forEach((n) => n.classList.toggle("active", n.id === "tab-" + lastTab));
-  fillPairSlots();
-
-  // 首次加载 + 1 秒轮询
+  // initial
+  setView(view);
+  setProTab(proTab);
+  fillScanSlots();
+  loadPorts();
   refresh();
-  setInterval(() => {
-    if (!document.hidden) refresh();
-  }, 1000);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refresh();
-  });
+  setInterval(() => { if (!document.hidden) refresh(); }, 1000);
+  setInterval(() => { if (!document.hidden) loadPorts(); }, 12000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { refresh(); loadPorts(); } });
 })();
+
 </script>
 </body>
 </html>

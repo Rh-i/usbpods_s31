@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "service/system/audio_trace.h"
 #include "btstack.h"
 #include "btstack_avdtp_source.h"
 #include "a2dp_internal.h"
@@ -1583,6 +1584,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             {
                 ULOG_LITE("A2DP: stream started\n");
                 emit_event("EVT A2DP start-ok %s", codec_label(cur_codec));
+                audio_trace_add(AUDIO_TRACE_AVDTP_START_OK, cur_codec, 0U, 0U);
                 s_stream_start_pending = false;
                 s_start_reject_retries = 0U;
                 s_media_open_pending   = false;
@@ -1632,6 +1634,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             {
                 ULOG_LITE("A2DP: stream suspended\n");
                 emit_event("EVT A2DP suspend");
+                audio_trace_add(AUDIO_TRACE_AVDTP_SUSPEND, cur_codec, 0U, 0U);
                 audio_pump_stop();
             }
             break;
@@ -1766,6 +1769,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                重新协商；不能在这里立即 set_configuration。 */
             ULOG_LITE("A2DP: media connection released\n");
             emit_event("EVT A2DP media-released");
+            audio_trace_add(AUDIO_TRACE_AVDTP_RELEASE, cur_codec, 0U, 0U);
             audio_pump_stop();
             s_stream_start_pending = false;
             {
@@ -1787,6 +1791,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
         {
             ULOG_LITE("A2DP: signaling connection released\n");
             emit_event("EVT A2DP signaling-released");
+            audio_trace_add(AUDIO_TRACE_AVDTP_RELEASE, 0xFFU, 0U, 0U);
             audio_pump_stop();
             {
                 const codec_ops_t *ops = codec_by_id(cur_codec);
@@ -2997,6 +3002,7 @@ void a2dp_usb_stream_stop(void)
 {
     /* 主机切换 alt 时可能瞬时关闭再打开。延迟 300 ms，避免每次
        alt close 都把 A2DP 流 suspend，造成连续断音。 */
+    audio_trace_add(AUDIO_TRACE_USB_STOP, (uint16_t)(s_streaming ? 1U : 0U), 0U, 0U);
     ULOG_LITE("USB stream stop: streaming=%d\n", s_streaming ? 1 : 0);
     btstack_run_loop_remove_timer(&s_usb_stop_timer);
     btstack_run_loop_set_timer_handler(&s_usb_stop_timer, usb_stream_stop_handler);
@@ -3016,6 +3022,11 @@ void usbpods_usb_stream_stop(void)
 
 void a2dp_usb_stream_start(void)
 {
+    audio_trace_add(AUDIO_TRACE_USB_START,
+                    (uint16_t)((s_connected ? 1U : 0U) |
+                               (s_streaming ? 2U : 0U) |
+                               ((media_tracker.avdtp_cid != 0U) ? 4U : 0U)),
+                    0U, 0U);
     btstack_run_loop_remove_timer(&s_usb_stop_timer);
     ULOG_LITE("USB stream start: connected=%d streaming=%d cid=0x%04x\n",
               s_connected ? 1 : 0, s_streaming ? 1 : 0,

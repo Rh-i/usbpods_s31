@@ -330,3 +330,20 @@ LHDC CPU 热路径 bit-exact 优化、IRAM 补齐、16 包队列、AVRCP 延迟 
   - release 风暴只记录，不再断开 AVRCP（断开期间会丢后续按键）。
 - **已知限制**：槽位 3 MOONDROP MIRAGE 正常；槽位 2 WF-1000XM4 仍会
   偶发耳机按键不生效，尚未彻底解决。遇到时请重新连接该槽位或复测。
+
+### 2026-12-13 v1.0.5：AAC-ELD 实时性与遥测内存预算
+
+- 现象：AirPods Pro 2 AAC-ELD 显示播放中但无声；`eld_enc` 约 92%、CPU1
+  100%、`tx_pkts` 约 10/s，同时每 200 ms 出现 `SLOT_DROP`，`push_drops`
+  持续增长。
+- A/B 对照：干净 v1.0.4 同一测试音 CPU1 约 65%、`tx_pkts` 33/s、
+  `push_drops=0`；带 256 条 audio trace 的固件 CPU1 100%、约 62 AU/s。
+- 定位：`CONFIG_SPIRAM_USE_MALLOC=y` 且 `MALLOC_ALWAYSINTERNAL=16384`。
+  256 条 trace（约 5 KiB 静态 DRAM）把 AAC-ELD 工作时的内部最大连续块压到
+  16 KiB；缩小到 64 条（约 1.25 KiB）后最大块恢复到 31 KiB 以上，AAC-ELD
+  恢复实时（CPU1 65–83%，`push_drops=0`）。因此 trace 固定为 64 条，
+  不要再随意扩大；扩大前必须确认 AAC-ELD 会话期间 `sram_largest > 24 KiB`。
+- AAC-ELD 的 RTP 时间线保持 v1.0.4 的已知正常实现；不要用 AAC-LC 的样本
+  递增假设去替换 Apple AAC-ELD 的毫秒时间线。
+- v1.0.5 同时恢复 MEM2/IRAM/PSRAM 遥测和 64 条事件 trace；WebUI 诊断页
+  可标记/暂停/导出/清空。普通使用页提供断开和一键重连（断开后 650 ms 重连）。

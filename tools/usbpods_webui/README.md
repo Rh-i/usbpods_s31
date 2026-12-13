@@ -2,7 +2,7 @@
 
 Python 3.10+ 标准库实现的浏览器控制台，通过产品 USB CDC（`cafe:7015`）
 管理四个配对槽位、编码/格式、TX 功率、音量，并实时显示 USB/编码格式、
-CPU、RAM/PSRAM/NVS、流码率和丢包计数。
+CPU、MEM2/IRAM/PSRAM/NVS、流码率、丢包计数和 64 条音频事件 trace。
 
 **零第三方依赖**：
 
@@ -45,7 +45,9 @@ py tools\usbpods_webui\usbpods_webui.py --port COM5
 
 ## 功能
 
-- **槽位**：4 个槽位选择、扫描、配对、连接、断开、忘记、改名。
+- **界面**：普通使用 / 详细参数双视图；详细参数只有概览、诊断、编码设置三页。
+- **串口**：工具栏下拉或弹窗选择；自动发现、产品 CDC、稳定 by-id，调试口禁用。
+- **槽位**：4 个槽位选择、扫描、配对、连接、断开、一键重连、忘记、改名。
 - **编码**：SBC / AAC / AAC-ELD / LDAC / LHDC 开关；LDAC 330/660/990，
   LHDC 256/400/500/900/1000；采样率与位深（auto 或手动）。
   LHDC 96k/192k 固定 24-bit，16-bit 只用于 44.1/48k；耳机只在高采样率
@@ -54,11 +56,18 @@ py tools\usbpods_webui\usbpods_webui.py --port COM5
 - **音量**：0–100%，AVRCP 绝对音量，Linux 下与 PipeWire 主机音量同步。
 - **主机格式**：Linux 收到 `EVT USBREQ` 后自动调用 `pw-cli` /
   `pw-metadata`；也可以手动点 48k/16、48k/24、96k/24、192k/24。
+- **普通使用**：耳机槽位、音质预设、音量 0–100%（界面/AVRCP/主机三同步）、
+  连接与设备信息；顶部和连接操作行都有断开/一键重连。
+- **详细参数**：
+  - **概览**：信号链、CPU、编码耗时/超时、丢样、PCM 槽位、传输速率。
+  - **诊断**：SRAM/IRAM/PSRAM/NVS 和音频 trace；支持标记、暂停、导出、清空。
+  - **编码设置**：编码开关、LDAC/LHDC 码率与格式、TX 功率、主机格式、设备管理。
 - **实时指标**：USB 速率/位深/声道、编码格式、流 kbps 或 SBC bitpool、
-  CPU0/CPU1、RAM/PSRAM/NVS、`tx_pkts` / `push_drops` / `send_fails`。
+  CPU0/CPU1、SRAM/IRAM/PSRAM/NVS、`tx_pkts` / `push_drops` / `send_fails`。
 - **诊断**：`tasks`（核心/优先级/CPU/栈）、`stats`、`store`、`btinfo`、
-  `rssi`、`codec`、`slots`、`metrics`。
-- **日志**：固件事件、错误、A2DP 诊断，最多保留 400 行。
+  `rssi`、`codec`、`slots`、`metrics`、`rates`、`trace`。
+- **事件 trace**：固件环形 64 条；覆盖 USB、AVDTP、PCM slot、编码超预算、
+  静音、心跳和用户标记；WebUI 可在诊断页查看。
 - **界面**：深/浅色主题、窄屏自适应、1 秒自动刷新、操作提示。
 
 ## Windows 说明
@@ -96,11 +105,17 @@ TUI 仍保留 Linux 版本；Windows 推荐使用 WebUI。
 {"action": "slotcfg", "slot": 3, "field": "lhdc_hz", "value": 96000}
 {"action": "volume", "pct": 65}
 {"action": "connect", "slot": 3}
+{"action": "disconnect"}
+{"action": "trace_mark"}
+{"action": "trace_clear"}
 {"action": "host_format", "rate": 96000, "bits": 24}
+{"action": "select_port", "port": "/dev/serial/by-id/..."}
 ```
 
 `field` 支持 `codec`、`ldac`、`ldac_hz`、`ldac_bits`、`lhdc`、`lhdc_hz`、
-`lhdc_bits`、`tx`。所有值都会在服务端校验，非法值不会写到设备。
+`lhdc_bits`、`tx`。`quality_preset` 提供 `auto` / `high` / `stable` 预设；
+`trace_mark` / `trace_clear` 操作固件事件记录。所有值都会在服务端校验，
+非法值不会写到设备。
 
 ## 文件
 
@@ -119,3 +134,5 @@ index.html         单文件前端（CSS/JS 内联，无 CDN）
 - **没有声音**：查看顶部“USB → 编码”和“流”；LDAC/LHDC 24-bit 需要主机
   采样率与编码器一致。Linux 可手动点主机格式按钮。
 - **`tasks` 很慢**：这是预期行为，固件会阻塞控制台约 1 秒采样各任务 CPU。
+- **诊断页没有 IRAM/MEM2 或事件**：说明当前固件是旧版；v1.0.5 固件会提供
+  MEM2/IRAM/PSRAM 和 64 条 trace。

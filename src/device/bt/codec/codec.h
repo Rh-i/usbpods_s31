@@ -102,6 +102,9 @@ bool codec_lhdc_matches(uint32_t vendor_id, uint16_t codec_id);
 void codec_lhdc_note_capability(bool present, const uint8_t *caps11, uint8_t remote_seid);
 void codec_lhdc_on_configuration(const uint8_t *packet);
 int  codec_lhdc_live_kbps(void);      /* encoder's current rate, 0 = not running */
+void codec_lhdc_get_encode_stats(uint32_t *calls, uint32_t *avg_us,
+                                 uint32_t *max_us, uint32_t *over_4500,
+                                 uint32_t *over_5000);
 int  codec_lhdc_setting_kbps(void);   /* effective persisted choice */
 int  codec_lhdc_setting_mode_kbps(void); /* 0 = auto, else 256/400/500/900 */
 void codec_lhdc_request_rate(uint8_t r);  /* 1/2/3 = 256/400/500 — live via tick */

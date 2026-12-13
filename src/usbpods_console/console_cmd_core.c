@@ -13,6 +13,8 @@
 #include "device/usb/uac2.h"
 #include "device/usb/usb_serial.h"
 #include "service/system/cpu_stats.h"
+#include "service/system/mem_stats.h"
+#include "service/system/audio_trace.h"
 #include "service/mode/input_mode.h"
 #include "service/mode/bt_core_mode.h"
 #include "service/settings/bt_volume.h"
@@ -31,6 +33,50 @@
 
 bool console_cmd_core(const char *line)
 {
+    if (strcmp(line, "trace clear") == 0)
+    {
+        audio_trace_clear();
+        console_out("OK trace clear\r\n");
+        return true;
+    }
+
+    if (strcmp(line, "mark") == 0)
+    {
+        audio_trace_add(AUDIO_TRACE_MARK, 0U, 0U, 0U);
+        console_out("OK mark\r\n");
+        return true;
+    }
+
+    if (strcmp(line, "trace") == 0 || strncmp(line, "trace ", 6U) == 0)
+    {
+        uint32_t want = 32U;
+        if (line[5] == ' ')
+        {
+            want = (uint32_t)strtoul(line + 6, NULL, 10);
+        }
+        const uint32_t total = audio_trace_count();
+        if (want == 0U || want > total)
+        {
+            want = total;
+        }
+        console_printf("TRACE_BEGIN total=%lu showing=%lu\r\n",
+                       (unsigned long)total, (unsigned long)want);
+        for (uint32_t i = total - want; i < total; ++i)
+        {
+            audio_trace_entry_t e = {0};
+            if (!audio_trace_get(i, &e))
+            {
+                break;
+            }
+            console_printf("TRACE seq=%lu t=%lu ev=%s a=%u b=%lu c=%lu\r\n",
+                           (unsigned long)e.seq, (unsigned long)e.t_ms,
+                           audio_trace_name(e.ev), (unsigned)e.a,
+                           (unsigned long)e.b, (unsigned long)e.c);
+        }
+        console_printf("TRACE_END total=%lu\r\n", (unsigned long)total);
+        return true;
+    }
+
     if (strcmp(line, "help") == 0)
     {
         console_show_menu();
@@ -222,7 +268,7 @@ bool console_cmd_core(const char *line)
         const uint32_t drop1 = a2dp_source_push_drops();
         const uint32_t fail1 = a2dp_source_send_failures();
         console_printf("rates: ms=%u rx_bytes=%lu rx_pkts=%lu tx_pkts=%lu "
-                       "push_drops=%lu send_fails=%lu slot_ready=%u\r\n",
+                       "push_drops=%lu send_fails=%lu slot_ready=%u",
                        (unsigned)((t1 - t0) / 1000),
                        (unsigned long)(rx1 - rx0),
                        (unsigned long)(rxp1 - rxp0),
@@ -230,6 +276,21 @@ bool console_cmd_core(const char *line)
                        (unsigned long)(drop1 - drop0),
                        (unsigned long)(fail1 - fail0),
                        (unsigned)audio_slot_ready_count());
+#ifdef HAVE_LHDC
+        if (get_cur_codec() == CODEC_ID_LHDC)
+        {
+            uint32_t enc_calls = 0U, enc_avg = 0U, enc_max = 0U;
+            uint32_t over45 = 0U, over5 = 0U;
+            codec_lhdc_get_encode_stats(&enc_calls, &enc_avg, &enc_max,
+                                        &over45, &over5);
+            console_printf(" enc_avg_us=%lu enc_max_us=%lu enc_over4_5=%lu "
+                           "enc_over5=%lu pktq=%u",
+                           (unsigned long)enc_avg, (unsigned long)enc_max,
+                           (unsigned long)over45, (unsigned long)over5,
+                           (unsigned)codec_lhdc_pktq_depth());
+        }
+#endif
+        console_printf("\r\n");
         return true;
     }
 
@@ -312,6 +373,33 @@ bool console_cmd_core(const char *line)
                        (unsigned)(int_total - int_free), (unsigned)int_total,
                        (unsigned)int_large,
                        (unsigned)(ps_total - ps_free), (unsigned)ps_total);
+
+        /* Extended memory map. IRAM is part of the same 512 KiB SRAM as
+           the DRAM heap; sram_used/iram_used must not be added by the UI. */
+        mem_stats_t ms = {0};
+        mem_stats_get(&ms);
+        console_printf("MEM2 sram_phys=%lu sram_app=%lu sram_static=%lu "
+                       "sram_heap_used=%lu sram_heap_total=%lu "
+                       "sram_free=%lu sram_largest=%lu sram_min=%lu\r\n",
+                       (unsigned long)ms.sram_phys,
+                       (unsigned long)ms.sram_app,
+                       (unsigned long)ms.sram_static,
+                       (unsigned long)ms.sram_heap_used,
+                       (unsigned long)ms.sram_heap_total,
+                       (unsigned long)ms.sram_heap_free,
+                       (unsigned long)ms.sram_heap_largest,
+                       (unsigned long)ms.sram_heap_min_free);
+        console_printf("IRAM used=%lu total=%lu text=%lu data=%lu\r\n",
+                       (unsigned long)ms.iram_used,
+                       (unsigned long)ms.iram_total,
+                       (unsigned long)ms.iram_text,
+                       (unsigned long)ms.iram_data);
+        console_printf("PSRAM used=%lu total=%lu free=%lu largest=%lu phys=%lu\r\n",
+                       (unsigned long)ms.psram_used,
+                       (unsigned long)ms.psram_total,
+                       (unsigned long)ms.psram_free,
+                       (unsigned long)ms.psram_largest,
+                       (unsigned long)ms.psram_phys);
         return true;
     }
 

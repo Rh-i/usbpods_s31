@@ -21,6 +21,7 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "service/system/audio_trace.h"
 #include "esp_private/usb_phy.h"
 #include "device/usb/usb_serial.h"
 
@@ -32,6 +33,7 @@ static const char *TAG = "uac2";
 
 static usb_phy_handle_t s_phy;
 static volatile bool    s_streaming;
+static volatile uint8_t s_alt_setting;
 static volatile uint32_t s_rx_bytes;
 static volatile uint32_t s_rx_packets;
 
@@ -124,12 +126,15 @@ int usb_device_init(void)
 
 void tud_mount_cb(void)
 {
+    audio_trace_add(AUDIO_TRACE_USB_MOUNT, 0U, 0U, 0U);
     ESP_LOGI(TAG, "USB mounted");
 }
 
 void tud_umount_cb(void)
 {
     s_streaming = false;
+    s_alt_setting = 0U;
+    audio_trace_add(AUDIO_TRACE_USB_UMOUNT, 0U, 0U, 0U);
     ESP_LOGI(TAG, "USB unmounted");
 }
 
@@ -137,12 +142,19 @@ void tud_suspend_cb(bool remote_wakeup_en)
 {
     (void)remote_wakeup_en;
     s_streaming = false;
-    ESP_LOGI(TAG, "USB suspended");
+    audio_trace_add(AUDIO_TRACE_USB_SUSPEND, s_alt_setting, 0U, 0U);
+    ESP_LOGI(TAG, "USB suspended (alt=%u)", (unsigned)s_alt_setting);
 }
 
 void tud_resume_cb(void)
 {
-    ESP_LOGI(TAG, "USB resumed");
+    if (s_alt_setting != 0U)
+    {
+        s_streaming = true;
+        usbpods_usb_stream_start();
+    }
+    audio_trace_add(AUDIO_TRACE_USB_RESUME, s_alt_setting, s_streaming ? 1U : 0U, 0U);
+    ESP_LOGI(TAG, "USB resumed (alt=%u)", (unsigned)s_alt_setting);
 }
 
 bool usb_audio_is_streaming(void)
@@ -496,6 +508,9 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
 
     if (itf == ITF_NUM_AUDIO_STREAMING_SPK)
     {
+        s_alt_setting = alt;
+        audio_trace_add(AUDIO_TRACE_USB_ALT, alt,
+                        (alt == 2U) ? 16U : 24U, current_sample_rate);
         if (alt == 0U)
         {
             s_streaming = false;
@@ -526,6 +541,8 @@ bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, tusb_control_request_t const 
     if (itf == ITF_NUM_AUDIO_STREAMING_SPK)
     {
         /* close 回调拿到的 alt 是新 alt；任何 alt 变化都先停流/清槽。 */
+        s_alt_setting = alt;
+        audio_trace_add(AUDIO_TRACE_USB_ALT, alt, 0x8000U, 0U);
         s_streaming = false;
         usbpods_usb_stream_stop();
         ESP_LOGI(TAG, "AS close/switch, new alt=%u", alt);

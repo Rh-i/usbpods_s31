@@ -32,9 +32,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from web_serial import (IS_LINUX, IS_WINDOWS, SerialPort, backend_name,
-                        discover_port, list_ports, platform_name)
+                        discover_port, list_port_info, list_ports, platform_name)
 
-VERSION = "1.0"
+VERSION = "1.0.5"
 SLOT_COUNT = 4
 CODEC_ORDER = ("LDAC", "LHDC", "AAC-ELD", "AAC", "SBC")
 CODEC_BITS = {"SBC": 1, "AAC": 2, "LDAC": 3, "AAC-ELD": 4, "LHDC": 5}
@@ -114,8 +114,22 @@ class App:
         self.tx_mode: str | int = "auto"
         self.mem = {"int_used": 0, "int_total": 0, "int_largest": 0,
                     "ps_used": 0, "ps_total": 0}
+        self.mem2 = {}
+        self.iram = {}
+        self.psram = {}
         self.nvs = {"used": 0, "free": 0, "total": 0}
         self.stats = {"tx_pkts": 0, "push_drops": 0, "send_fails": 0}
+        self.rates = {}
+        self.trace: list[dict] = []
+        self.trace_total = 0
+        self.trace_at = 0.0
+        self._trace_batch: list[dict] = []
+        # Diagnostic polling is expensive on the firmware console; allow
+        # disabling it for A/B tests and low-overhead operation.  Rates are
+        # useful on every firmware; trace is only present on newer builds.
+        diag = os.environ.get("USBPODS_DIAG_POLL", "1") != "0"
+        self.rates_poll = os.environ.get("USBPODS_RATES_POLL", "1" if diag else "0") != "0"
+        self.trace_poll = os.environ.get("USBPODS_TRACE_POLL", "1" if diag else "0") != "0"
         self.slot_cfg = {
             "codec_dis": 8, "codecs": "LHDC,AAC-ELD,AAC,SBC",
             "ldac": "auto", "ldac_hz": "auto", "ldac_bits": "auto",
@@ -124,7 +138,10 @@ class App:
         }
         self.slot_cfg_slot = 0
         # 0 = 尚未手动选择；连接/状态上报后自动跟随当前槽位。
+        # slot_manual is set by an explicit UI select/connect so auto-follow
+        # does not fight the user's choice.
         self.selected_slot = 0
+        self.slot_manual = False
         self.slots: dict[int, dict] = {
             n: {"used": False, "cur": False, "mac": "--", "name": "",
                 "caps": set()}
@@ -188,11 +205,13 @@ class App:
         self.sp = SerialPort(self.port, self.q)
         if self.sp.open():
             self.link_state = "idle"
+            self._last_open_error = None
             self.last_rx = time.time()
             self.log(f"串口 {self.port} 已连接（{backend_name()}）")
             for cmd in ("slots", "status", "metrics", "store", "txpower",
                         "btmode", "codec"):
                 self._send(cmd)
+            self._send(f"slotcfg {self.selected_slot or 1}")
             return True
         self.link_state = "offline"
         error = self.sp.error or "未知错误"
@@ -203,8 +222,35 @@ class App:
         self.sp = None
         return False
 
-    def _serial_disconnected(self) -> None:
+    def select_port(self, path: str) -> tuple[bool, str]:
+        """Switch serial port from the UI; empty path means auto-discover."""
+        path = (path or "").strip()
+        if path == "auto":
+            path = ""
+        if path:
+            info = next((p for p in list_port_info()
+                         if p["device"] == path or p.get("stable") == path), None)
+            if info is not None and info["role"] == "debug":
+                return False, "调试口只用于烧录/日志，不能作为控制台"
+        if self.sp is not None:
+            self.sp.close()
+            self.sp = None
+        self.port = path
+        self.q = queue.Queue()
+        self.link_state = "offline"
+        self.connected = False
+        self._last_open_error = None
+        self.last_retry = 0.0
+        if self._open_serial():
+            return True, f"已连接 {self.port}"
+        return False, getattr(self, "_last_open_error", None) or "打开串口失败"
+
+    def _serial_disconnected(self, source_q: "queue.Queue|None" = None) -> None:
         if self.demo:
+            return
+        # An old reader can deliver None after the user switched ports.
+        # Ignore events that did not come from the current queue.
+        if source_q is not None and source_q is not self.q:
             return
         if self.sp is not None:
             self.sp.close()
@@ -304,6 +350,16 @@ class App:
             self._parse_metrics(line[9:])
         elif line.startswith("MEM "):
             self._parse_mem(line[4:])
+        elif line.startswith("MEM2 "):
+            self._parse_mem2(line[5:])
+        elif line.startswith("IRAM "):
+            self._parse_iram(line[5:])
+        elif line.startswith("PSRAM "):
+            self._parse_psram(line[6:])
+        elif line.startswith("rates: "):
+            self._parse_rates(line[7:])
+        elif line.startswith("TRACE"):
+            self._parse_trace(line)
         elif line.startswith("status: "):
             self._parse_status(line[8:])
         elif line.startswith("STORE "):
@@ -349,8 +405,8 @@ class App:
                      f"{self.codec if self.codec != 'none' else '无'}")
         if new_state == "connected":
             with self.lock:
-                if self.selected_slot == 0:
-                    self.selected_slot = self.cur_slot or 1
+                if not self.slot_manual:
+                    self.selected_slot = self.cur_slot or self.selected_slot or 1
             self._send("slots")
             target = self.selected_slot or self.cur_slot
             if 1 <= target <= SLOT_COUNT:
@@ -398,6 +454,13 @@ class App:
         if len(parts) != 2:
             return
         slot = _as_int(parts[0], 0)
+        if slot < 1 or slot > SLOT_COUNT:
+            return
+        # On first open nobody has selected a slot yet. Adopt the slot whose
+        # config we just requested, otherwise this reply would be discarded
+        # and the UI would stay on "reading configuration" forever.
+        if self.selected_slot == 0:
+            self.selected_slot = slot
         if slot != self.selected_slot:
             return
         kv = _kv(parts[1])
@@ -485,6 +548,68 @@ class App:
             self.stats["push_drops"] = _as_int(kv.get("push_drops"), 0)
             self.stats["send_fails"] = _as_int(kv.get("send_fails"), 0)
 
+    def _parse_mem2(self, text: str) -> None:
+        kv = _kv(text)
+        with self.lock:
+            self.mem2 = {
+                key: _as_int(value, 0) for key, value in kv.items()
+            }
+
+    def _parse_iram(self, text: str) -> None:
+        kv = _kv(text)
+        with self.lock:
+            self.iram = {
+                key: _as_int(value, 0) for key, value in kv.items()
+            }
+
+    def _parse_psram(self, text: str) -> None:
+        kv = _kv(text)
+        with self.lock:
+            self.psram = {
+                key: _as_int(value, 0) for key, value in kv.items()
+            }
+
+    def _parse_rates(self, text: str) -> None:
+        kv = _kv(text)
+        with self.lock:
+            self.rates = {key: _as_int(value, 0) for key, value in kv.items()}
+
+    def _parse_trace(self, text: str) -> None:
+        """Parse the firmware TRACE lines into a bounded, de-duplicated ring."""
+        if text.startswith("TRACE_BEGIN"):
+            with self.lock:
+                self.trace_total = _as_int(_kv(text).get("total"), 0)
+                self._trace_batch = []
+            return
+        if text.startswith("TRACE_END"):
+            with self.lock:
+                merged = {int(e["seq"]): e for e in self.trace}
+                for entry in self._trace_batch:
+                    merged[int(entry["seq"])] = entry
+                # The firmware ring is 64 entries; keeping more than that
+                # makes the UI header report "last N of total" with N > total.
+                limit = self.trace_total if self.trace_total > 0 else 64
+                self.trace = [merged[k] for k in sorted(merged)[-limit:]]
+                self.trace_at = time.time()
+                self._trace_batch = []
+            return
+        if not text.startswith("TRACE "):
+            return
+        kv = _kv(text[6:])
+        try:
+            entry = {
+                "seq": _as_int(kv.get("seq"), 0),
+                "t": _as_int(kv.get("t"), 0),
+                "ev": str(kv.get("ev", "?")),
+                "a": _as_int(kv.get("a"), 0),
+                "b": _as_int(kv.get("b"), 0),
+                "c": _as_int(kv.get("c"), 0),
+            }
+        except (TypeError, ValueError):
+            return
+        with self.lock:
+            self._trace_batch.append(entry)
+
     def _parse_status(self, text: str) -> None:
         kv = _kv(text)
         with self.lock:
@@ -500,14 +625,14 @@ class App:
             self.stream = _as_int(kv.get("stream"), 0)
             self.playing = _as_int(kv.get("playing"), 0)
             self.link_state = "connected" if self.connected else "idle"
-            if self.connected and self.selected_slot == 0:
-                self.selected_slot = self.cur_slot or 1
+            if self.connected and not self.slot_manual:
+                self.selected_slot = self.cur_slot or self.selected_slot or 1
             for n, slot in self.slots.items():
                 slot["cur"] = n == self.cur_slot
         # 打开页面后自动读取当前槽位配置，避免一直显示“读取中”。
         target = self.selected_slot or self.cur_slot
         now = time.time()
-        if (self.connected and target and self.slot_cfg_slot != target and
+        if (target and self.slot_cfg_slot != target and
                 now - self._cfg_request_at > 2.0):
             self._cfg_request_at = now
             self._send(f"slotcfg {target}")
@@ -665,44 +790,55 @@ class App:
     # ------------------------------------------------------------------
     def _loop(self) -> None:
         last_status = last_slots = last_metrics = last_stats = 0.0
+        last_rates = last_trace = 0.0
         while not self.stop_event.is_set():
+            q = self.q
             try:
-                line = self.q.get(timeout=0.1)
+                line = q.get(timeout=0.1)
             except queue.Empty:
                 line = ""
             # 一次把积压行全部处理完；tasks 等诊断一次会输出几十行。
             while True:
+                if q is not self.q:
+                    break
                 if line is None:
-                    self._serial_disconnected()
+                    self._serial_disconnected(q)
                 elif line:
                     self._handle_line(line)
                 try:
-                    line = self.q.get_nowait()
+                    line = q.get_nowait()
                 except queue.Empty:
                     break
 
             now = time.time()
             if (self.link_state != "offline" and self.sp is not None and
                     now - self.last_rx > 10.0):
-                self._serial_disconnected()
+                self._serial_disconnected(self.q)
             if self.link_state == "offline" and now - self.last_retry > 2.0:
                 self.last_retry = now
                 self._open_serial()
 
             self._poll_host_volume()
-            if now - last_metrics > 2.0:
-                self._send("metrics")
-                last_metrics = now
-            if now - last_stats > 2.0:
-                self._send("stats")
-                last_stats = now
-            if now - last_status > 5.0:
-                self._send("status")
-                last_status = now
-            if now - last_slots > 15.0:
-                self._send("slots")
-                self._send("store")
-                last_slots = now
+            if self.sp is not None and self.link_state != "offline":
+                if now - last_metrics > 2.0:
+                    self._send("metrics")
+                    last_metrics = now
+                if now - last_stats > 2.0:
+                    self._send("stats")
+                    last_stats = now
+                if self.rates_poll and now - last_rates > 4.0:
+                    self._send("rates")
+                    last_rates = now
+                if self.trace_poll and now - last_trace > 2.0:
+                    self._send("trace 48")
+                    last_trace = now
+                if now - last_status > 5.0:
+                    self._send("status")
+                    last_status = now
+                if now - last_slots > 15.0:
+                    self._send("slots")
+                    self._send("store")
+                    last_slots = now
 
     # ------------------------------------------------------------------
     # 状态快照
@@ -717,8 +853,9 @@ class App:
                     "n": n, "used": s["used"], "cur": s["cur"],
                     "mac": s["mac"], "name": s["name"], "caps": caps,
                 })
+            effective_slot = self.selected_slot or self.cur_slot or 1
             cfg = None
-            if self.slot_cfg_slot == self.selected_slot:
+            if self.slot_cfg_slot == effective_slot:
                 cfg = dict(self.slot_cfg)
             platform = {
                 "os": platform_name(),
@@ -737,12 +874,13 @@ class App:
                     "state": self.link_state,
                     "label": STATE_LABELS.get(self.link_state, self.link_state),
                     "last_rx": round(time.time() - self.last_rx, 1),
-                    "error": (self.sp.error if self.sp is not None else None),
+                    "error": (self.sp.error if self.sp is not None
+                              else getattr(self, "_last_open_error", None)),
                 },
                 "auto_host": self.auto_host,
                 "bt_mode": self.bt_mode,
                 "tx_mode": self.tx_mode,
-                "selected_slot": (self.selected_slot or self.cur_slot or 1),
+                "selected_slot": effective_slot,
                 "link": {
                     "connected": self.connected,
                     "slot": self.cur_slot,
@@ -769,8 +907,15 @@ class App:
                     "rx_pkts": self.rx_pkts, "slot_ready": self.slot_ready,
                 },
                 "mem": dict(self.mem),
+                "mem2": dict(self.mem2),
+                "iram": dict(self.iram),
+                "psram": dict(self.psram),
                 "nvs": dict(self.nvs),
                 "stats": dict(self.stats),
+                "rates": dict(self.rates),
+                "trace": [dict(e) for e in self.trace],
+                "trace_total": self.trace_total,
+                "trace_at": self.trace_at,
                 "logs": list(self.logs)[-250:],
                 "diag": {"text": self.diag_text, "at": self.diag_at},
             }
@@ -786,15 +931,18 @@ class App:
     def _action_core(self, body: dict) -> tuple[bool, str]:
         act = str(body.get("action", ""))
         try:
+            if act == "select_port":
+                return self.select_port(str(body.get("port", "")))
             if act == "refresh":
                 for cmd in ("slots", "status", "metrics", "store", "stats",
-                            "txpower", "btmode", "codec"):
+                            "txpower", "btmode", "codec", "rates", "trace 48"):
                     self._send(cmd)
-                return True, "已刷新"
+                return True, "已刷新 / Refreshed"
             if act == "select_slot":
                 slot = self._slot(body)
                 with self.lock:
                     self.selected_slot = slot
+                    self.slot_manual = True
                 self._send(f"slotcfg {slot}")
                 return True, f"已选择槽位 {slot}"
             if act == "scan":
@@ -817,6 +965,7 @@ class App:
                     return False, f"槽位 {slot} 为空"
                 with self.lock:
                     self.selected_slot = slot
+                    self.slot_manual = True
                 self._send(f"connect {slot}")
                 return True, f"正在连接槽位 {slot}"
             if act == "disconnect":
@@ -841,6 +990,18 @@ class App:
                 return True, f"槽位 {slot} 改名为 {name}"
             if act == "slotcfg":
                 return self._action_slotcfg(body)
+            if act == "quality_preset":
+                return self._action_quality_preset(body)
+            if act == "trace_mark":
+                self._send("mark")
+                return True, "已添加事件标记 / Event marked"
+            if act == "trace_clear":
+                self._send("trace clear")
+                with self.lock:
+                    self.trace.clear()
+                    self.trace_total = 0
+                    self._trace_batch = []
+                return True, "事件记录已清空 / Trace cleared"
             if act == "volume":
                 pct = max(0, min(100, _as_int(body.get("pct"), self.volume)))
                 with self.lock:
@@ -904,6 +1065,55 @@ class App:
         text = str(value or "").strip()
         text = "".join(ch for ch in text if ch.isprintable())
         return text[:40]
+
+    def _action_quality_preset(self, body: dict) -> tuple[bool, str]:
+        """Apply the simple-view Auto / High / Stable preset to one slot.
+
+        This deliberately uses the same slotcfg commands as the detailed view,
+        so no second configuration path is introduced.
+        """
+        slot = self._slot(body)
+        mode = str(body.get("mode", "auto")).lower()
+        if mode not in ("auto", "high", "stable"):
+            return False, "未知音质模式 / Unknown quality mode"
+        with self.lock:
+            caps = set(self.slots[slot].get("caps") or ())
+            current = (
+                self.codec if slot == self.cur_slot else
+                ("LHDC" if "LHDC" in caps else
+                 "LDAC" if "LDAC" in caps else "")
+            )
+        if mode == "auto":
+            fields = ("lhdc", "lhdc_hz", "lhdc_bits", "ldac", "ldac_hz",
+                      "ldac_bits", "tx")
+            commands = [f"slotcfg {slot} {field} auto" for field in fields]
+            label = "自动 / Auto"
+        else:
+            want = "LHDC" if (current == "LHDC" or "LHDC" in caps) else (
+                "LDAC" if (current == "LDAC" or "LDAC" in caps) else "")
+            if want == "LHDC":
+                rate, hz, bits = (1000, 192000, 24) if mode == "high" else (500, 48000, 16)
+                commands = [
+                    f"slotcfg {slot} lhdc {rate}",
+                    f"slotcfg {slot} lhdc_hz {hz}",
+                    f"slotcfg {slot} lhdc_bits {bits}",
+                ]
+            elif want == "LDAC":
+                rate, hz, bits = (990, 96000, 24) if mode == "high" else (660, 48000, 16)
+                commands = [
+                    f"slotcfg {slot} ldac {rate}",
+                    f"slotcfg {slot} ldac_hz {hz}",
+                    f"slotcfg {slot} ldac_bits {bits}",
+                ]
+            else:
+                return False, "当前耳机不支持 LHDC/LDAC / No LHDC or LDAC capability"
+            label = "高音质 / High quality" if mode == "high" else "稳定 / Stable"
+        for command in commands:
+            self._send(command)
+        timer = threading.Timer(0.5, lambda: self._send(f"slotcfg {slot}"))
+        timer.daemon = True
+        timer.start()
+        return True, f"槽位 {slot} → {label}"
 
     def _action_slotcfg(self, body: dict) -> tuple[bool, str]:
         slot = self._slot(body)
@@ -1000,9 +1210,35 @@ class App:
             self.kbps = 1000
             self.req_rate = 192000
             self.req_bits = 24
+            self.slot_ready = 2
             self.mem = {"int_used": 243848, "int_total": 298151,
                         "int_largest": 31744, "ps_used": 41464,
                         "ps_total": 16777216}
+            self.mem2 = {
+                "sram_phys": 524288, "sram_app": 503744,
+                "sram_static": 186800, "sram_heap_used": 113000,
+                "sram_heap_total": 206000, "sram_free": 88000,
+                "sram_largest": 38000, "sram_min": 31000,
+            }
+            self.iram = {"used": 115584, "total": 524288,
+                         "text": 114782, "data": 0}
+            self.psram = {"used": 1363148, "total": 33554432,
+                          "free": 32191284, "largest": 31457280,
+                          "phys": 33554432}
+            self.rates = {"ms": 1000, "rx_bytes": 46000, "rx_pkts": 1000,
+                          "tx_pkts": 200, "push_drops": 0, "send_fails": 0,
+                          "slot_ready": 2, "enc_avg_us": 3400,
+                          "enc_max_us": 4300, "enc_over4_5": 12,
+                          "enc_over5": 0, "pktq": 3}
+            self.trace = [
+                {"seq": 1, "t": 18004, "ev": "USB_ALT", "a": 1, "b": 24, "c": 192000},
+                {"seq": 2, "t": 18005, "ev": "AVDTP_START_OK", "a": 5, "b": 0, "c": 0},
+                {"seq": 3, "t": 18006, "ev": "PUMP_START", "a": 0, "b": 192000, "c": 0},
+                {"seq": 4, "t": 18401, "ev": "ENC_OVER_BUDGET", "a": 24, "b": 4632, "c": 626},
+                {"seq": 5, "t": 19006, "ev": "HEARTBEAT", "a": 2, "b": 200, "c": 0},
+            ]
+            self.trace_total = len(self.trace)
+            self.trace_at = now
             self.nvs = {"used": 72, "free": 548, "total": 620}
             self.stats = {"tx_pkts": 14922, "push_drops": 3014080,
                           "send_fails": 0}
@@ -1020,6 +1256,18 @@ class App:
                 self.cpu1 = 27 + (tick % 3) - 1
                 if self.connected and self.stream:
                     self.stats["tx_pkts"] += 200
+                if tick % 2 == 0:
+                    self.trace.append({
+                        "seq": (self.trace[-1]["seq"] + 1) if self.trace else 1,
+                        "t": (self.trace[-1]["t"] + 1000) if self.trace else tick * 1000,
+                        "ev": "HEARTBEAT",
+                        "a": self.slot_ready or 2,
+                        "b": self.stats["tx_pkts"],
+                        "c": self.stats["push_drops"],
+                    })
+                    self.trace = self.trace[-256:]
+                    self.trace_total += 1
+                    self.trace_at = time.time()
                 if tick % 30 == 0:
                     self.log(f"Demo 心跳：槽位 {self.cur_slot} "
                              f"{self.codec} {self.codec_rate // 1000}k")
@@ -1089,6 +1337,18 @@ class App:
             elif head == "volpct":
                 self.volume = max(0, min(100, _as_int(
                     parts[1] if len(parts) > 1 else self.volume, self.volume)))
+            elif head == "mark":
+                seq = (self.trace[-1]["seq"] + 1) if self.trace else 1
+                t = (self.trace[-1]["t"] + 1) if self.trace else 0
+                self.trace.append({"seq": seq, "t": t, "ev": "MARK",
+                                   "a": 0, "b": 0, "c": 0})
+                self.trace = self.trace[-256:]
+                self.trace_total += 1
+                self.trace_at = time.time()
+            elif head == "trace" and len(parts) > 1 and parts[1] == "clear":
+                self.trace.clear()
+                self.trace_total = 0
+                self.trace_at = time.time()
             elif head == "tasks":
                 self.diag_text = (
                     "TASK name             core prio cpu% stack\n"
@@ -1208,6 +1468,13 @@ class WebHandler(BaseHTTPRequestHandler):
             self._text(200, html, "text/html; charset=utf-8")
         elif path == "/api/state":
             self._json(200, self.app.snapshot())
+        elif path == "/api/ports":
+            self._json(200, {
+                "ok": True,
+                "ports": list_port_info(),
+                "selected": self.app.port,
+                "serial_error": getattr(self.app, "_last_open_error", None),
+            })
         elif path == "/api/ping":
             self._json(200, {"ok": True, "version": VERSION})
         elif path == "/favicon.ico":

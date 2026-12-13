@@ -368,6 +368,44 @@ def list_ports() -> list[tuple[str, str, str]]:
     return _linux_list_ports()
 
 
+def _stable_path(device: str) -> str | None:
+    """Linux: return the /dev/serial/by-id symlink for a tty, if any."""
+    if not IS_LINUX:
+        return None
+    target = os.path.realpath(device)
+    for link in sorted(glob.glob("/dev/serial/by-id/*")):
+        try:
+            if os.path.realpath(link) == target:
+                return link
+        except OSError:
+            pass
+    return None
+
+
+def list_port_info() -> list[dict]:
+    """Ports with role and access information for the UI selector."""
+    result = []
+    for device, ids, desc in list_ports():
+        if ids == f"{USB_VID}:{USB_PID}" or "USBPods S31" in desc:
+            role = "control"
+        elif ids == "303a:1001" or "Espressif USB JTAG" in desc:
+            role = "debug"
+        else:
+            role = "unknown"
+        accessible = None
+        if IS_LINUX:
+            accessible = os.path.exists(device) and os.access(device, os.R_OK | os.W_OK)
+        result.append({
+            "device": device,
+            "id": ids,
+            "desc": desc,
+            "role": role,
+            "accessible": accessible,
+            "stable": _stable_path(device),
+        })
+    return result
+
+
 def discover_port() -> str | None:
     ports = list_ports()
     for device, ids, desc in ports:

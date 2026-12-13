@@ -1,12 +1,14 @@
 #include "btstack_avdtp_source.h"
 #include "a2dp_engine.h"
 #include "service/system/pico_compat.h"
+#include "service/system/audio_trace.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
 #include <stdint.h>
 #include <string.h>
+#include "esp_timer.h"
 
 /* ==================== PCM slot 池 ==================== */
 
@@ -25,6 +27,23 @@ static int               s_fill_idx = -1;
 static uint16_t          s_fill_off;            /* byte offset in slot */
 static volatile bool     s_pool_frozen;
 static volatile uint32_t s_push_drops;
+
+static void trace_drop_since(uint32_t before, uint8_t slot_count)
+{
+    const uint32_t now = s_push_drops;
+    if (now == before)
+    {
+        return;
+    }
+    static volatile uint32_t last_trace_ms;
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+    if (now_ms - last_trace_ms < 200U)
+    {
+        return;
+    }
+    last_trace_ms = now_ms;
+    audio_trace_add(AUDIO_TRACE_SLOT_DROP, slot_count, now - before, 0U);
+}
 
 void *audio_slot_data_bytes(uint8_t slot_idx)
 {
@@ -156,6 +175,7 @@ __attribute__((weak)) void a2dp_slot_committed_hook(void) {}
 void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
 {
     bool committed = false;
+    const uint32_t drop_before = s_push_drops;
     portENTER_CRITICAL_ISR(&s_slot_mux);
     if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 2U)
     {
@@ -174,6 +194,7 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
                 portEXIT_CRITICAL_ISR(&s_slot_mux);
+                trace_drop_since(drop_before, s_slot_count);
                 if (committed) a2dp_slot_committed_hook();
                 return;
             }
@@ -198,6 +219,7 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
         }
     }
     portEXIT_CRITICAL_ISR(&s_slot_mux);
+    trace_drop_since(drop_before, s_slot_count);
     if (committed) a2dp_slot_committed_hook();
 }
 
@@ -227,11 +249,13 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
     }
 
     bool committed = false;
+    const uint32_t drop_before = s_push_drops;
     portENTER_CRITICAL_ISR(&s_slot_mux);
     if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 3U)
     {
         s_push_drops += stereo_pair_count;
         portEXIT_CRITICAL_ISR(&s_slot_mux);
+        trace_drop_since(drop_before, s_slot_count);
         return;
     }
     const uint16_t frame_bytes = 6U;
@@ -245,6 +269,7 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
                 portEXIT_CRITICAL_ISR(&s_slot_mux);
+                trace_drop_since(drop_before, s_slot_count);
                 if (committed) a2dp_slot_committed_hook();
                 return;
             }
@@ -269,6 +294,7 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
         }
     }
     portEXIT_CRITICAL_ISR(&s_slot_mux);
+    trace_drop_since(drop_before, s_slot_count);
     if (committed) a2dp_slot_committed_hook();
 }
 

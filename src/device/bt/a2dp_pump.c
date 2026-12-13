@@ -3,12 +3,17 @@
 #include "btstack_avdtp_source.h"
 #include "codec/codec.h"
 #include "device/usb/uac2.h"
+#include "service/system/audio_trace.h"
 
 #include "btstack.h"
 #include "btstack_run_loop.h"
 
 static btstack_timer_source_t s_audio_timer;
 static uint32_t               s_last_pump_ms;
+static uint32_t               s_credit_remainder;
+static uint32_t               s_credit_rate;
+static bool                   s_silence_active;
+static uint32_t               s_last_heartbeat_ms;
 
 /* LHDC 启动期发送率跟踪：START 后链路要几秒才稳定到 200 包/s。
    连续 3 个 200 ms 窗口达到 >=198 包/s 时，排空启动积压的 PCM/包。 */
@@ -65,7 +70,14 @@ static void audio_pump(btstack_timer_source_t *ts)
     s_last_pump_ms = now;
 
     const uint32_t rate = (uint32_t)get_current_sample_rate();
-    uint32_t add = (elapsed * rate) / 1000U;
+    if (rate != s_credit_rate)
+    {
+        s_credit_rate      = rate;
+        s_credit_remainder = 0U;
+    }
+    const uint64_t credit = (uint64_t)elapsed * rate + s_credit_remainder;
+    const uint32_t add = (uint32_t)(credit / 1000U);
+    s_credit_remainder = (uint32_t)(credit % 1000U);
     const uint32_t max_credit = rate / 10U; /* 100 ms 上限 */
     media_tracker.samples_ready += add;
     if (media_tracker.samples_ready > max_credit)
@@ -79,7 +91,26 @@ static void audio_pump(btstack_timer_source_t *ts)
                            a2dp_source_usb_pcm_idle_ms() > 20U);
     if (s_streaming && pcm_idle && rate != 0U)
     {
+        if (!s_silence_active)
+        {
+            s_silence_active = true;
+            audio_trace_add(AUDIO_TRACE_SILENCE_ON, 0U, rate, 0U);
+        }
         push_silence(add);
+    }
+    else if (s_silence_active)
+    {
+        s_silence_active = false;
+        audio_trace_add(AUDIO_TRACE_SILENCE_OFF, 0U, rate, 0U);
+    }
+
+    if (now - s_last_heartbeat_ms >= 1000U)
+    {
+        s_last_heartbeat_ms = now;
+        audio_trace_add(AUDIO_TRACE_HEARTBEAT,
+                        (uint16_t)audio_slot_ready_count(),
+                        a2dp_source_tx_packets(),
+                        a2dp_source_push_drops());
     }
 
 #ifdef HAVE_LDAC
@@ -166,6 +197,12 @@ void audio_pump_start(void)
     flush_codec_packets();
     s_streaming    = true;
     s_last_pump_ms = btstack_run_loop_get_time_ms();
+    s_credit_remainder = 0U;
+    s_credit_rate      = 0U;
+    s_silence_active   = false;
+    s_last_heartbeat_ms = s_last_pump_ms;
+    audio_trace_add(AUDIO_TRACE_PUMP_START, 0U,
+                    (uint32_t)get_current_sample_rate(), 0U);
     /* live 是编码器句柄的当前值：改码率后编码任务可能还没机会应用，
        以持久设置为准，避免 1000 kbps 会话的启动排空没有武装。 */
     s_startup_track = (cur_codec == CODEC_ID_LHDC &&
@@ -190,6 +227,8 @@ void audio_pump_stop(void)
         return;
     }
     s_streaming = false;
+    s_silence_active = false;
+    audio_trace_add(AUDIO_TRACE_PUMP_STOP, 0U, 0U, 0U);
     btstack_run_loop_remove_timer(&s_audio_timer);
     flush_codec_packets();
 }

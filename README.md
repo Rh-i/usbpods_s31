@@ -2,9 +2,11 @@
 
 ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通过 A2DP Source 把音频送到一副耳机。
 
-当前发布：**v1.0.4**。
+当前发布：**v1.0.5**。
 
-> v1.0.4：隔离 VS Code 的 CMake Tools，避免它用系统 CMake 在没有 `IDF_PATH` 的情况下配置本工程。v1.0.3 的 target/config 锁、N16R32/N32R16V 支持和换模组流程保持不变。
+> v1.0.5：WebUI 重做为居中、中英双语的普通/详细参数双视图；详细参数合并为「概览 / 诊断 / 编码设置」三页。新增串口选择、一键重连、断开、MEM2/IRAM/PSRAM 内存遥测和 64 条音频事件 trace。音频热路径恢复为 v1.0.4 的实时布局，并保留 PCM credit 余数、USB resume 与 LHDC 时间线修复；AAC-ELD 重新可用。
+>
+> v1.0.4：隔离 VS Code 的 CMake Tools，避免它用系统 CMake 在没有 `IDF_PATH` 的情况下配置本工程。
 
 > **换模组前必读**：[docs/development.md](docs/development.md) 的「5.1 目标与配置锁定」。
 > N16R32（16 MB Flash + 32 MB PSRAM）和 N32R16V（32 MB Flash + 16 MB PSRAM）的 Flash 配置不同。
@@ -22,13 +24,16 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - 格式选择只显示耳机实际支持的编码，不显示无关配置
 - 4 个配对槽位，同一时间只连接一副耳机
 - 每个槽位独立保存编码开关、LDAC 档位/格式、LHDC 码率/格式、TX 功率
-- Linux / Windows 零依赖 WebUI，中文界面，支持扫描、配对、切槽、编码、格式、TX、音量和诊断
+- Linux / Windows 零依赖 WebUI，中英双语；普通使用与详细参数双视图，支持串口选择、扫描、配对、切槽、编码、格式、TX、音量和一键重连/断开
+- 详细参数合并为概览、诊断、编码设置三页；诊断页提供 MEM2/IRAM/PSRAM/NVS 和 64 条音频事件 trace
+- 音频事件 trace 固定 64 条，避免挤占 FDK/AAC-ELD 的内部工作区；串口控制台支持 `trace` / `trace 48` / `mark` / `trace clear`
 - Linux curses TUI（Windows 也可运行，但推荐 WebUI），与 WebUI 功能一致
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
 - 16-bit 编码内部做 48k↔44.1k 线性重采样；24-bit 主机 PCM 先截成 16-bit
 - 统一双核布局：Controller、BTstack 与全部编码器（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0
 - LHDC 192k/24 支持 900/1000 kbps；192k 与 96k/48k 的全部 LHDC 编码都在 CPU1，192k/1000 稳态 CPU1 约 76–83%
 - 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
+- 诊断页的 trace 覆盖 USB、AVDTP、PCM slot、编码超预算、静音和心跳事件；WebUI 可标记、暂停、导出和清空
 
 ## 构建
 
@@ -62,7 +67,9 @@ python3 tools/usbpods_webui/usbpods_webui.py --demo   # 无设备预览界面
 
 启动后打开 `http://127.0.0.1:8765/`。Windows 上同样直接运行，不需要
 pyserial / windows-curses。WebUI 与 TUI **二选一**运行，避免同时占用
-CDC 控制台。详见 [tools/usbpods_webui/README.md](tools/usbpods_webui/README.md)。
+CDC 控制台。普通使用页只放设备、音质、音量和连接；详细参数页为
+「概览 / 诊断 / 编码设置」三页。详见
+[tools/usbpods_webui/README.md](tools/usbpods_webui/README.md)。
 
 ## TUI
 

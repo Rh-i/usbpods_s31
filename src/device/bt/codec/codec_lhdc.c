@@ -42,6 +42,7 @@
 #include "service/mode/bt_core_mode.h"
 #include "service/settings/settings.h"
 #include "service/settings/pair_slots.h"
+#include "service/system/audio_trace.h"
 
 #define LHDC_VENDOR_ID  0x0000053A
 #define LHDC_CODEC_ID   0x4C35
@@ -172,8 +173,13 @@ static volatile bool     s_enc_active;
 static uint8_t           s_enc_core = 1U;   /* 当前任务所在核心（1=与 BTstack 同核） */
 static uint32_t          s_enc_ts;
 static uint8_t           s_tx_seq;
+static volatile uint32_t s_enc_calls;
+static volatile uint32_t s_enc_us_sum;
+static volatile uint32_t s_enc_us_max;
+static volatile uint32_t s_enc_over_4500;
+static volatile uint32_t s_enc_over_5000;
 
-static void lhdc_pkt_reset(void);
+static void lhdc_pkt_reset(bool reset_timeline);
 static void lhdc_encoder_task(void *arg);
 static void lhdc_move_encoder_task(uint8_t core, UBaseType_t prio);
 
@@ -590,15 +596,23 @@ static void lhdc_clear_xfer(void)
     media_tracker.codec_ready_to_send = 0U;
 }
 
-static void lhdc_pkt_reset(void)
+/* reset_timeline=true: new encoder/stream; reset RTP timestamp and the
+   LHDC media-header sequence.
+   reset_timeline=false: pause/resume flush on the same stream; drop queued
+   packets but keep the timeline continuous. The BTstack RTP sequence keeps
+   running across SUSPEND/START, so resetting only our timestamp here makes
+   the sink see a huge backward jump. */
+static void lhdc_pkt_reset(bool reset_timeline)
 {
     taskENTER_CRITICAL(&s_pkt_mux);
     s_pkt_head  = 0U;
     s_pkt_tail  = 0U;
     s_pkt_count = 0U;
     taskEXIT_CRITICAL(&s_pkt_mux);
-    s_enc_ts = 0U;
-    s_tx_seq = 0U;
+    if (reset_timeline) {
+        s_enc_ts = 0U;
+        s_tx_seq = 0U;
+    }
     lhdc_clear_xfer();
     s_send_retries = 0U;
     s_send_retry_pending = false;
@@ -698,9 +712,32 @@ static void lhdc_encoder_task(void *arg)
         }
         /* Use the handle/format protected by the same lock as configuration. */
         const uint32_t pcm_bytes = lhdc_frame_samples * 2U * lhdc_slot_bytes;
+        const int64_t enc_t0 = esp_timer_get_time();
         const int32_t rc = lhdcv5BT_encode(handleLHDC,
                 audio_slot_data_bytes(slot_idx), pcm_bytes,
                 s_enc_out, sizeof(s_enc_out), &out_bytes, &out_frames);
+        const uint32_t enc_us = (uint32_t)(esp_timer_get_time() - enc_t0);
+        ++s_enc_calls;
+        s_enc_us_sum += enc_us;
+        if (enc_us > s_enc_us_max) {
+            s_enc_us_max = enc_us;
+        }
+        if (enc_us > 4500U) {
+            ++s_enc_over_4500;
+        }
+        if (enc_us > 5000U) {
+            ++s_enc_over_5000;
+        }
+        if (enc_us > 4500U) {
+            static uint32_t s_last_over_trace_ms;
+            const uint32_t now_ms = (uint32_t)(enc_t0 / 1000LL);
+            if (now_ms - s_last_over_trace_ms >= 100U) {
+                s_last_over_trace_ms = now_ms;
+                audio_trace_add(AUDIO_TRACE_ENC_OVER_BUDGET,
+                                (uint16_t)(lhdc_slot_bytes == 3U ? 24U : 16U),
+                                enc_us, out_bytes);
+            }
+        }
         if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
         audio_slot_release(slot_idx);
 
@@ -824,7 +861,7 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
     ULOG_LITE("LHDC init stack HWM: %u words\n",
            (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
-    lhdc_pkt_reset();
+    lhdc_pkt_reset(true);
 
     /* 全部 LHDC 编码任务（含 192k/24 900/1000）与 Controller、BTstack
        同在 CPU1（优先级 6）；CPU0 只留给 USB/控制台，减少跨核抢占。 */
@@ -936,7 +973,19 @@ static void lhdc_release(void){
     if (s_lhdc_lock != NULL) {
         xSemaphoreGive(s_lhdc_lock);
     }
-    lhdc_pkt_reset();
+    lhdc_pkt_reset(true);
+}
+
+void codec_lhdc_get_encode_stats(uint32_t *calls, uint32_t *avg_us,
+                                 uint32_t *max_us, uint32_t *over_4500,
+                                 uint32_t *over_5000)
+{
+    const uint32_t n = s_enc_calls;
+    if (calls != NULL) *calls = n;
+    if (avg_us != NULL) *avg_us = (n != 0U) ? (s_enc_us_sum / n) : 0U;
+    if (max_us != NULL) *max_us = s_enc_us_max;
+    if (over_4500 != NULL) *over_4500 = s_enc_over_4500;
+    if (over_5000 != NULL) *over_5000 = s_enc_over_5000;
 }
 
 int codec_lhdc_live_kbps(void){
@@ -1031,8 +1080,10 @@ static void lhdc_flush(void)
 {
     s_send_retries = 0U;
     s_send_retry_pending = false;
-    s_rtp_marker_pending = false;
-    lhdc_pkt_reset();
+    /* Same AVDTP stream: keep RTP timestamp/media sequence continuous.
+       The first packet after the gap carries an RTP marker. */
+    s_rtp_marker_pending = true;
+    lhdc_pkt_reset(false);
     media_tracker.codec_xfer_active   = 0U;
     media_tracker.codec_xfer_data     = NULL;
     media_tracker.codec_xfer_len      = 0U;
