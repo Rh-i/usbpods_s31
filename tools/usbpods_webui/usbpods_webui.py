@@ -34,7 +34,7 @@ from urllib.parse import urlparse
 from web_serial import (IS_LINUX, IS_WINDOWS, SerialPort, backend_name,
                         discover_port, list_port_info, list_ports, platform_name)
 
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 SLOT_COUNT = 4
 CODEC_ORDER = ("LDAC", "LHDC", "AAC-ELD", "AAC", "SBC")
 CODEC_BITS = {"SBC": 1, "AAC": 2, "LDAC": 3, "AAC-ELD": 4, "LHDC": 5}
@@ -166,12 +166,12 @@ class App:
         self._node_at = 0.0
         self._host_apply_lock = threading.Lock()
         self._demo_slot_macs = {
-            1: "20:15:82:E2:9C:71",
-            2: "AC:80:0A:32:37:A7",
-            3: "7D:DC:8C:6D:79:0A",
+            1: "02:00:00:00:00:01",
+            2: "02:00:00:00:00:02",
+            3: "02:00:00:00:00:03",
         }
         self._demo_names = {
-            1: "AirPods Pro", 2: "WF-1000XM4", 3: "MOONDROP MIRAGE"}
+            1: "Demo Buds Pro", 2: "Demo Headphones", 3: "Demo IEM"}
         self._demo_caps = {
             1: {"AAC-ELD", "AAC", "SBC"},
             2: {"LDAC", "AAC", "SBC"},

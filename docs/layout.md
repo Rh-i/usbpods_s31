@@ -6,7 +6,7 @@
 CMakeLists.txt / main/ / components/ / src/ / third_party/   ESP-IDF 工程根
 partitions.csv, sdkconfig.defaults*, dependencies.lock       构建配置
 README.md, LICENSE, LICENSES/                                项目入口与许可
-docs/                                                        当前文档；历史资料在 docs/old/
+docs/                                                        当前目录/布局/开发环境/测试文档
 tools/                                                       WebUI、curses TUI、环境脚本、udev 规则
 build/, managed_components/, sdkconfig                       IDF/组件管理器生成，不入库
 ```

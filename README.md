@@ -2,8 +2,10 @@
 
 ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通过 A2DP Source 把音频送到一副耳机。
 
-当前发布：**v1.0.5**。
+当前发布：**v1.0.6**。
 
+> v1.0.6：内部 RAM 进一步收紧，给 LVGL/小屏留余量。编码包队列合并为一个 11.4 KB 共享池；AAC-ELD 关闭未使用的 SBR 模块并读回校验；btstack/ELD/LDAC/status_led 栈按实测高水位缩减；CDC TX/RX 环移到 PSRAM；BTstack 按单耳机连接配置；LHDC 只把冷 helper 移出 IRAM，保留 5 个热函数。WebUI 内存页同步新布局，并修复设备重新枚举后串口失联的问题。AAC-ELD、SBC、AAC、LDAC 990/96/24 已实测；LHDC 未做耳机硬件测试，只跑了 96k/24 编码 bench。
+>
 > v1.0.5：WebUI 重做为居中、中英双语的普通/详细参数双视图；详细参数合并为「概览 / 诊断 / 编码设置」三页。新增串口选择、一键重连、断开、MEM2/IRAM/PSRAM 内存遥测和 64 条音频事件 trace。音频热路径恢复为 v1.0.4 的实时布局，并保留 PCM credit 余数、USB resume 与 LHDC 时间线修复；AAC-ELD 重新可用。
 >
 > v1.0.4：隔离 VS Code 的 CMake Tools，避免它用系统 CMake 在没有 `IDF_PATH` 的情况下配置本工程。
@@ -110,7 +112,7 @@ Windows 上没有 PipeWire：TUI 不会自动切主机格式，会按 `EVT USBRE
 ```text
 CMakeLists.txt / main/ / components/ / src/ / third_party/   ESP-IDF 工程根
 partitions.csv, sdkconfig.defaults*, dependencies.lock       构建配置
-docs/      当前目录/布局/开发环境/测试文档；历史资料在 docs/old/
+docs/      当前目录/布局/开发环境/测试文档
 tools/     WebUI、curses TUI、环境脚本、udev 规则
 LICENSES/  许可文本和第三方声明
 ```
@@ -139,10 +141,6 @@ LICENSES/  许可文本和第三方声明
 | LDAC 990 | 3 m  |
 
 AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 也未做距离标定。
-
-AirPods Pro 2 48k/16 的旧布局 CPU 与包率实测（历史，当前布局需重测）见 [docs/old/benchmarks/airpods-48k.md](docs/old/benchmarks/airpods-48k.md)。
-
-Sony WF-1000XM4 96k/24 的旧布局 LDAC 330/660/990 CPU 与包率实测（历史）见 [docs/old/benchmarks/wf1000xm4-ldac-96k.md](docs/old/benchmarks/wf1000xm4-ldac-96k.md)。
 
 统一双核布局下，Controller、BTstack 与全部编码任务（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。LHDC 192k/24 支持 900/1000，编码器与 Controller/BTstack 同核，192k/24/1000 稳态 CPU1 约 76–83%（事件唤醒后约 77%）；连接/切格式后前 2–4 秒为启动排空。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
 
