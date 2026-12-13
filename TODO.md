@@ -29,8 +29,10 @@ LDAC/LHDC 编码器、音频 slot/pump、设置/NVS、双核任务布局、共�
   HSYNC/VSYNC/DE/PCLK 等 20+ 根。
 - 不持续扫描 PSRAM：SPI/QSPI 只写变化区域，音频编码/解码不跟显示抢
   PSRAM 带宽。
-- 640×480 若必须：QSPI 80 MHz 4 线全屏约 6–8 fps，局部刷新可 20–30 fps；
-  低刷新状态 UI 够用。单线 SPI 在 640×480 全屏会更慢。
+- 640×480 若必须：QSPI 80 MHz 4 线全屏理论约 60 fps、实际约 30 fps；
+  单线 SPI 全屏理论约 16 fps、实际约 10–15 fps。局部刷新更快，低刷新状态 UI 够用。
+- 参考：320×480 单线 SPI 全屏约 20–25 fps；480×480 建议 QSPI；
+  640×480 必须 QSPI 或更高时钟。
 - 并行 RGB 在 S31 上可行（`fb_in_psram` + 内部 bounce buffer），但 640×480
   单帧 600 KB、双缓冲 1.2 MB PSRAM，且持续扫描占用 DMA/PSRAM；本用途不值得。
 
