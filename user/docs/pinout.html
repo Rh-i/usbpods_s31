@@ -516,7 +516,7 @@ function renderSvg(){
     const attrs=mapped?`data-n="${s.gpio}" tabindex="0"`:`data-sp="${s.pin}" tabindex="0"`;
     const nameY = side==='bottom'?895:65;
     const labelY = side==='bottom'?840:120;
-    const rot = side==='bottom'?90:-90;
+    const rot = -90;
     out += `<g class="pin ${s.status} ${s.strap?'strap':''} ${!mapped?'dedicated':''} ${(mapped&&s.gpio===selected)||(!mapped&&s.pin===selectedDedicated)?'selected':''}" ${attrs}>
       <title>symbol pin ${s.pin} · ${esc(s.name)}${mapped?' · GPIO'+s.gpio:''}</title>
       <line class="wire" x1="${px}" y1="${yEdge}" x2="${px}" y2="${yStub}"/>
