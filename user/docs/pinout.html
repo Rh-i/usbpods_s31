@@ -267,9 +267,9 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 </section>
 
 <section class="section" id="mcu">
-  <div class="sec-head"><span class="sec-num">01 / GPIO</span><h2>S31 引脚分配</h2><p>点击引脚查看详情 · 手机端用下方卡片</p></div>
+  <div class="sec-head"><span class="sec-num">01 / GPIO</span><h2>S31 引脚分配</h2><p>按 WT0132S31-S1 64-pin 符号位置 · 点击引脚查看详情</p></div>
   <div class="map-shell">
-    <div class="chip-panel"><svg id="chip-svg" class="chip-svg" viewBox="0 0 900 800" role="img" aria-label="ESP32-S31 副机引脚图"></svg></div>
+    <div class="chip-panel"><svg id="chip-svg" class="chip-svg" viewBox="0 0 1000 820" role="img" aria-label="ESP32-S31 副机引脚图"></svg></div>
     <aside class="inspector" id="inspector"></aside>
   </div>
   <div class="toolbar">
@@ -411,37 +411,77 @@ const statusText = {assigned:"已分配",spare:"空闲",reserved:"保留/NC"};
 let selected = 6, filter = "all", query = "";
 
 function renderSvg(){
-  const W=900,H=800, bx=350, by=55, bw=200, bh=690;
-  let s = `<rect class="chip-body" x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="16"/>
-  <rect class="chip-inner" x="${bx+12}" y="${by+12}" width="${bw-24}" height="${bh-24}" rx="10"/>
-  <text class="chip-title" x="${bx+bw/2}" y="${by+bh/2-6}">ESP32-S31</text>
-  <text class="chip-sub" x="${bx+bw/2}" y="${by+bh/2+16}">COMPANION BOARD</text>
-  <text class="chip-port" x="${bx+bw/2}" y="${by+bh/2+34}">HUSB 40/41 · EN</text>`;
-  for (let i=0;i<31;i++){
-    const p = PINS[i]; const y = 85+i*22;
-    s += `<g class="pin ${p.status} ${p.strap?"strap":""} ${p.n===selected?"selected":""}" data-n="${p.n}" tabindex="0">
-      <text class="num" x="18" y="${y+3}">${p.n}</text>
-      <text class="lab" x="326" y="${y+3}" text-anchor="end">${esc(p.label)}</text>
-      <line class="wire" x1="58" y1="${y}" x2="${bx}" y2="${y}"/>
-      <circle class="node" cx="${bx}" cy="${y}" r="3.5"/>
+  const bx=300, by=180, bw=440, bh=440;
+  let out = `<rect class="chip-body" x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="10"/>
+  <rect class="chip-inner" x="${bx+14}" y="${by+14}" width="${bw-28}" height="${bh-28}" rx="6"/>
+  <text class="chip-title" x="${bx+bw/2}" y="${by+bh/2-8}">WT0132S31-S1</text>
+  <text class="chip-sub" x="${bx+bw/2}" y="${by+bh/2+16}">ESP32-S31 · 64-PIN SYMBOL</text>
+  <text class="chip-port" x="${bx+bw/2}" y="${by+bh/2+34}">HUSB / EN / ANT / GND</text>`;
+  const sidePins = (side) => SYMBOL.filter(s=>s.side===side);
+  const left=sidePins('left'), right=sidePins('right').sort((a,b)=>b.pin-a.pin);
+  const bottom=sidePins('bottom'), top=sidePins('top');
+  const drawSide=(s,side,y)=>{
+    const mapped=s.gpio!==null;
+    const attrs = mapped ? `data-n="${s.gpio}" tabindex="0"` : '';
+    const bodyEdge = side==='left'?bx:bx+bw;
+    const stub = side==='left'?bodyEdge-30:bodyEdge+30;
+    const nodeX = bodyEdge;
+    const numX = side==='left'?bodyEdge-8:bodyEdge+8;
+    const nameX = side==='left'?bodyEdge-40:bodyEdge+40;
+    const labelX = side==='left'?20:860;
+    const anchor = 'start';
+    out += `<g class="pin ${s.status} ${s.strap?'strap':''} ${mapped&&s.gpio===selected?'selected':''}" ${attrs}>
+      <title>symbol pin ${s.pin} · ${esc(s.name)}${mapped?' · GPIO'+s.gpio:''}</title>
+      <line class="wire" x1="${bodyEdge}" y1="${y}" x2="${stub}" y2="${y}"/>
+      <circle class="node" cx="${nodeX}" cy="${y}" r="3.4"/>
+      <text class="num" x="${numX}" y="${y-5}" text-anchor="${side==='left'?'end':'start'}">${s.pin}</text>
+      <text class="lab" x="${nameX}" y="${y+3}" text-anchor="${anchor}">${esc(s.name)}</text>
+      <text class="lab" x="${labelX}" y="${y+3}" text-anchor="${anchor}" style="fill:${s.status==='spare'?'#5dd39e':s.status==='reserved'?'#61708a':'#b8c6df'}">${esc(s.label)}</text>
     </g>`;
-  }
-  for (let i=0;i<31;i++){
-    const p = PINS[31+i]; const y = 85+i*22;
-    s += `<g class="pin ${p.status} ${p.strap?"strap":""} ${p.n===selected?"selected":""}" data-n="${p.n}" tabindex="0">
-      <text class="num" x="882" y="${y+3}" text-anchor="end">${p.n}</text>
-      <text class="lab" x="574" y="${y+3}">${esc(p.label)}</text>
-      <line class="wire" x1="${bx+bw}" y1="${y}" x2="842" y2="${y}"/>
-      <circle class="node" cx="${bx+bw}" cy="${y}" r="3.5"/>
+  };
+  left.forEach((s,i)=>drawSide(s,'left',205+i*25));
+  right.forEach((s,i)=>drawSide(s,'right',205+i*25));
+  const drawTB=(s,side)=>{
+    const px = side==='bottom' ? 340+(s.pin-17)*24 : 340+(s.pin-49)*24;
+    const yEdge = side==='bottom'?by+bh:by;
+    const yStub = side==='bottom'?yEdge+30:yEdge-30;
+    const mapped=s.gpio!==null;
+    const attrs=mapped?`data-n="${s.gpio}" tabindex="0"`:'';
+    const labelY = side==='bottom'?yStub+15:yStub-15;
+    const rot = side==='bottom'?90:-90;
+    out += `<g class="pin ${s.status} ${s.strap?'strap':''} ${mapped&&s.gpio===selected?'selected':''}" ${attrs}>
+      <title>symbol pin ${s.pin} · ${esc(s.name)}${mapped?' · GPIO'+s.gpio:''}</title>
+      <line class="wire" x1="${px}" y1="${yEdge}" x2="${px}" y2="${yStub}"/>
+      <circle class="node" cx="${px}" cy="${yEdge}" r="3.2"/>
+      <text class="num" x="${px}" y="${side==='bottom'?yEdge+15:yEdge-9}" text-anchor="middle">${s.pin}</text>
+      <text class="lab" x="${px+8}" y="${labelY}" transform="rotate(${rot} ${px+8} ${labelY})" text-anchor="start">${esc(s.name)}</text>
     </g>`;
-  }
-  $('#chip-svg').innerHTML = s;
-  document.querySelectorAll('#chip-svg .pin').forEach(g=>{
+  };
+  bottom.forEach(s=>drawTB(s,'bottom'));
+  top.forEach(s=>drawTB(s,'top'));
+  $('#chip-svg').innerHTML=out;
+  document.querySelectorAll('#chip-svg .pin[data-n]').forEach(g=>{
     g.addEventListener('click',()=>selectPin(+g.dataset.n));
     g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectPin(+g.dataset.n);}});
   });
   applyFilter();
 }
+const SYMBOL = (()=>{
+  const arr=[];
+  const add=(pin,side,name,gpio=null,label=null,status=null)=>{
+    if(gpio!==null){
+      const p=PINS[gpio];
+      arr.push({pin,side,name,gpio,label:p.label,status:p.status,strap:p.strap,note:p.note});
+    }else{
+      arr.push({pin,side,name,gpio,label:label||name,status:status||'reserved',strap:false,note:name});
+    }
+  };
+  [[1,'EN',null,'RST','assigned'],[2,'IO0',0],[3,'IO1',1],[4,'IO2',2],[5,'IO3',3],[6,'IO4',4],[7,'IO5',5],[8,'IO6',6],[9,'IO7',7],[10,'IO8',8],[11,'IO9',9],[12,'IO10',10],[13,'IO11',11],[14,'IO12',12],[15,'IO13',13],[16,'IO14',14]].forEach(([n,name,g,l,s])=>add(n,'left',name,g,l,s));
+  [[17,'IO15',15],[18,'IO16',16],[19,'IO17',17],[20,'IO18',18],[21,'IO19',19],[22,'SD_D0',20],[23,'SD_D1',21],[24,'SD_D2',22],[25,'SD_D3',23],[26,'SD_CLK',24],[27,'SD_CMD',25],[28,'3V3'],[29,'GND'],[30,'3V3'],[31,'GND'],[32,'IO35',35]].forEach(([n,name,g,l,s])=>add(n,'bottom',name,g,l,s));
+  [[33,'USB_DP',null,'HUSB D+','assigned'],[34,'USB_DM',null,'HUSB D-','assigned'],[35,'USB1P1_DN',33],[36,'USB1P1_DP',34],[37,'IO36',36],[38,'IO37',37],[39,'IO38',38],[40,'IO39',39],[41,'IO40',40],[42,'IO42',42],[43,'IO43',43],[44,'IO44',44],[45,'IO45',45],[46,'IO46',46],[47,'IO47',47],[48,'IO48',48]].forEach(([n,name,g,l,s])=>add(n,'right',name,g,l,s));
+  [[49,'IO49',49],[50,'IO50',50],[51,'IO51',51],[52,'IO52',52],[53,'IO53',53],[54,'IO54',54],[55,'IO55',55],[56,'IO56',56],[57,'IO57',57],[58,'TXD0',58],[59,'RXD0',59],[60,'IO60',60],[61,'IO61',61],[62,'ANT'],[63,'GND'],[64,'GND']].forEach(([n,name,g,l,s])=>add(n,'top',name,g,l,s));
+  return arr;
+})();
 
 function selectPin(n){
   selected=n;
@@ -470,7 +510,7 @@ function renderTable(){
   document.querySelectorAll('#pin-table tr').forEach(tr=>tr.addEventListener('click',()=>selectPin(+tr.dataset.n)));
 }
 function applyFilter(){
-  document.querySelectorAll('#chip-svg .pin').forEach(g=>{
+  document.querySelectorAll('#chip-svg .pin[data-n]').forEach(g=>{
     const p=PINS[+g.dataset.n];
     const ok = filter==='all' || (filter==='strap'?p.strap:p.status===filter);
     g.classList.toggle('dim',!ok);
