@@ -1500,7 +1500,7 @@
     const ldacActive = ldacOn
       ? kvRow("LDAC 配置", "LDAC setting", esc(cfgSummary(cfg.ldac, cfg.ldac_hz, cfg.ldac_bits)))
       : "";
-    const active = groupHtml("当前配置", "Active configuration",
+    const active = groupHtml("当前连接", "Active link",
       kvRow("生效编码", "Effective codec", esc(codecDisplay(s.link && s.link.codec))) +
       kvRow("采样率", "Sample rate", s.link && s.link.connected ? khz((s.metrics || {}).codec_rate) : "--") +
       kvRow("位深", "Bit depth", s.link && s.link.connected ? `${(s.metrics || {}).codec_bits || "?"} bit` : "--") +
@@ -1519,7 +1519,7 @@
         </div>
       </div>`);
 
-    el("codec-panels").innerHTML = `<div class="split codec-split"><div>${left}${active}</div><div>${output}${manage}</div></div>`;
+    el("codec-panels").innerHTML = `<div class="split codec-split"><div>${left}${manage}</div><div>${active}${output}</div></div>`;
   }
 
   // ---------------------------------------------------------------- render entry
