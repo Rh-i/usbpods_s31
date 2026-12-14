@@ -1,6 +1,6 @@
 # ESP32-S31 圆形副机硬件方案
 
-版本：v0.1（2026-12-14）  
+版本：v0.1（2026-12-14）
 目标：圆形小屏副机，SD 卡播放 / 电子书 / USB / I2S → 蓝牙，带电池。
 
 ## 1. 已定决策
@@ -9,12 +9,12 @@
 - **RGB565 使用 IOMUX 固定脚**，不使用 GPIO matrix。
 - **去掉 FUSB**，不使用原生 USB Serial/JTAG。
 - **两条烧录路径**：
+
   1. UART0（GPIO58/59）+ CH343P → USB-C；
   2. HUSB（专用 40/41）ROM USB-OTG 下载。
 - **HUSB 正常功能**：`UAC2 + CDC + HID + OTA` 复合设备，High-Speed；不做 OTG Host。
 - **不需要外部 JTAG**。
 - **RTC 只放一个 32.768 kHz 晶振**，接 GPIO0/1。
-- **电源键使用 MCU 内部上拉**，不放外部上拉电阻。
 - **低速 IO 用带中断的 I2C IO 扩展器**（TCA9535 级别），不使用低功耗 MCU。
 - 触摸与 MPU6050 使用两条独立 I2C 总线。
 
@@ -37,67 +37,68 @@
 
 ## 3. GPIO 预算
 
-| 功能 | MCU GPIO | 备注 |
-|---|---:|---|
-| RGB565 IOMUX | 21 | 16 数据 + PCLK/DE/HS/VS + RESET |
-| 触摸 | 4 | SCL/SDA/INT/RST，独立 I2C |
-| 背光 PWM | 1 | MCU |
-| 拨轮 A/B | 2 | MCU |
-| 电源键 | 1 | MCU 内部上拉 |
-| WS2812 | 1 | MCU |
-| SD 4-bit | 6 | GPIO20–25 |
-| I2S | 3 | BCLK/WS/DIN |
-| 对外 UART | 2 | 给其他设备 |
-| RTC 晶振 | 2 | GPIO0/1 |
-| 电池 ADC | 1 | ADC1 |
-| MPU6050 I2C | 2 | 与 IO 扩展共用 |
-| UART0 + CH343P | 2 | GPIO58/59 |
-| IO 扩展 INT | 1 | GPIO57 |
-| BOOT | 1 | GPIO61 |
-| HUSB | 0 | 专用模块 40/41 |
-| **合计** | **50** | 54 个可用，剩 4 个 |
+| 功能           |     MCU GPIO | 备注                            |
+| -------------- | -----------: | ------------------------------- |
+| RGB565 IOMUX   |           20 | 16 数据 + PCLK/DE/HS/VS；RESET 在扩展器 |
+| 触摸           |            4 | SCL/SDA/INT/RST，独立 I2C       |
+| 背光 PWM       |            1 | MCU                             |
+| LCD RESET      |            0 | IO 扩展 P03 输出                |
+| 拨轮 A/B/S     |            3 | A/B/S 都接 MCU                  |
+| 电源键         |            1 | MCU 内部上拉                    |
+| WS2812         |            1 | MCU                             |
+| SD 4-bit       |            6 | GPIO20–25                      |
+| I2S            |            3 | BCLK/WS/DIN                     |
+| 对外 UART      |            2 | 给其他设备                      |
+| RTC 晶振       |            2 | GPIO0/1                         |
+| 电池 ADC       |            1 | ADC1                            |
+| MPU6050 I2C    |            2 | 与 IO 扩展共用                  |
+| UART0 + CH343P |            2 | GPIO58/59                       |
+| IO 扩展 INT    |            1 | GPIO57                          |
+| BOOT           |            1 | GPIO61                          |
+| HUSB           |            0 | 专用模块 40/41                  |
+| **合计** | **50** | 54 个可用，剩 4 个              |
 
 `GPIO37/38/39/60` 为剩余脚，但都涉及启动 strap，不能当普通安全余量使用。
 
 ## 4. 引脚分配
 
-| GPIO | 功能 | 说明 |
-|---|---|---|
-| 0 / 1 | RTC 32.768 kHz 晶振 | XTAL_32K_N/P，固定 |
-| 2 | Touch SCL | 独立触摸 I2C |
-| 3 | Touch SDA | 独立触摸 I2C |
-| 4 | Touch INT | 触摸中断 |
-| 5 | Touch RST | 触摸复位 |
-| 6 | 拨轮 A | MCU 内部上拉 |
-| 7 | 拨轮 B | MCU 内部上拉 |
-| 8–19 | RGB D0–D11 | IOMUX |
-| 20–25 | SD CLK/CMD/D0–D3 | SDMMC slot0 |
-| 33–36 | RGB D12–D15 | IOMUX；原 FUSB 脚 |
-| 37 | 预留 | JTAG 源选择 strap |
-| 38 | 预留 | IDF 标 boot select，保守处理 |
-| 39 | 预留 | IDF 标 boot select，保守处理 |
-| 40 | RGB PCLK | IOMUX；不是 HUSB 的模块 pin 40 |
-| 41 | NC | 未引出 |
-| 42 | 电源键 | **MCU 内部上拉**，无外部上拉 |
-| 43 | RGB DE | IOMUX |
-| 44 | RGB HSYNC | IOMUX |
-| 45 | RGB VSYNC | IOMUX |
-| 46 | WS2812 | RMT |
-| 47 | 电池 ADC | ADC1_CH5，分压到 ≤3.3V |
-| 48 | I2S BCLK | GPIO matrix |
-| 49 | I2S WS | GPIO matrix |
-| 50 | I2S DIN | GPIO matrix |
-| 51 | 对外 UART TX | UART1 |
-| 52 | 对外 UART RX | UART1 |
-| 53 | MPU SDA + IO 扩展 SDA | I2C1 |
-| 54 | MPU SCL + IO 扩展 SCL | I2C1 |
-| 55 | 背光 PWM | LEDC/PWM |
-| 56 | LCD RESET | 普通 GPIO |
-| 57 | IO 扩展 INT | 开漏输入，内部/外部上拉 |
-| 58 | UART0 TX | → CH343P RXD |
-| 59 | UART0 RX | ← CH343P TXD |
-| 60 | 预留 | boot strap |
-| 61 | BOOT | 下载模式按键 |
+| GPIO   | 功能                  | 说明                               |
+| ------ | --------------------- | ---------------------------------- |
+| 0 / 1  | RTC 32.768 kHz 晶振   | XTAL_32K_N/P，固定                 |
+| 2      | Touch SCL             | 独立触摸 I2C                       |
+| 3      | Touch SDA             | 独立触摸 I2C                       |
+| 4      | Touch INT             | 触摸中断                           |
+| 5      | Touch RST             | 触摸复位                           |
+| 6      | 拨轮 A                | MCU 内部上拉                       |
+| 7      | 拨轮 B                | MCU 内部上拉                       |
+| 8–19  | RGB D0–D11           | IOMUX                              |
+| 20–25 | SD CLK/CMD/D0–D3     | SDMMC slot0                        |
+| 33–36 | RGB D12–D15          | IOMUX；原 FUSB 脚                  |
+| 37     | 预留                  | JTAG 源选择 strap                  |
+| 38     | 预留                  | IDF 标 boot select，保守处理       |
+| 39     | 预留                  | IDF 标 boot select，保守处理       |
+| 40     | RGB PCLK              | IOMUX；不是 HUSB 的模块 pin 40     |
+| 41     | NC                    | 未引出                             |
+| 42     | 电源键                | **MCU 内部上拉**，无外部上拉 |
+| 43     | RGB DE                | IOMUX                              |
+| 44     | RGB HSYNC             | IOMUX                              |
+| 45     | RGB VSYNC             | IOMUX                              |
+| 46     | WS2812                | RMT                                |
+| 47     | 电池 ADC              | ADC1_CH5，分压到 ≤3.3V            |
+| 48     | I2S BCLK              | GPIO matrix                        |
+| 49     | I2S WS                | GPIO matrix                        |
+| 50     | I2S DIN               | GPIO matrix                        |
+| 51     | 对外 UART TX          | UART1                              |
+| 52     | 对外 UART RX          | UART1                              |
+| 53     | MPU SDA + IO 扩展 SDA | I2C1                               |
+| 54     | MPU SCL + IO 扩展 SCL | I2C1                               |
+| 55     | 背光 PWM              | LEDC/PWM                           |
+| 56     | 拨轮按下 S            | MCU 内部上拉                       |
+| 57     | IO 扩展 INT           | 开漏输入，内部/外部上拉            |
+| 58     | UART0 TX              | → CH343P RXD                      |
+| 59     | UART0 RX              | ← CH343P TXD                      |
+| 60     | 预留                  | boot strap                         |
+| 61     | BOOT                  | 下载模式按键                       |
 
 HUSB 的 USB_DP/DM 使用模组专用 40/41，不占 GPIO；GPIO40 和模组 pin 40 不是同一个东西。
 
@@ -111,7 +112,7 @@ PCLK    = GPIO40
 DE      = GPIO43
 HSYNC   = GPIO44
 VSYNC   = GPIO45
-RESET   = GPIO56
+RESET   = IO 扩展 P03（默认下拉/RC 保持复位）
 ```
 
 注意：
@@ -175,23 +176,24 @@ VDD = 3.3V
 
 分配：
 
-| 扩展器引脚 | 功能 | 方向 |
-|---|---|---|
-| P00 | 返回键 | 输入 |
-| P01 | 拨轮按下 | 输入 |
-| P02 | 充电 CHG | 输入 |
-| P03 | 充电 PG | 输入 |
-| P04 | SD 卡检测（可选） | 输入 |
-| P05 | PMIC IRQ（可选） | 输入 |
-| P06 | 状态灯/其他（可选） | 输出 |
+| 扩展器引脚 | 功能                | 方向 |
+| ---------- | ------------------- | ---- |
+| P00        | 返回键              | 输入 |
+| P01        | 充电 CHG            | 输入 |
+| P02        | 充电 PG             | 输入 |
+| P03        | LCD RESET           | 输出 |
+| P04        | SD 卡检测（可选）   | 输入 |
+| P05        | PMIC IRQ（可选）    | 输入 |
+| P06        | 状态灯/其他（可选） | 输出 |
 
 要求：
 
 - 输入加必要的外部上拉/下拉；按钮接 GND；
 - INT 为开漏低有效，MCU GPIO57 配置上拉/下降沿中断；
 - 中断服务里读取输入寄存器清中断，再做消抖；
-- 不把电源键接到扩展器，电源键保持 GPIO42 + MCU 内部上拉；
-- 不把拨轮 A/B、WS2812、I2S、UART、RGB、ADC 放到扩展器；
+- 电源键保持 GPIO42 + MCU 内部上拉，不接外部上拉，也不放到扩展器；
+- 不把拨轮 A/B/S、电源键、WS2812、I2S、UART、RGB、ADC 放到扩展器；
+- LCD RESET 放扩展器时，P03 加默认下拉/RC，保证扩展器未初始化前屏幕保持复位；
 - GPIO57 不是 LP/RTC 脚，扩展器 INT 可以用于运行期和 light sleep，**不能直接做 deep-sleep 唤醒**。
 
 ## 8. 电源
@@ -244,6 +246,7 @@ VDD = 3.3V
 - [ ] RGB565 480×854 显示、无花屏/撕裂；
 - [ ] 触摸 I2C、INT、RST；
 - [ ] TCA9535 INT、按键、CHG/PG 读取；
+- [ ] 拨轮 A/B/S 三路 MCU 输入；
 - [ ] SD 4-bit 读写；
 - [ ] I2S 192k/24 输入；
 - [ ] 对外 UART 通信；
@@ -273,3 +276,27 @@ VDD = 3.3V
 - TCA9535 地址和输入上下拉；
 - 是否需要扩展器 INT 做 light-sleep 唤醒；
 - 是否保留 GPIO58/59 测试点用于 UART0 备份。
+
+## 15. 可选：用 STM32L0 替代 TCA9535
+
+可以使用 STM32L0 作为低功耗协处理器，但它是“可选升级”，当前默认方案仍是 TCA9535：
+
+| 项目 | TCA9535 | STM32L0 |
+|---|---|---|
+| 接口 | I2C 53/54 + INT57 | I2C 53/54 + INT57（或 UART） |
+| 低速 IO | 16 路，按键/充电/复位 | 自身 GPIO，可接编码器/电源键/充电 |
+| 固件 | 不需要 | 需要固件、SWD 下载 |
+| 上拉 | 输入按需外部上拉 | MCU 内部上拉可配 |
+| deep-sleep | INT 不能直接唤醒 S31 | 可经 LP 脚/EN 唤醒 S31 |
+| 成本/复杂度 | 低 | 较高 |
+
+建议：
+
+- 只需要按键、充电状态、LCD RESET：继续用 TCA9535 + INT；
+- 如果要把 **拨轮 A/B/S、电源键、返回键、充电** 都交给协处理器，并需要低功耗唤醒：
+  - 可用 STM32L0（如 STM32L031/L051，32-pin 级别）；
+  - 挂在 I2C 53/54，INT 接 GPIO57；
+  - 电源键用 STM32L0 内部上拉，不接外部上拉；
+  - 释放 S31 的 GPIO6/7（编码器）、GPIO56（拨轮 S）、GPIO42（电源键）等脚；
+  - 释放出来的 GPIO6/7 是 LP 脚，可作为 S31 deep-sleep 唤醒线；
+  - STM32L0 需要 3.3V 常电、SWD 测试点（SWDIO/SWCLK/NRST/GND）和独立固件。
