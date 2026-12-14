@@ -557,12 +557,28 @@ class SerialPort:
         data = (text + "\n").encode("utf-8")
         if self._handle is not None:
             return self._write_win32(data)
-        if self.fd is None:
+        fd = self.fd
+        if fd is None:
             self.error = "串口未打开"
             return False
         try:
             with self.lock:
-                os.write(self.fd, data)
+                view = memoryview(data)
+                deadline = time.monotonic() + 1.0
+                while view:
+                    try:
+                        written = os.write(fd, view)
+                    except BlockingIOError:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            self.error = "串口写超时"
+                            return False
+                        select.select([], [fd], [], min(remaining, 0.05))
+                        continue
+                    if written <= 0:
+                        self.error = "串口写失败"
+                        return False
+                    view = view[written:]
             return True
         except OSError as exc:
             self.error = str(exc)
@@ -593,22 +609,29 @@ class SerialPort:
 
     def _reader_fd(self) -> None:
         buf = b""
-        while self.running and self.fd is not None:
+        while self.running:
+            # close() may set self.fd to None while this thread is waking up.
+            # Keep a local fd so select()/os.read() never receive None.
+            fd = self.fd
+            if fd is None:
+                break
             try:
-                ready, _, _ = select.select([self.fd], [], [], 0.2)
+                ready, _, _ = select.select([fd], [], [], 0.2)
             except (OSError, ValueError):
                 break
             if not ready:
                 continue
             try:
-                chunk = os.read(self.fd, 8192)
+                chunk = os.read(fd, 8192)
             except BlockingIOError:
                 continue
             except OSError as exc:
-                self.error = str(exc)
+                if self.running:
+                    self.error = str(exc)
                 break
             if not chunk:
-                self.error = "设备已关闭"
+                if self.running:
+                    self.error = "设备已关闭"
                 break
             buf = self._feed(buf + chunk, self.lines)
         self.running = False
@@ -618,16 +641,22 @@ class SerialPort:
         buf = b""
         chunk = create_string_buffer(8192)
         read = DWORD()
-        while self.running and self._handle is not None:
+        while self.running:
+            handle = self._handle
+            if handle is None:
+                break
             try:
                 ok = kernel32.ReadFile(
-                    self._handle, ctypes.cast(chunk, c_void_p),
+                    handle, ctypes.cast(chunk, c_void_p),
                     len(chunk), byref(read), None)
             except Exception as exc:
-                self.error = str(exc)
+                if self.running:
+                    self.error = str(exc)
                 break
             if not ok:
-                self.error = f"ReadFile 失败（Win32 错误 {ctypes.get_last_error()}）"
+                if self.running:
+                    self.error = (
+                        f"ReadFile 失败（Win32 错误 {ctypes.get_last_error()}）")
                 break
             if read.value:
                 buf = self._feed(buf + chunk.raw[:read.value], self.lines)

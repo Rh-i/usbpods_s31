@@ -86,6 +86,9 @@ class App:
         self.sp: SerialPort | None = None
         self.stop_event = threading.Event()
         self.lock = threading.RLock()
+        # Serializes port open/close/switch; _send also checks object identity
+        # so a write failure on an old port cannot close a newly opened one.
+        self._serial_lock = threading.RLock()
         self.token = secrets.token_urlsafe(18)
 
         self.link_state = "idle"
@@ -193,6 +196,10 @@ class App:
     # 串口连接
     # ------------------------------------------------------------------
     def _open_serial(self) -> bool:
+        with self._serial_lock:
+            return self._open_serial_locked()
+
+    def _open_serial_locked(self) -> bool:
         if self.demo:
             return True
         if not self.port:
@@ -212,7 +219,9 @@ class App:
                         "btmode", "codec"):
                 self._send(cmd)
             self._send(f"slotcfg {self.selected_slot or 1}")
-            return True
+            # A failed initial write disconnects the port synchronously.
+            # Do not report success with an empty/recycled port.
+            return self.sp is not None
         self.link_state = "offline"
         error = self.sp.error or "未知错误"
         # 自动重试每 2 秒一次；同样的错误只在变化时写日志，避免刷屏。
@@ -223,6 +232,10 @@ class App:
         return False
 
     def select_port(self, path: str) -> tuple[bool, str]:
+        with self._serial_lock:
+            return self._select_port_locked(path)
+
+    def _select_port_locked(self, path: str) -> tuple[bool, str]:
         """Switch serial port from the UI; empty path means auto-discover."""
         path = (path or "").strip()
         if path == "auto":
@@ -230,8 +243,12 @@ class App:
         if path:
             info = next((p for p in list_port_info()
                          if p["device"] == path or p.get("stable") == path), None)
-            if info is not None and info["role"] == "debug":
-                return False, "调试口只用于烧录/日志，不能作为控制台"
+            if info is not None:
+                if info["role"] == "debug":
+                    return False, "调试口只用于烧录/日志，不能作为控制台"
+                # The UI may send /dev/ttyACMx.  Keep the stable by-id
+                # path so a later re-enumeration does not strand the server.
+                path = info.get("stable") or path
         if self.sp is not None:
             self.sp.close()
             self.sp = None
@@ -245,8 +262,18 @@ class App:
             return True, f"已连接 {self.port}"
         return False, getattr(self, "_last_open_error", None) or "打开串口失败"
 
-    def _serial_disconnected(self, source_q: "queue.Queue|None" = None) -> None:
+    def _serial_disconnected(self, source_q: "queue.Queue|None" = None,
+                             source_sp=None) -> None:
+        with self._serial_lock:
+            self._serial_disconnected_locked(source_q, source_sp)
+
+    def _serial_disconnected_locked(self, source_q: "queue.Queue|None" = None,
+                                    source_sp=None) -> None:
         if self.demo:
+            return
+        # An old writer/reader can report a failure after the user switched
+        # ports.  Only the object currently installed may tear it down.
+        if source_sp is not None and source_sp is not self.sp:
             return
         # An old reader can deliver None after the user switched ports.
         # Ignore events that did not come from the current queue.
@@ -285,12 +312,16 @@ class App:
         if self.demo:
             self._demo_command(cmd)
             return
-        if self.sp is None:
+        sp = self.sp
+        if sp is None:
             self.log(f"串口未打开，忽略命令：{cmd}")
             return
-        if not self.sp.write(cmd):
-            self.log(f"写入失败：{self.sp.error}")
-            self._serial_disconnected()
+        if not sp.write(cmd):
+            self.log(f"写入失败：{sp.error}")
+            # If the port was switched while this write was in flight, the
+            # failure belongs to the old object; do not close the new one.
+            if sp is self.sp:
+                self._serial_disconnected(source_sp=sp)
 
     # ------------------------------------------------------------------
     # CDC 协议解析
