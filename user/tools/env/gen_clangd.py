@@ -58,6 +58,18 @@ def main(argv: list[str]) -> int:
         cxx = cxx_versions[-1]
         includes += [cxx, cxx / "riscv32-esp-elf", cxx / "backward"]
 
+    # GCC's own resource headers (float.h, stdarg.h, ...) are not part of
+    # picolibc. clangd needs them explicitly when it does not query the
+    # riscv32-esp-elf driver.
+    sysroot = picolibc.parent.parent
+    gcc_root = sysroot / "lib" / "gcc" / "riscv32-esp-elf"
+    gcc_includes = sorted(p for p in gcc_root.glob("*/include") if p.is_dir())
+    if gcc_includes:
+        includes.append(gcc_includes[-1])
+        fixed = gcc_includes[-1].parent / "include-fixed"
+        if fixed.is_dir():
+            includes.append(fixed)
+
     lines = [
         "# 由 user/tools/env/gen_clangd.py 自动生成；不要提交。",
         "# 重新生成：python3 user/tools/env/gen_clangd.py",
