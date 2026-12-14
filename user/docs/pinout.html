@@ -143,6 +143,7 @@ h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
 .chip-svg .pin.dedicated .wire{stroke:rgba(182,146,246,.38)}
 .chip-svg .pin.dedicated .lab{fill:#c7b3fa}
 .chip-svg .pin.dedicated .num{fill:#8f7bb8}
+.chip-svg .panel-sep{stroke:rgba(122,154,214,.16);stroke-width:1}
 .chip-svg .pin.strap .node{fill:var(--gold)}
 .chip-svg .pin.strap .wire{stroke:rgba(242,193,78,.35)}
 .chip-svg .pin.selected .lab{fill:var(--text);font-weight:600}
@@ -305,7 +306,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 <section class="section" id="mcu">
   <div class="sec-head"><span class="sec-num">01 / GPIO</span><h2>S31 引脚分配</h2><p>按 WT0132S31-S1 64-pin 符号位置 · 点击引脚查看详情</p></div>
   <div class="map-shell">
-    <div class="chip-panel"><svg id="chip-svg" class="chip-svg" viewBox="0 0 1000 820" role="img" aria-label="ESP32-S31 副机引脚图"></svg></div>
+    <div class="chip-panel"><svg id="chip-svg" class="chip-svg" viewBox="0 0 1000 960" role="img" aria-label="ESP32-S31 副机引脚图"></svg></div>
     <aside class="inspector" id="inspector"></aside>
   </div>
   <div class="toolbar">
@@ -476,7 +477,7 @@ function moveTag(n){
 let selected = 6, selectedDedicated = null, filter = "all", query = "";
 
 function renderSvg(){
-  const bx=280, by=190, bw=440, bh=440;
+  const bx=280, by=260, bw=440, bh=440;
   let out = `<rect class="chip-body" x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="10"/>
   <rect class="chip-inner" x="${bx+14}" y="${by+14}" width="${bw-28}" height="${bh-28}" rx="6"/>
   <text class="chip-title" x="${bx+bw/2}" y="${by+bh/2-8}">WT0132S31-S1</text>
@@ -505,27 +506,38 @@ function renderSvg(){
       <text class="lab" x="${labelX}" y="${y-6}" text-anchor="${anchor}" style="fill:${s.status==='spare'?'#5dd39e':s.status==='reserved'?'#61708a':'#b8c6df'}"><tspan class="mtag ${moveTag(s.gpio)}">${moveTag(s.gpio)}</tspan> ${esc(s.label)}</text>
     </g>`;
   };
-  left.forEach((s,i)=>drawSide(s,'left',230+i*24));
-  right.forEach((s,i)=>drawSide(s,'right',230+i*24));
+  left.forEach((s,i)=>drawSide(s,'left',300+i*24));
+  right.forEach((s,i)=>drawSide(s,'right',300+i*24));
   const drawTB=(s,side)=>{
     const px = side==='bottom' ? 320+(s.pin-17)*24 : 320+(s.pin-49)*24;
     const yEdge = side==='bottom'?by+bh:by;
     const yStub = side==='bottom'?yEdge+110:yEdge-110;
     const mapped=s.gpio!==null;
     const attrs=mapped?`data-n="${s.gpio}" tabindex="0"`:`data-sp="${s.pin}" tabindex="0"`;
-    const labelY = side==='bottom'?yStub+15:yStub-15;
-    const rot = side==='bottom'?90:-90;
     out += `<g class="pin ${s.status} ${s.strap?'strap':''} ${!mapped?'dedicated':''} ${(mapped&&s.gpio===selected)||(!mapped&&s.pin===selectedDedicated)?'selected':''}" ${attrs}>
       <title>symbol pin ${s.pin} · ${esc(s.name)}${mapped?' · GPIO'+s.gpio:''}</title>
       <line class="wire" x1="${px}" y1="${yEdge}" x2="${px}" y2="${yStub}"/>
       <circle class="node" cx="${px}" cy="${yEdge}" r="3.2"/>
       <text class="num" x="${px}" y="${side==='bottom'?yEdge+15:yEdge-9}" text-anchor="middle">${s.pin}</text>
-      <text class="lab" x="${px-6}" y="${labelY}" transform="rotate(${rot} ${px-6} ${labelY})" text-anchor="start">${esc(s.name)}</text>
-      <text class="lab" x="${px+8}" y="${labelY}" transform="rotate(${rot} ${px+8} ${labelY})" text-anchor="start" style="fill:${s.status==='spare'?'#5dd39e':s.status==='dedicated'?'#c7b3fa':'#b8c6df'}"><tspan class="mtag ${moveTag(s.gpio)}">${moveTag(s.gpio)}</tspan> ${esc(s.label)}</text>
     </g>`;
   };
   bottom.forEach(s=>drawTB(s,'bottom'));
   top.forEach(s=>drawTB(s,'top'));
+  const drawPanel=(pins,baseY)=>{
+    const cols=[pins.slice(0,8),pins.slice(8)];
+    cols.forEach((col,ci)=>{
+      const x0=280+ci*220;
+      out += `<line class="panel-sep" x1="${x0+6}" y1="${baseY+4}" x2="${x0+214}" y2="${baseY+4}"/>`;
+      col.forEach((s,ri)=>{
+        const y=baseY+20+ri*17; const tag=moveTag(s.gpio);
+        out += `<text class="num" x="${x0+4}" y="${y}" text-anchor="start">${s.pin}</text>
+          <text class="lab" x="${x0+34}" y="${y}" text-anchor="start">${esc(s.name)}</text>
+          <text class="lab" x="${x0+94}" y="${y}" text-anchor="start" style="fill:${s.status==='spare'?'#5dd39e':s.status==='dedicated'?'#c7b3fa':'#b8c6df'}"><tspan class="mtag ${tag}">${tag}</tspan> ${esc(s.label)}</text>`;
+      });
+    });
+  };
+  drawPanel(top,0);
+  drawPanel(bottom,812);
   $('#chip-svg').innerHTML=out;
   document.querySelectorAll('#chip-svg .pin[data-n]').forEach(g=>{
     g.addEventListener('click',()=>selectPin(+g.dataset.n));
