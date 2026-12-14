@@ -6,7 +6,7 @@
 S31
 ├── RGB565 IOMUX → 屏幕 FPC
 ├── I2C0 → 屏幕触摸
-├── I2C1 → 类 MPU6050 + IO 扩展芯片 TCA9535
+├── I2C1 → 类 MPU6050 + IO 扩展芯片 TCA9555
 ├── SDMMC slot0 → SD 卡
 ├── I2S → 外部音频输入
 ├── UART1 → 外部设备通信
@@ -24,10 +24,10 @@ S31
 | 烧录             | UART0+CH343P；HUSB ROM USB-OTG 双路径 |
 | HUSB 功能        | UAC2+CDC+HID+OTA；不做 OTG Host       |
 | FUSB / 外部 JTAG | 不使用                                |
-| IO 扩展          | TCA9535 + INT                         |
+| IO 扩展          | TCA9555 + INT                         |
 | 电源键           | 软电源键：短按休眠/唤醒，长按关机     |
-| 拨轮             | A/B/S 接 TCA9535                      |
-| 指示灯           | 普通 LED，接 TCA9535                  |
+| 拨轮             | A/B/S 接 TCA9555                      |
+| 指示灯           | 普通 LED，接 TCA9555                  |
 | RTC              | 单颗 32.768 kHz 晶振                  |
 
 ## S31 引脚分配
@@ -52,17 +52,17 @@ S31
 | 47           | 电池 ADC                           |
 | 48 / 49 / 50 | I2S BCLK / WS / DIN                |
 | 51 / 52      | 外部 UART TX / RX                  |
-| 53 / 54      | I2C SDA / SCL（MPU6050 + TCA9535） |
+| 53 / 54      | I2C SDA / SCL（MPU6050 + TCA9555） |
 | 55           | 背光 PWM                           |
 | 56           | 预留                               |
-| 57           | TCA9535 INT                        |
+| 57           | TCA9555 INT                        |
 | 58 / 59      | UART0 TX / RX → CH343P            |
 | 60           | 预留（strap）                      |
 | 61           | BOOT                               |
 | HUSB         | 专用模块 40/41                     |
 | EN           | 专用复位                           |
 
-## TCA9535 分配
+## TCA9555 分配
 
 | 扩展脚   | 功能                     | 方向 |
 | -------- | ------------------------ | ---- |
@@ -82,7 +82,7 @@ S31
 | P15      | CH343P VBUS 检测（可选） | 输入 |
 | P16–P17 | 空闲                     | —   |
 
-拨轮走 TCA9535 INT 读取；若快速旋转出现丢步，把 A/B 移回预留的 GPIO5/42。
+拨轮走 TCA9555 INT 读取；若快速旋转出现丢步，把 A/B 移回预留的 GPIO5/42。
 
 **S31 GPIO 用量：46 / 54，剩余 5/37/38/39/42/46/56/60。**
 其中 37/38/39/60 是 strap 脚。
@@ -101,4 +101,4 @@ S31
 - CH343P VDD 接 5V，VIO 接 3.3V。
 - 与 HUSB 5V 防反灌/优先合路。
 - USB-C CC 用 5.1k Rd；DTR/RTS 接 EN/BOOT 自动下载。
-- 可选 VBUS 检测接 TCA9535 P15。
+- 可选 VBUS 检测接 TCA9555 P15。

@@ -186,6 +186,18 @@ h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
 .pin-grid button.reserved{border-left:2px solid var(--red);opacity:.55}
 .pin-grid button.strap{border-left:2px solid var(--gold)}
 .pin-grid button.dim{display:none}
+.tca-step{border:1px solid var(--line);border-radius:12px;background:rgba(11,18,32,.62);padding:16px;margin-bottom:14px}
+.step-kicker{font:9px var(--mono);letter-spacing:.16em;color:var(--gold);margin-bottom:4px}
+.tca-step h3{margin:0 0 12px;font:400 18px var(--serif);color:var(--text)}
+.tca-flow{display:grid;grid-template-columns:180px minmax(0,1fr) 180px;gap:14px;align-items:center}
+.tca-node{border:1px solid var(--line-strong);border-radius:9px;padding:12px;text-align:center;background:rgba(16,26,45,.7)}
+.tca-node b{display:block;font:600 12px var(--mono);color:var(--blue)}
+.tca-node span{display:block;margin-top:4px;font-size:9px;color:var(--muted2)}
+.tca-wires{display:grid;gap:5px}
+.tca-wire{display:grid;grid-template-columns:54px 78px 20px minmax(0,1fr);align-items:center;gap:6px;border-bottom:1px solid rgba(122,154,214,.10);padding:5px 8px;font:9.5px var(--mono);color:var(--muted)}
+.tca-wire span{color:var(--muted2)}
+.tca-wire b{font-weight:500;color:#b8c6df}
+.tca-wire i{font-style:normal;color:var(--cyan);text-align:center}
 .exp-shell{display:grid;grid-template-columns:1.05fr .95fr;gap:18px;align-items:start}
 .exp-card{border:1px solid var(--line);border-radius:12px;background:rgba(11,18,32,.82);padding:16px}
 .exp-head{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
@@ -240,6 +252,8 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
   .sec-head p{text-align:left;margin-top:8px}
   .exp-grid{grid-template-columns:1fr 1fr}
   .audit{grid-template-columns:1fr}
+  .tca-flow{grid-template-columns:1fr}
+  .tca-wire{grid-template-columns:50px 70px 16px minmax(0,1fr)}
   .search{margin-left:0;width:100%}
 }
 </style>
@@ -255,11 +269,11 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
   <div>
     <div class="kicker">ESP32-S31 · 圆形副机 · PIN ATLAS</div>
     <h1>每个引脚，<br><em>都有去处。</em></h1>
-    <p class="lede">RGB565 IOMUX、SD、I2S、触摸、RTC、双路 USB 烧录与 TCA9535 低速 IO 的完整分配。</p>
+    <p class="lede">RGB565 IOMUX、SD、I2S、触摸、RTC、双路 USB 烧录与 TCA9555 低速 IO 的完整分配。</p>
     <div class="stats">
       <div class="stat"><b>46</b><span>MCU 已分配</span></div>
       <div class="stat"><b>08</b><span>MCU 剩余</span></div>
-      <div class="stat"><b>16</b><span>TCA9535 IO</span></div>
+      <div class="stat"><b>16</b><span>TCA9555 IO</span></div>
       <div class="stat"><b>02</b><span>烧录路径</span></div>
     </div>
     <div class="legend">
@@ -309,21 +323,32 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 </section>
 
 <section class="section" id="expander">
-  <div class="sec-head"><span class="sec-num">03 / EXPANDER</span><h2>TCA9535 低速 IO</h2><p>I2C 53/54 · INT 57</p></div>
-  <div class="exp-shell">
+  <div class="sec-head"><span class="sec-num">03 / EXPANDER</span><h2>TCA9555 低速 IO</h2><p>两步：单片机连接 → 外设连接</p></div>
+  <div class="tca-step">
+    <div class="step-kicker">STEP 1</div>
+    <h3>① 单片机 → TCA9555</h3>
+    <div class="tca-flow">
+      <div class="tca-node"><b>ESP32-S31</b><span>I2C1 master · 3.3V</span></div>
+      <div class="tca-wires">
+        <div class="tca-wire"><span>SDA</span><b>GPIO53</b><i>→</i><b>TCA9555 SDA</b></div>
+        <div class="tca-wire"><span>SCL</span><b>GPIO54</b><i>→</i><b>TCA9555 SCL</b></div>
+        <div class="tca-wire"><span>INT</span><b>GPIO57</b><i>←</i><b>TCA9555 INT</b></div>
+        <div class="tca-wire"><span>VCC</span><b>3.3V</b><i>→</i><b>TCA9555 VDD</b></div>
+        <div class="tca-wire"><span>GND</span><b>GND</b><i>→</i><b>TCA9555 GND</b></div>
+        <div class="tca-wire"><span>ADDR</span><b>0x20–0x27</b><i>·</i><b>地址由 A0–A2 配置</b></div>
+      </div>
+      <div class="tca-node"><b>TCA9555</b><span>16-bit I2C IO expander</span></div>
+    </div>
+    <div class="exp-note" style="border-color:var(--blue);margin-top:12px">与 MPU6050 共用 I2C1；400 kHz；SDA/SCL 需要上拉，INT 为开漏低有效。</div>
+  </div>
+  <div class="tca-step">
+    <div class="step-kicker">STEP 2</div>
+    <h3>② TCA9555 → 外设</h3>
     <div class="exp-card">
-      <div class="exp-head"><b>TCA<br>9535</b><div><strong>16-bit I²C expander</strong><span>ADDR 0x20–0x27 · INT → GPIO57</span></div></div>
+      <div class="exp-head"><b>TCA<br>9555</b><div><strong>16-bit I²C expander</strong><span>P00–P07 / P10–P17</span></div></div>
       <div class="exp-grid" id="exp-grid"></div>
       <div class="exp-note">拨轮 A/B/S 走 INT 读取；1 ms 全量读写在 400 kHz 下约 0.21 ms。快速旋转若丢步，把 A/B 移回 GPIO5/42。</div>
-    </div>
-    <div class="exp-card">
-      <div class="exp-head"><b>BUS</b><div><strong>与 MPU6050 共用 I²C1</strong><span>SDA 53 · SCL 54 · 400 kHz</span></div></div>
-      <div class="exp-note" style="border-color:var(--blue)">
-        P00 返回键 · P01 CHG · P02 PG · P03 LCD RST · P04 触摸 RST · P05–P07 拨轮 A/B/S · P10 LED · P11/P12 预留按钮 · P13–P15 可选检测 · P16/P17 空闲。
-      </div>
-      <div class="exp-note">
-        P03/P04 是输出，扩展器未初始化时默认输入；给 LCD/触摸复位加 RC 或下拉，保证上电保持复位。
-      </div>
+      <div class="exp-note">P03/P04 是输出，扩展器未初始化时默认输入；给 LCD/触摸复位加 RC 或下拉，保证上电保持复位。</div>
     </div>
   </div>
 </section>
@@ -335,7 +360,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
     <div class="card"><span class="tag ok">PASS</span><h3>双烧录路径</h3><p>UART0 58/59 → CH343P；HUSB 专用 40/41 → ROM USB-OTG。两条路径互不占 GPIO，可互为备份。</p></div>
     <div class="card"><span class="tag ok">PASS</span><h3>电源键</h3><p>GPIO6 内部上拉，是 LP 脚可唤醒；GPIO7 作为 PWR_HOLD 控制负载开关，短按休眠、长按关机。</p></div>
     <div class="card"><span class="tag warn">WARN</span><h3>Strap 脚</h3><p>GPIO36（D15）与 GPIO40（PCLK）是 strap 敏感脚；37/38/39/60 是剩余脚，不能当普通安全余量。</p></div>
-    <div class="card"><span class="tag warn">WARN</span><h3>扩展器时序</h3><p>拨轮在 TCA9535 上，1 ms 轮询可行但快速旋转可能丢步；用 INT 读取，实测丢步则把 A/B 移回 GPIO5/42。</p></div>
+    <div class="card"><span class="tag warn">WARN</span><h3>扩展器时序</h3><p>拨轮在 TCA9555 上，1 ms 轮询可行但快速旋转可能丢步；用 INT 读取，实测丢步则把 A/B 移回 GPIO5/42。</p></div>
     <div class="card"><span class="tag info">NOTE</span><h3>HUSB 40/41</h3><p>HUSB 是模块专用 USB_DP/DM，不是 GPIO40/41；GPIO40 是 LCD PCLK，GPIO41 未引出。</p></div>
   </div>
 </section>
@@ -404,11 +429,11 @@ const PINS = [
   {n:50,label:"I2S DIN",func:"I2S0 SD_IN",status:"assigned",note:"I2S 外部音频输入；GPIO matrix"},
   {n:51,label:"UART TX",func:"UART1 TX",status:"assigned",note:"对外设备通信"},
   {n:52,label:"UART RX",func:"UART1 RX",status:"assigned",note:"对外设备通信"},
-  {n:53,label:"I2C SDA",func:"I2C1 SDA",status:"assigned",note:"MPU6050 + TCA9535；需要上拉"},
-  {n:54,label:"I2C SCL",func:"I2C1 SCL",status:"assigned",note:"MPU6050 + TCA9535；需要上拉"},
+  {n:53,label:"I2C SDA",func:"I2C1 SDA",status:"assigned",note:"MPU6050 + TCA9555；需要上拉"},
+  {n:54,label:"I2C SCL",func:"I2C1 SCL",status:"assigned",note:"MPU6050 + TCA9555；需要上拉"},
   {n:55,label:"BL PWM",func:"LEDC PWM",status:"assigned",note:"屏幕背光 PWM"},
   {n:56,label:"SPARE",func:"GPIO56",status:"spare",note:"空闲；可作拨轮 A/B 备用脚"},
-  {n:57,label:"EXP INT",func:"GPIO57",status:"assigned",note:"TCA9535 开漏中断输入"},
+  {n:57,label:"EXP INT",func:"GPIO57",status:"assigned",note:"TCA9555 开漏中断输入"},
   {n:58,label:"UART0 TX",func:"UART0 TXD",status:"assigned",note:"→ CH343P RXD；烧录/日志"},
   {n:59,label:"UART0 RX",func:"UART0 RXD",status:"assigned",note:"← CH343P TXD；烧录/日志"},
   {n:60,label:"SPARE",func:"GPIO60 / boot strap",status:"spare",strap:true,note:"空闲；boot strap，保持高/勿强拉"},
@@ -426,6 +451,7 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
 const statusText = {assigned:"已分配",spare:"空闲",reserved:"保留/NC"};
 const MOVE_TEXT = {M:"GPIO matrix 可改位置",F:"固定 IOMUX/专用",G:"普通 GPIO 可换脚",S:"Strap 固定/受限",D:"专用引脚",X:"内部/NC"};
+const MOVE_CN = {M:"可矩阵",F:"固定",G:"普通",S:"Strap",D:"专用",X:"扩展"};
 function moveTag(n){
   if(n===null) return 'D';
   if([0,1,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,33,34,35,36,40,43,44,45,47,58,59].includes(n)) return 'F';
@@ -438,7 +464,7 @@ function moveTag(n){
 let selected = 6, selectedDedicated = null, filter = "all", query = "";
 
 function renderSvg(){
-  const bx=300, by=180, bw=440, bh=440;
+  const bx=280, by=190, bw=440, bh=440;
   let out = `<rect class="chip-body" x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="10"/>
   <rect class="chip-inner" x="${bx+14}" y="${by+14}" width="${bw-28}" height="${bh-28}" rx="6"/>
   <text class="chip-title" x="${bx+bw/2}" y="${by+bh/2-8}">WT0132S31-S1</text>
@@ -451,13 +477,13 @@ function renderSvg(){
     const mapped=s.gpio!==null;
     const attrs = mapped ? `data-n="${s.gpio}" tabindex="0"` : `data-sp="${s.pin}" tabindex="0"`;
     const bodyEdge = side==='left'?bx:bx+bw;
-    const wireStart = side==='left'?185:bodyEdge;
-    const wireEnd = side==='left'?bodyEdge:860;
+    const wireStart = side==='left'?170:bodyEdge;
+    const wireEnd = side==='left'?bodyEdge:830;
     const nodeX = bodyEdge;
     const numX = side==='left'?bodyEdge-8:bodyEdge+8;
-    const nameX = side==='left'?20:bodyEdge+40;
-    const labelX = side==='left'?118:860;
-    const anchor = 'start';
+    const nameX = side==='left'?18:982;
+    const labelX = side==='left'?116:884;
+    const anchor = side==='left'?'start':'end';
     out += `<g class="pin ${s.status} ${s.strap?'strap':''} ${!mapped?'dedicated':''} ${(mapped&&s.gpio===selected)||(!mapped&&s.pin===selectedDedicated)?'selected':''}" ${attrs}>
       <title>symbol pin ${s.pin} · ${esc(s.name)}${mapped?' · GPIO'+s.gpio:''}</title>
       <line class="wire" x1="${wireStart}" y1="${y}" x2="${wireEnd}" y2="${y}"/>
@@ -467,12 +493,12 @@ function renderSvg(){
       <text class="lab" x="${labelX}" y="${y-6}" text-anchor="${anchor}" style="fill:${s.status==='spare'?'#5dd39e':s.status==='reserved'?'#61708a':'#b8c6df'}"><tspan class="mtag ${moveTag(s.gpio)}">${moveTag(s.gpio)}</tspan> ${esc(s.label)}</text>
     </g>`;
   };
-  left.forEach((s,i)=>drawSide(s,'left',205+i*25));
-  right.forEach((s,i)=>drawSide(s,'right',205+i*25));
+  left.forEach((s,i)=>drawSide(s,'left',230+i*24));
+  right.forEach((s,i)=>drawSide(s,'right',230+i*24));
   const drawTB=(s,side)=>{
-    const px = side==='bottom' ? 340+(s.pin-17)*24 : 340+(s.pin-49)*24;
+    const px = side==='bottom' ? 320+(s.pin-17)*24 : 320+(s.pin-49)*24;
     const yEdge = side==='bottom'?by+bh:by;
-    const yStub = side==='bottom'?yEdge+100:yEdge-60;
+    const yStub = side==='bottom'?yEdge+110:yEdge-110;
     const mapped=s.gpio!==null;
     const attrs=mapped?`data-n="${s.gpio}" tabindex="0"`:`data-sp="${s.pin}" tabindex="0"`;
     const labelY = side==='bottom'?yStub+15:yStub-15;
@@ -627,9 +653,9 @@ const NETS = [
   {g:"外部 UART1", cls:"touch", rows:[
     ["GPIO51","UART1_TX","外部设备 · RX","3.3V 电平"],["GPIO52","UART1_RX","外部设备 · TX","3.3V 电平"]
   ]},
-  {g:"I2C1 / MPU6050 + TCA9535", cls:"audio", rows:[
+  {g:"I2C1 / MPU6050 + TCA9555", cls:"audio", rows:[
     ["GPIO53","I2C1_SDA","MPU + TCA · SDA","! 共用总线/上拉"],["GPIO54","I2C1_SCL","MPU + TCA · SCL","! 共用总线/上拉"],
-    ["GPIO57","EXP_INT","TCA9535 · INT","! 开漏中断"]
+    ["GPIO57","EXP_INT","TCA9555 · INT","! 开漏中断"]
   ]},
   {g:"USB / 烧录", cls:"usb", rows:[
     ["GPIO58","UART0_TX","CH343P · RXD","烧录/日志"],["GPIO59","UART0_RX","CH343P · TXD","烧录/日志"],
@@ -641,7 +667,7 @@ const NETS = [
     ["GPIO47","BAT_ADC","电池分压","! ≤3.3V"],["TCA P01","CHG","充电器 · CHG","开漏输入"],
     ["TCA P02","PG","充电器 · PG","开漏输入"]
   ]},
-  {g:"TCA9535 低速 IO", cls:"touch", rows:[
+  {g:"TCA9555 低速 IO", cls:"touch", rows:[
     ["TCA P00","BACK","返回键","输入"],["TCA P05","ENC_A","拨轮 · A","! 快速旋转丢步风险"],
     ["TCA P06","ENC_B","拨轮 · B","! 快速旋转丢步风险"],["TCA P07","ENC_S","拨轮 · S","输入"],
     ["TCA P10","LED","普通 LED","输出"],["TCA P11","BTN1","预留按钮 1","输入"],
@@ -689,12 +715,12 @@ const CARD_DEFS = [
   {side:"left",title:"触摸",sub:"I2C0 + INT",group:"触摸 / TOUCH"},
   {side:"left",title:"RTC",sub:"32.768 kHz",group:"RTC 32.768 kHz"},
   {side:"left",title:"电源 / 电池",sub:"KEY + HOLD + ADC",group:"电源 / 电池"},
-  {side:"right",title:"I2C1 / MPU + TCA",sub:"共享总线",group:"I2C1 / MPU6050 + TCA9535"},
+  {side:"right",title:"I2C1 / MPU + TCA",sub:"共享总线",group:"I2C1 / MPU6050 + TCA9555"},
   {side:"right",title:"SD 卡",sub:"4-bit SDIO",group:"SD 卡 / SDIO slot0"},
   {side:"right",title:"I2S",sub:"192k/24",group:"I2S 音频输入"},
   {side:"right",title:"UART1",sub:"外部设备",group:"外部 UART1"},
   {side:"right",title:"USB / 烧录",sub:"双路径",group:"USB / 烧录"},
-  {side:"right",title:"TCA9535",sub:"16-bit 低速 IO",group:"TCA9535 低速 IO"},
+  {side:"right",title:"TCA9555",sub:"16-bit 低速 IO",group:"TCA9555 低速 IO"},
   {side:"right",title:"专用 / Dedicated",sub:"EN / USB / 电源 / ANT",group:null,dedicated:true}
 ];
 let activeCard=0;
@@ -709,7 +735,7 @@ function renderCards(idx=activeCard){
   const chip={x:100,y:280,w:420,h:420};
   const cardX=650;
   const gpios=new Set(); rows.forEach(r=>{if(/^GPIO\d+$/.test(r[0])) gpios.add(+r[0].slice(4));});
-  if(card.group==='TCA9535 低速 IO'){[53,54,57].forEach(g=>gpios.add(g));}
+  if(card.group==='TCA9555 低速 IO'){[53,54,57].forEach(g=>gpios.add(g));}
   const dedicatedPins=card.dedicated?new Set([1,28,29,30,31,33,34,62,63,64]):new Set();
   const pos=(s)=>{
     if(s.side==='left'){const y=300+(s.pin-1)*22; return {x:chip.x,y,stubX:60,stubY:y};}
@@ -743,16 +769,21 @@ function renderCards(idx=activeCard){
     <rect class="head" x="${cardX}" y="${cardTop}" width="${cardW}" height="${headH}" rx="10"/>
     <text class="t" x="${cardX+14}" y="${cardTop+19}">${esc(card.title)}</text>
     <text class="sub" x="${cardX+cardW-14}" y="${cardTop+19}" text-anchor="end">${esc(card.sub)}</text>
-    <text class="sub" x="${cardX+14}" y="${cardTop+45}">${card.dedicated?'专用脚':card.group==='TCA9535 低速 IO'?'扩展脚':'GPIO'}</text>
-    <text class="sub" x="${cardX+96}" y="${cardTop+45}">NET</text>
-    <text class="sub" x="${cardX+230}" y="${cardTop+45}">外设目标</text>
+    <text class="sub" x="${cardX+14}" y="${cardTop+45}">${card.dedicated?'专用脚':card.group==='TCA9555 低速 IO'?'扩展脚':'GPIO'}</text>
+    <text class="sub" x="${cardX+96}" y="${cardTop+45}">位置</text>
+    <text class="sub" x="${cardX+190}" y="${cardTop+45}">NET</text>
+    <text class="sub" x="${cardX+310}" y="${cardTop+45}">外设目标</text>
     <text class="sub" x="${cardX+cardW-14}" y="${cardTop+45}" text-anchor="end">注意</text>`;
   rows.forEach((r,i)=>{
     const y=cardTop+62+i*rowH;
+    const isGpio=/^GPIO\d+$/.test(r[0]); const isTca=r[0].startsWith('TCA');
+    const tag=isGpio?moveTag(+r[0].slice(4)):(isTca?'X':'D');
+    const posText=isGpio?`${tag} ${MOVE_CN[tag]}`:(isTca?'扩展':'D 专用');
     out += `<line class="rowline" x1="${cardX+10}" y1="${y+8}" x2="${cardX+cardW-10}" y2="${y+8}"/>
-      <text class="l" x="${cardX+14}" y="${y}">${esc(r[0])}${/^GPIO\d+$/.test(r[0])?` <tspan class="mtag ${moveTag(+r[0].slice(4))}">${moveTag(+r[0].slice(4))}</tspan>`:card.dedicated?' <tspan class="mtag D">D</tspan>':''}</text>
-      <text class="net" x="${cardX+96}" y="${y}">${esc(r[1])}</text>
-      <text class="l" x="${cardX+230}" y="${y}">${esc(r[2])}</text>
+      <text class="l" x="${cardX+14}" y="${y}">${esc(r[0])}</text>
+      <text class="l" x="${cardX+96}" y="${y}"><tspan class="mtag ${tag}">${tag}</tspan> ${esc(posText.replace(tag+' ',''))}</text>
+      <text class="net" x="${cardX+190}" y="${y}">${esc(r[1])}</text>
+      <text class="l" x="${cardX+310}" y="${y}">${esc(r[2])}</text>
       <text class="w" x="${cardX+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
   });
   svg.setAttribute('viewBox',`0 0 ${W} 820`);
