@@ -233,6 +233,7 @@ tr.dim{display:none}
 .badge.spare{color:var(--green);border-color:rgba(93,211,158,.3)}
 .badge.reserved{color:var(--red);border-color:rgba(255,123,114,.25)}
 .badge.strap{color:var(--gold);border-color:rgba(242,193,78,.3)}
+.badge.dedicated{color:var(--violet);border-color:rgba(182,146,246,.35)}
 footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;color:var(--muted2);font-size:9.5px;line-height:1.8}
 @media(max-width:900px){
   .hero{grid-template-columns:1fr;gap:20px}
@@ -366,9 +367,20 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 </section>
 
 <section class="section" id="table">
-  <div class="sec-head"><span class="sec-num">05 / TABLE</span><h2>全部引脚</h2><p>62 个编号，包含 Flash/NC</p></div>
-  <div class="toolbar"><input id="table-search" class="search" placeholder="筛选 GPIO / 功能 / 备注…"></div>
-  <div class="table-wrap"><table><thead><tr><th>GPIO</th><th>状态</th><th>矩阵</th><th>分配</th><th>备注</th></tr></thead><tbody id="pin-table"></tbody></table></div>
+  <div class="sec-head"><span class="sec-num">05 / TABLE</span><h2>全部引脚</h2><p>62 GPIO + 专用脚 · 可按类型筛选</p></div>
+  <div class="toolbar" id="table-filters">
+    <button data-tf="all" class="on">全部</button>
+    <button data-tf="assigned">已分配</button>
+    <button data-tf="spare">空闲</button>
+    <button data-tf="reserved">保留</button>
+    <button data-tf="M">M 可矩阵</button>
+    <button data-tf="F">F 固定</button>
+    <button data-tf="G">G 普通</button>
+    <button data-tf="S">S Strap</button>
+    <button data-tf="D">D 专用</button>
+    <input id="table-search" class="search" placeholder="筛选 GPIO / 功能 / 备注…">
+  </div>
+  <div class="table-wrap"><table><thead><tr><th>引脚</th><th>状态</th><th>矩阵</th><th>分配</th><th>备注</th></tr></thead><tbody id="pin-table"></tbody></table></div>
 </section>
 
 <footer>ESP32-S31 圆形副机 · 方案文档见 <a href="companion-board-plan.md">companion-board-plan.md</a> · HUSB 40/41 专用，EN 专用复位。</footer>
@@ -508,7 +520,8 @@ function renderSvg(){
       <line class="wire" x1="${px}" y1="${yEdge}" x2="${px}" y2="${yStub}"/>
       <circle class="node" cx="${px}" cy="${yEdge}" r="3.2"/>
       <text class="num" x="${px}" y="${side==='bottom'?yEdge+15:yEdge-9}" text-anchor="middle">${s.pin}</text>
-      <text class="lab" x="${px+8}" y="${labelY}" transform="rotate(${rot} ${px+8} ${labelY})" text-anchor="start">${esc(s.name)} ${moveTag(s.gpio)}</text>
+      <text class="lab" x="${px-6}" y="${labelY}" transform="rotate(${rot} ${px-6} ${labelY})" text-anchor="start">${esc(s.name)}</text>
+      <text class="lab" x="${px+8}" y="${labelY}" transform="rotate(${rot} ${px+8} ${labelY})" text-anchor="start" style="fill:${s.status==='spare'?'#5dd39e':s.status==='dedicated'?'#c7b3fa':'#b8c6df'}"><tspan class="mtag ${moveTag(s.gpio)}">${moveTag(s.gpio)}</tspan> ${esc(s.label)}</text>
     </g>`;
   };
   bottom.forEach(s=>drawTB(s,'bottom'));
@@ -565,6 +578,18 @@ const DEDICATED = {
   63:{name:'GND',func:'电源地',note:'模块地'},
   64:{name:'GND',func:'电源地',note:'模块地'}
 };
+const DEDICATED_TABLE = [
+  {pin:1,id:'EN',label:'RST',note:'专用复位，低有效，内部上拉；不是 GPIO'},
+  {pin:28,id:'3V3',label:'电源',note:'模块 3.3V 电源脚；不要当 GPIO'},
+  {pin:29,id:'GND',label:'地',note:'模块地'},
+  {pin:30,id:'3V3',label:'电源',note:'模块 3.3V 电源脚；不要当 GPIO'},
+  {pin:31,id:'GND',label:'地',note:'模块地'},
+  {pin:33,id:'USB_DP',label:'HUSB D+',note:'产品 USB OTG D+；专用 PHY 引脚，不占 GPIO'},
+  {pin:34,id:'USB_DM',label:'HUSB D-',note:'产品 USB OTG D-；专用 PHY 引脚，不占 GPIO'},
+  {pin:62,id:'ANT',label:'天线',note:'RF 天线脚；不要接普通 GPIO'},
+  {pin:63,id:'GND',label:'地',note:'模块地'},
+  {pin:64,id:'GND',label:'地',note:'模块地'}
+];
 function selectDedicated(pin){
   selected= -1; selectedDedicated=pin;
   const s=SYMBOL.find(x=>x.pin===pin); const d=DEDICATED[pin];
@@ -588,12 +613,19 @@ function renderGrid(){
 function renderExp(){
   $('#exp-grid').innerHTML=EXP.map(([p,f,d])=>`<div class="exp-pin ${f==='空闲'?'free':''}"><b>${p}</b><span>${esc(f)}</span><em>${d}</em></div>`).join('');
 }
+let tableFilter="all", tableQuery="";
 function renderTable(){
-  $('#pin-table').innerHTML=PINS.map(p=>{
+  const rows = PINS.map(p=>{
     const cls = p.status==='spare' && !p.strap ? 'spare' : p.strap ? 'strap' : p.status;
-    return `<tr data-n="${p.n}" class="${p.status} ${p.strap?'strap':''}"><td class="gpio">GPIO${p.n}</td><td><span class="badge ${cls}">${p.strap?'STRAP':statusText[p.status]}</span></td><td><span class="badge move"><b class="mtag ${moveTag(p.n)}">${moveTag(p.n)}</b> ${MOVE_TEXT[moveTag(p.n)]}</span></td><td class="func">${esc(p.label)}</td><td class="note">${esc(p.note)}</td></tr>`;
-  }).join('');
-  document.querySelectorAll('#pin-table tr').forEach(tr=>tr.addEventListener('click',()=>selectPin(+tr.dataset.n)));
+    const tag = moveTag(p.n);
+    return `<tr data-n="${p.n}" data-status="${p.status}" data-move="${tag}" class="${p.status} ${p.strap?'strap':''}"><td class="gpio">GPIO${p.n}</td><td><span class="badge ${cls}">${p.strap?'STRAP':statusText[p.status]}</span></td><td><span class="badge move"><b class="mtag ${tag}">${tag}</b> ${MOVE_TEXT[tag]}</span></td><td class="func">${esc(p.label)}</td><td class="note">${esc(p.note)}</td></tr>`;
+  }).concat(DEDICATED_TABLE.map(d=>`<tr data-sp="${d.pin}" data-status="dedicated" data-move="D"><td class="gpio">${esc(d.id)} · ${d.pin}</td><td><span class="badge dedicated">专用</span></td><td><span class="badge move"><b class="mtag D">D</b> 专用引脚</span></td><td class="func">${esc(d.label)}</td><td class="note">${esc(d.note)}</td></tr>`)).join('');
+  $('#pin-table').innerHTML=rows;
+  document.querySelectorAll('#pin-table tr').forEach(tr=>{
+    if(tr.dataset.sp) tr.addEventListener('click',()=>selectDedicated(+tr.dataset.sp));
+    else tr.addEventListener('click',()=>selectPin(+tr.dataset.n));
+  });
+  filterTable();
 }
 function applyFilter(){
   document.querySelectorAll('#chip-svg .pin[data-n]').forEach(g=>{
@@ -606,19 +638,20 @@ function applyFilter(){
     const ok = filter==='all' || (filter==='strap'?p.strap:p.status===filter);
     b.classList.toggle('dim',!ok);
   });
+}
+function filterTable(){
   document.querySelectorAll('#pin-table tr').forEach(tr=>{
-    const p=PINS[+tr.dataset.n];
-    const okF = filter==='all' || (filter==='strap'?p.strap:p.status===filter);
-    const q=query.trim().toLowerCase();
-    const okQ = !q || (`gpio${p.n} ${p.label} ${p.func} ${p.note}`).toLowerCase().includes(q);
+    const st=tr.dataset.status||'', mv=tr.dataset.move||'';
+    const okF = tableFilter==='all' || (['assigned','spare','reserved','dedicated'].includes(tableFilter) ? st===tableFilter : mv===tableFilter);
+    const q=tableQuery.trim().toLowerCase();
+    const okQ = !q || tr.innerText.toLowerCase().includes(q);
     tr.classList.toggle('dim',!(okF&&okQ));
   });
 }
-document.querySelectorAll('.toolbar button[data-f]').forEach(b=>b.addEventListener('click',()=>{
-  filter=b.dataset.f; document.querySelectorAll('.toolbar button[data-f]').forEach(x=>x.classList.toggle('on',x===b)); applyFilter();
+document.querySelectorAll('#table-filters button[data-tf]').forEach(b=>b.addEventListener('click',()=>{
+  tableFilter=b.dataset.tf; document.querySelectorAll('#table-filters button[data-tf]').forEach(x=>x.classList.toggle('on',x===b)); filterTable();
 }));
-$('#search').addEventListener('input',e=>{query=e.target.value;applyFilter();});
-$('#table-search').addEventListener('input',e=>{query=e.target.value;applyFilter();});
+$('#table-search').addEventListener('input',e=>{tableQuery=e.target.value;filterTable();});
 
 const NETS = [
   {g:"RGB565 屏幕 / FPC", cls:"rgb", rows:[
