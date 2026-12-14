@@ -514,30 +514,19 @@ function renderSvg(){
     const yStub = side==='bottom'?yEdge+110:yEdge-110;
     const mapped=s.gpio!==null;
     const attrs=mapped?`data-n="${s.gpio}" tabindex="0"`:`data-sp="${s.pin}" tabindex="0"`;
+    const labelY = side==='bottom'?yStub+10:yStub-10;
+    const rot = side==='bottom'?90:-90;
     out += `<g class="pin ${s.status} ${s.strap?'strap':''} ${!mapped?'dedicated':''} ${(mapped&&s.gpio===selected)||(!mapped&&s.pin===selectedDedicated)?'selected':''}" ${attrs}>
       <title>symbol pin ${s.pin} · ${esc(s.name)}${mapped?' · GPIO'+s.gpio:''}</title>
       <line class="wire" x1="${px}" y1="${yEdge}" x2="${px}" y2="${yStub}"/>
       <circle class="node" cx="${px}" cy="${yEdge}" r="3.2"/>
       <text class="num" x="${px}" y="${side==='bottom'?yEdge+15:yEdge-9}" text-anchor="middle">${s.pin}</text>
+      <text class="lab" x="${px-6}" y="${labelY}" transform="rotate(${rot} ${px-6} ${labelY})" text-anchor="start">${esc(s.name)}</text>
+      <text class="lab" x="${px+8}" y="${labelY}" transform="rotate(${rot} ${px+8} ${labelY})" text-anchor="start" style="fill:${s.status==='spare'?'#5dd39e':s.status==='dedicated'?'#c7b3fa':'#b8c6df'}"><tspan class="mtag ${moveTag(s.gpio)}">${moveTag(s.gpio)}</tspan> ${esc(s.label)}</text>
     </g>`;
   };
   bottom.forEach(s=>drawTB(s,'bottom'));
   top.forEach(s=>drawTB(s,'top'));
-  const drawPanel=(pins,baseY)=>{
-    const cols=[pins.slice(0,8),pins.slice(8)];
-    cols.forEach((col,ci)=>{
-      const x0=280+ci*220;
-      out += `<line class="panel-sep" x1="${x0+6}" y1="${baseY+4}" x2="${x0+214}" y2="${baseY+4}"/>`;
-      col.forEach((s,ri)=>{
-        const y=baseY+20+ri*17; const tag=moveTag(s.gpio);
-        out += `<text class="num" x="${x0+4}" y="${y}" text-anchor="start">${s.pin}</text>
-          <text class="lab" x="${x0+34}" y="${y}" text-anchor="start">${esc(s.name)}</text>
-          <text class="lab" x="${x0+94}" y="${y}" text-anchor="start" style="fill:${s.status==='spare'?'#5dd39e':s.status==='dedicated'?'#c7b3fa':'#b8c6df'}"><tspan class="mtag ${tag}">${tag}</tspan> ${esc(s.label)}</text>`;
-      });
-    });
-  };
-  drawPanel(top,0);
-  drawPanel(bottom,812);
   $('#chip-svg').innerHTML=out;
   document.querySelectorAll('#chip-svg .pin[data-n]').forEach(g=>{
     g.addEventListener('click',()=>selectPin(+g.dataset.n));
