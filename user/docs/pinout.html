@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ESP32-S31 Pin Map</title>
+<title>ESP32-S31 圆形副机引脚图</title>
 <style>
 :root{
   --bg:#05070d; --bg2:#080d18; --panel:#0b1220; --panel2:#101a2d;
-  --line:rgba(122,154,214,.17); --line-strong:rgba(142,178,242,.3);
+  --line:rgba(122,154,214,.17); --line-strong:rgba(142,178,242,.30);
   --text:#e8eef9; --muted:#8b9bb8; --muted2:#61708a;
   --gold:#f2c14e; --blue:#6ea8fe; --green:#5dd39e; --red:#ff7b72;
-  --violet:#b692f6; --cyan:#56d4dd; --orange:#ffa657; --pink:#f08cbc;
+  --violet:#b692f6; --cyan:#56d4dd; --orange:#ffa657;
   --serif:ui-serif,Georgia,"Times New Roman",serif;
   --sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
@@ -18,462 +18,395 @@
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);-webkit-font-smoothing:antialiased}
-body::before{
-  content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;
-  background:
-    radial-gradient(circle at 16% -8%,rgba(80,125,255,.20),transparent 42%),
-    radial-gradient(circle at 86% 4%,rgba(242,193,78,.09),transparent 38%),
-    radial-gradient(circle at 50% 96%,rgba(93,211,158,.05),transparent 42%),
-    linear-gradient(180deg,#060a13 0%,#05070d 55%,#070b13 100%);
-}
-body::after{
-  content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:.55;
-  background-image:
-    linear-gradient(rgba(130,165,230,.055) 1px,transparent 1px),
-    linear-gradient(90deg,rgba(130,165,230,.055) 1px,transparent 1px);
-  background-size:32px 32px;
-  mask-image:radial-gradient(ellipse at 50% 25%,#000 10%,transparent 78%);
-}
-.wrap{max-width:1180px;margin:0 auto;padding:0 28px}
+body:before{content:"";position:fixed;inset:0;pointer-events:none;background:
+  linear-gradient(rgba(110,168,254,.028) 1px,transparent 1px),
+  linear-gradient(90deg,rgba(110,168,254,.028) 1px,transparent 1px);
+  background-size:32px 32px,32px 32px;mask-image:radial-gradient(ellipse at 50% 20%,#000 20%,transparent 78%)}
 a{color:var(--blue);text-decoration:none}
-.mono{font-family:var(--mono)}
-
-.hero{padding:78px 0 54px}
-.hero-grid{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(280px,.88fr);gap:42px;align-items:center}
-.eyebrow{font:10px/1.2 var(--mono);letter-spacing:.16em;color:var(--muted);text-transform:uppercase;display:flex;align-items:center;gap:9px}
-.eyebrow .dot{width:6px;height:6px;border-radius:50%;background:var(--gold);box-shadow:0 0 14px var(--gold)}
-h1{font:600 clamp(44px,6vw,76px)/.98 var(--serif);letter-spacing:-.035em;margin:18px 0 20px}
-h1 em{color:var(--gold);font-style:italic}
-.lede{max-width:650px;color:var(--muted);font-size:14px;line-height:1.75;margin:0}
-.lede b{color:var(--text);font-weight:600}
-.hero-art{width:100%;height:auto;display:block;filter:drop-shadow(0 0 30px rgba(80,125,255,.1))}
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;margin-top:34px;border-top:1px solid var(--line)}
-.stat{padding:16px 14px 0 0}
-.stat b{display:block;font:600 25px/1.1 var(--serif);letter-spacing:-.02em}
-.stat span{display:block;color:var(--muted2);font-size:10px;line-height:1.4;margin-top:6px}
-.stat .accent{color:var(--gold)}
-.stat .ok{color:var(--green)}
-
-.section{padding:66px 0 0}
-.section-head{display:grid;grid-template-columns:44px minmax(0,1fr);gap:14px;align-items:start;margin-bottom:22px}
-.fig{font:10px/1.4 var(--mono);color:var(--gold);letter-spacing:.12em;padding-top:7px}
-.section-head h2{font:500 30px/1.15 var(--serif);letter-spacing:-.02em;margin:0}
-.section-head p{grid-column:2;margin:7px 0 0;color:var(--muted);font-size:12px;line-height:1.65;max-width:760px}
-
-.filters{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 14px 58px}
-.filter{border:1px solid var(--line);background:transparent;color:var(--muted);font:10px/1 var(--mono);padding:8px 10px;border-radius:5px;cursor:pointer;transition:.18s}
-.filter:hover{color:var(--text);border-color:var(--line-strong)}
-.filter.active{color:#111;background:var(--gold);border-color:var(--gold)}
-.filter[data-filter="free"]{color:var(--green);border-color:rgba(93,211,158,.35)}
-.filter[data-filter="used"]{color:var(--gold);border-color:rgba(242,193,78,.35)}
-.filter[data-filter="reserved"]{color:var(--red);border-color:rgba(255,123,114,.35)}
-.filter.active[data-filter="free"],.filter.active[data-filter="used"],.filter.active[data-filter="reserved"]{color:#08101c}
-
-.stage{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;align-items:start}
-.board-wrap{border:1px solid var(--line);border-radius:14px;background:linear-gradient(180deg,rgba(13,21,37,.9),rgba(8,13,24,.92));padding:14px;overflow:hidden;position:relative}
-.board-wrap::before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(circle at 50% 40%,rgba(80,125,255,.08),transparent 55%)}
-.chip-svg{width:100%;height:auto;display:block;position:relative}
-.pin-grid{display:none;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-.pin-grid .pgrid-pin{border:1px solid var(--line);background:rgba(12,20,35,.8);border-radius:7px;padding:7px 6px;min-height:54px;cursor:pointer;text-align:left;color:var(--text);position:relative;overflow:hidden}
-.pin-grid .pgrid-pin::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--green)}
-.pin-grid .pgrid-pin.used::before{background:var(--gold)}
-.pin-grid .pgrid-pin.reserved::before{background:var(--red)}
-.pin-grid .pgrid-pin b{font:600 12px/1 var(--mono);display:block}
-.pin-grid .pgrid-pin span{display:block;color:var(--muted);font-size:8px;line-height:1.3;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pin-grid .pgrid-pin.dim,.chip-svg .pin.dim{opacity:.16;filter:saturate(.2)}
-
-.inspector{border:1px solid var(--line-strong);border-radius:14px;background:linear-gradient(180deg,rgba(15,25,44,.96),rgba(9,15,28,.96));padding:22px;position:sticky;top:20px;min-height:430px}
-.insp-kicker{font:9px/1.2 var(--mono);letter-spacing:.16em;color:var(--muted2);text-transform:uppercase}
-.insp-title{display:flex;align-items:center;gap:13px;margin:10px 0 12px}
-.insp-num{width:55px;height:55px;border:1px solid var(--line-strong);border-radius:50%;display:grid;place-items:center;font:600 21px/1 var(--mono);color:var(--gold);flex:none;box-shadow:inset 0 0 20px rgba(242,193,78,.06)}
-.insp-title h3{margin:0;font:500 24px/1.1 var(--serif)}
-.insp-title .badge{display:inline-block;margin-top:6px}
-.badge{font:9px/1 var(--mono);border:1px solid var(--line);border-radius:4px;padding:4px 6px;color:var(--muted);letter-spacing:.04em}
-.badge.free{color:var(--green);border-color:rgba(93,211,158,.35)}
-.badge.used{color:var(--gold);border-color:rgba(242,193,78,.35)}
-.badge.reserved{color:var(--red);border-color:rgba(255,123,114,.35)}
-.insp-note{color:var(--muted);font-size:12px;line-height:1.7;margin:12px 0 16px}
-.insp-tags{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:18px}
-.tag{font:8.5px/1 var(--mono);letter-spacing:.03em;border:1px solid var(--line);border-radius:4px;padding:4px 5px;color:var(--muted)}
-.tag.LCD{color:var(--blue);border-color:rgba(110,168,254,.35)}
-.tag.SD0,.tag.SD1,.tag.SPI2{color:var(--violet);border-color:rgba(182,146,246,.35)}
-.tag.ADC1,.tag.ADC2{color:var(--cyan);border-color:rgba(86,212,221,.35)}
-.tag.TOUCH{color:var(--pink);border-color:rgba(240,140,188,.35)}
-.tag.BOOT,.tag.JTAG,.tag.JTAG_SEL{color:var(--orange);border-color:rgba(255,166,87,.35)}
-.tag.LED,.tag.USB,.tag.USBJTAG{color:var(--gold);border-color:rgba(242,193,78,.35)}
-.tag.FLASH,.tag.未引出{color:var(--red);border-color:rgba(255,123,114,.35)}
-.inspector h4{font:10px/1 var(--mono);letter-spacing:.12em;color:var(--muted2);text-transform:uppercase;margin:18px 0 8px}
-.func-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
-.func-list li{font:10px/1.45 var(--mono);color:var(--muted);padding-left:13px;position:relative}
-.func-list li::before{content:"";position:absolute;left:0;top:5px;width:5px;height:5px;border:1px solid var(--line-strong);border-radius:50%}
-.insp-callout{margin-top:18px;padding:11px;border-left:2px solid var(--gold);background:rgba(242,193,78,.045);color:var(--muted);font-size:11px;line-height:1.65}
-
-.board-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.board-card{border:1px solid var(--line);border-radius:12px;background:rgba(10,17,30,.75);padding:17px}
-.card-k{font:9px/1.3 var(--mono);letter-spacing:.12em;color:var(--muted2);text-transform:uppercase}
-.board-card h3{font:500 18px/1.2 var(--serif);margin:7px 0 8px}
-.board-card p{color:var(--muted);font-size:11px;line-height:1.65;margin:0 0 12px}
-.chips{display:flex;flex-wrap:wrap;gap:5px}
-.minichip{border:1px solid var(--line);background:rgba(14,23,40,.7);color:var(--muted);border-radius:5px;padding:5px 7px;font:9px/1 var(--mono);cursor:pointer;display:inline-flex;gap:4px;align-items:center}
-.minichip b{color:var(--text);font-weight:600}
-.minichip.free{border-color:rgba(93,211,158,.25)}
-.minichip.used{border-color:rgba(242,193,78,.35)}
-.minichip.reserved{border-color:rgba(255,123,114,.35)}
-.minichip:hover{border-color:var(--line-strong);color:var(--text)}
-
-.rule-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.rule{border:1px solid var(--line);border-radius:12px;padding:17px;background:rgba(10,17,30,.7)}
-.rule h3{font:500 17px/1.25 var(--serif);margin:0 0 7px}
-.rule p{color:var(--muted);font-size:11px;line-height:1.65;margin:0 0 12px}
-.rule .warn{color:var(--red)}
-.rule .ok{color:var(--green)}
-.rule .accent{color:var(--blue)}
-
-.table-tools{display:flex;gap:8px;margin:0 0 10px 58px}
-.search{flex:1;max-width:360px;border:1px solid var(--line);background:rgba(9,15,27,.8);color:var(--text);border-radius:6px;padding:9px 11px;font:11px var(--mono);outline:none}
+.wrap{max-width:1180px;margin:0 auto;padding:0 22px}
+.topbar{border-bottom:1px solid var(--line);background:rgba(5,7,13,.86);backdrop-filter:blur(14px);position:sticky;top:0;z-index:20}
+.topbar .wrap{height:56px;display:flex;align-items:center;gap:16px}
+.brand{display:flex;align-items:center;gap:9px;font:600 12px var(--mono);letter-spacing:.12em;color:var(--text)}
+.brand b{display:grid;place-items:center;width:24px;height:24px;border:1px solid var(--line-strong);border-radius:7px;color:var(--gold);font-size:10px}
+.nav{margin-left:auto;display:flex;gap:18px;font:10.5px var(--mono);color:var(--muted)}
+.nav a:hover{color:var(--text)}
+.hero{padding:58px 0 26px;display:grid;grid-template-columns:1.15fr .85fr;gap:40px;align-items:end}
+.kicker{font:10px var(--mono);letter-spacing:.2em;color:var(--gold);text-transform:uppercase}
+h1{font:400 clamp(32px,4vw,52px)/1.08 var(--serif);letter-spacing:-.02em;margin:12px 0 12px}
+h1 em{font-style:normal;color:var(--gold)}
+.lede{max-width:650px;color:var(--muted);font-size:13px;line-height:1.75;margin:0}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:22px}
+.stat{border:1px solid var(--line);background:rgba(11,18,32,.72);border-radius:9px;padding:12px 13px}
+.stat b{display:block;font:18px var(--mono);color:var(--text)}
+.stat span{display:block;margin-top:4px;font-size:9.5px;color:var(--muted2)}
+.hero-note{border-left:1px solid var(--line);padding-left:18px;color:var(--muted);font-size:11px;line-height:1.7}
+.hero-note b{color:var(--text);font-weight:550}
+.legend{display:flex;flex-wrap:wrap;gap:9px 16px;margin-top:20px;font-size:10px;color:var(--muted)}
+.legend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.section{padding:34px 0 6px;border-top:1px solid var(--line);margin-top:26px}
+.sec-head{display:flex;align-items:end;gap:16px;margin-bottom:18px}
+.sec-num{font:10px var(--mono);color:var(--gold);letter-spacing:.16em}
+h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
+.sec-head p{margin:0 0 2px auto;color:var(--muted2);font-size:10.5px;line-height:1.5;text-align:right}
+.map-shell{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;align-items:start}
+.chip-panel{border:1px solid var(--line);border-radius:12px;background:linear-gradient(180deg,rgba(16,26,45,.82),rgba(8,13,24,.72));padding:12px;position:relative;overflow:hidden}
+.chip-panel:after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(circle at 50% 45%,rgba(110,168,254,.08),transparent 55%)}
+.chip-svg{width:100%;height:auto;display:block;position:relative;z-index:1}
+.chip-svg .pin{cursor:pointer}
+.chip-svg .pin text{font-family:var(--sans);fill:var(--muted);font-size:10px}
+.chip-svg .pin .num{font-family:var(--mono);fill:var(--muted2);font-size:8.5px}
+.chip-svg .pin .lab{fill:#b8c6df}
+.chip-svg .pin .wire{stroke:rgba(122,154,214,.28);stroke-width:1}
+.chip-svg .pin .node{fill:var(--blue);stroke:rgba(255,255,255,.35);stroke-width:.6}
+.chip-svg .pin.assigned .node{fill:var(--blue)}
+.chip-svg .pin.spare .node{fill:var(--green)}
+.chip-svg .pin.spare .wire{stroke:rgba(93,211,158,.28)}
+.chip-svg .pin.reserved .node{fill:var(--red);opacity:.55}
+.chip-svg .pin.reserved .lab,.chip-svg .pin.reserved .num{opacity:.42}
+.chip-svg .pin.strap .node{fill:var(--gold)}
+.chip-svg .pin.strap .wire{stroke:rgba(242,193,78,.35)}
+.chip-svg .pin.selected .lab{fill:var(--text);font-weight:600}
+.chip-svg .pin.selected .node{stroke:#fff;stroke-width:2}
+.chip-svg .pin.dim{opacity:.16}
+.chip-body{fill:#0c1424;stroke:#263854;stroke-width:1.2}
+.chip-inner{fill:none;stroke:rgba(110,168,254,.20);stroke-dasharray:3 4}
+.chip-title{font:400 24px var(--serif);fill:#dce7f8;text-anchor:middle}
+.chip-sub{font:9px var(--mono);fill:#7f91ad;text-anchor:middle;letter-spacing:.12em}
+.chip-port{font:8.5px var(--mono);fill:#61708a;text-anchor:middle}
+.inspector{border:1px solid var(--line);border-radius:12px;background:rgba(11,18,32,.9);padding:16px;position:sticky;top:76px;min-height:360px}
+.inspector .sel-kicker{font:9px var(--mono);letter-spacing:.16em;color:var(--muted2)}
+.inspector .sel-num{display:flex;align-items:center;gap:12px;margin:10px 0 12px}
+.inspector .sel-num b{display:grid;place-items:center;width:46px;height:46px;border:1px solid var(--line-strong);border-radius:12px;font:18px var(--mono);color:var(--gold)}
+.inspector .sel-num strong{font:400 20px var(--serif)}
+.inspector .sel-num span{display:block;font:10px var(--mono);color:var(--muted)}
+.inspector .pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:3px 8px;font:9px var(--mono);color:var(--muted);margin:0 5px 6px 0}
+.inspector .pill.assigned{color:var(--blue);border-color:rgba(110,168,254,.4)}
+.inspector .pill.spare{color:var(--green);border-color:rgba(93,211,158,.35)}
+.inspector .pill.reserved{color:var(--red);border-color:rgba(255,123,114,.3)}
+.inspector .pill.strap{color:var(--gold);border-color:rgba(242,193,78,.35)}
+.inspector p{font-size:11px;line-height:1.7;color:var(--muted);margin:10px 0 0}
+.inspector .funcs{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);font:10px/1.8 var(--mono);color:#a9b9d3}
+.inspector .funcs span{display:block;color:var(--muted2)}
+.toolbar{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:14px 0 10px}
+.toolbar button{border:1px solid var(--line);background:rgba(16,26,45,.7);color:var(--muted);border-radius:7px;padding:7px 10px;font:10px var(--mono);cursor:pointer}
+.toolbar button:hover{color:var(--text);border-color:var(--line-strong)}
+.toolbar button.on{color:var(--accent,#6ea8fe);border-color:rgba(110,168,254,.55);background:rgba(110,168,254,.10)}
+.search{margin-left:auto;border:1px solid var(--line);background:rgba(11,18,32,.8);border-radius:7px;color:var(--text);padding:7px 10px;font:10px var(--mono);min-width:180px;outline:none}
 .search:focus{border-color:var(--line-strong)}
-.table-wrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:620px;background:rgba(8,13,24,.6)}
-table{width:100%;border-collapse:collapse;font-size:11px;min-width:760px}
-thead th{position:sticky;top:0;background:#0b1322;color:var(--muted2);font:9px/1.3 var(--mono);letter-spacing:.1em;text-transform:uppercase;text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);z-index:2}
-tbody td{padding:9px 12px;border-bottom:1px solid rgba(122,154,214,.08);vertical-align:top;line-height:1.5}
-tbody tr:hover{background:rgba(110,168,254,.035)}
-td.gpio{font:600 11px/1.4 var(--mono);color:var(--text);white-space:nowrap}
-td.funcs{color:var(--muted);font:9.5px/1.55 var(--mono)}
-td.note{color:var(--muted);font-size:10.5px;line-height:1.5;min-width:240px}
-td .badge{white-space:nowrap}
-tbody tr.dim{opacity:.2}
-.status-free{color:var(--green)} .status-used{color:var(--gold)} .status-reserved{color:var(--red)}
-
-footer{padding:56px 0 44px;color:var(--muted2);font-size:10px;line-height:1.7;border-top:1px solid var(--line);margin-top:66px}
-footer b{color:var(--muted)}
-
-@media(max-width:980px){
-  .hero-grid{grid-template-columns:1fr}
-  .hero-art{max-width:420px;margin:0 auto}
-  .stage{grid-template-columns:1fr}
+.pin-grid{display:none;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.pin-grid button{border:1px solid var(--line);background:rgba(11,18,32,.75);border-radius:8px;padding:9px;color:var(--muted);text-align:left;font:10px var(--mono);cursor:pointer}
+.pin-grid button b{display:block;color:var(--text);font-size:11px}
+.pin-grid button span{display:block;margin-top:3px;color:var(--muted2);font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pin-grid button.assigned{border-left:2px solid var(--blue)}
+.pin-grid button.spare{border-left:2px solid var(--green)}
+.pin-grid button.reserved{border-left:2px solid var(--red);opacity:.55}
+.pin-grid button.strap{border-left:2px solid var(--gold)}
+.pin-grid button.dim{display:none}
+.exp-shell{display:grid;grid-template-columns:1.05fr .95fr;gap:18px;align-items:start}
+.exp-card{border:1px solid var(--line);border-radius:12px;background:rgba(11,18,32,.82);padding:16px}
+.exp-head{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.exp-head b{display:grid;place-items:center;width:42px;height:42px;border:1px solid rgba(182,146,246,.45);border-radius:10px;color:var(--violet);font:10px var(--mono)}
+.exp-head strong{display:block;font:400 18px var(--serif)}
+.exp-head span{display:block;margin-top:3px;font:9px var(--mono);color:var(--muted2)}
+.exp-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:14px}
+.exp-pin{border:1px solid var(--line);border-radius:7px;padding:7px;min-height:52px;background:rgba(5,7,13,.35)}
+.exp-pin b{display:block;font:9px var(--mono);color:var(--violet)}
+.exp-pin span{display:block;margin-top:4px;font-size:9px;color:var(--muted);line-height:1.3}
+.exp-pin em{display:block;margin-top:2px;font:8px var(--mono);color:var(--muted2);font-style:normal}
+.exp-pin.free{opacity:.45}
+.exp-note{border-left:2px solid var(--gold);padding:2px 0 2px 12px;color:var(--muted);font-size:10.5px;line-height:1.7;margin-top:14px}
+.audit{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.audit .card{border:1px solid var(--line);border-radius:10px;background:rgba(11,18,32,.7);padding:13px}
+.audit .card h3{margin:0 0 7px;font:550 11px var(--sans);color:var(--text)}
+.audit .card p{margin:0;color:var(--muted);font-size:10px;line-height:1.65}
+.audit .tag{display:inline-block;font:8px var(--mono);padding:2px 6px;border-radius:4px;margin-bottom:7px}
+.audit .ok{color:var(--green);background:rgba(93,211,158,.1)}
+.audit .warn{color:var(--gold);background:rgba(242,193,78,.1)}
+.audit .info{color:var(--blue);background:rgba(110,168,254,.1)}
+.table-wrap{border:1px solid var(--line);border-radius:11px;overflow:auto;background:rgba(11,18,32,.62)}
+table{width:100%;border-collapse:collapse;font-size:10px}
+th{position:sticky;top:0;background:#0c1424;color:var(--muted2);text-align:left;font:9px var(--mono);letter-spacing:.08em;padding:10px 12px;border-bottom:1px solid var(--line);z-index:1}
+td{padding:8px 12px;border-bottom:1px solid rgba(122,154,214,.09);vertical-align:top;color:var(--muted);line-height:1.5}
+tr:last-child td{border-bottom:0}
+td.gpio{font:10px var(--mono);color:var(--text);white-space:nowrap}
+td.func{font:10px var(--mono);color:#b8c6df}
+td.note{font-size:9.5px;color:var(--muted2)}
+tr.dim{display:none}
+.badge{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:2px 5px;font:8px var(--mono);white-space:nowrap}
+.badge.assigned{color:var(--blue);border-color:rgba(110,168,254,.35)}
+.badge.spare{color:var(--green);border-color:rgba(93,211,158,.3)}
+.badge.reserved{color:var(--red);border-color:rgba(255,123,114,.25)}
+.badge.strap{color:var(--gold);border-color:rgba(242,193,78,.3)}
+footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;color:var(--muted2);font-size:9.5px;line-height:1.8}
+@media(max-width:900px){
+  .hero{grid-template-columns:1fr;gap:20px}
+  .map-shell{grid-template-columns:1fr}
   .inspector{position:static;min-height:0}
-  .board-grid,.rule-grid{grid-template-columns:1fr}
-  .stats{grid-template-columns:repeat(2,1fr)}
+  .exp-shell{grid-template-columns:1fr}
+  .audit{grid-template-columns:1fr 1fr}
+  .nav{display:none}
 }
-@media(max-width:820px){
-  .chip-svg{display:none}
-  .pin-grid{display:grid}
-  .filters{margin-left:0}
-  .table-tools{margin-left:0}
-  .section-head{grid-template-columns:1fr}
-  .section-head p{grid-column:1}
-}
-@media(max-width:520px){
+@media(max-width:720px){
   .wrap{padding:0 16px}
-  .hero{padding-top:52px}
-  .pin-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .hero{padding-top:38px}
   .stats{grid-template-columns:1fr 1fr}
-  .insp-num{width:46px;height:46px;font-size:18px}
+  .chip-panel{display:none}
+  .pin-grid{display:grid}
+  .sec-head{display:block}
+  .sec-head p{text-align:left;margin-top:8px}
+  .exp-grid{grid-template-columns:1fr 1fr}
+  .audit{grid-template-columns:1fr}
+  .search{margin-left:0;width:100%}
 }
-@media(prefers-reduced-motion:reduce){
-  *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
-}
-@keyframes trace{to{stroke-dashoffset:-240}}
-@keyframes breathe{0%,100%{opacity:.55}50%{opacity:1}}
-.chip-body{stroke-dasharray:5 7;animation:trace 9s linear infinite}
-.pin{cursor:pointer;transition:opacity .18s}
-.pin:hover .pin-label,.pin.sel .pin-label{fill:#fff}
-.pin:hover .pin-line,.pin.sel .pin-line{stroke-width:2}
-.pin.sel .pin-dot{stroke:#fff;stroke-width:1.2}
 </style>
 </head>
 <body>
-<div class="wrap">
-<header class="hero">
-  <div class="hero-grid">
-    <div>
-      <div class="eyebrow"><span class="dot"></span>README · ESP32-S31 HARDWARE</div>
-      <h1>每个引脚，<br><em>一眼看懂。</em></h1>
-      <p class="lede">62 个 GPIO 里，<b>50 个当前空闲</b>，4 个已被固件占用，8 个被 Flash 或封装保留。颜色表示当前状态，标签表示它能做什么；点任意引脚查看完整复用和限制。</p>
-      <div class="stats" id="stats">
-        <div class="stat"><b>62</b><span>GPIO 总数<br>chip GPIO0–61</span></div>
-        <div class="stat"><b class="ok">50</b><span>当前未占用<br>free for new peripherals</span></div>
-        <div class="stat"><b class="accent">4</b><span>固件已用<br>LED / USB</span></div>
-        <div class="stat"><b style="color:var(--red)">8</b><span>保留 / 未引出<br>flash, not bonded</span></div>
-      </div>
-    </div>
-    <svg class="hero-art" viewBox="0 0 420 420" aria-hidden="true">
-      <defs>
-        <radialGradient id="hg" cx="50%" cy="45%" r="55%">
-          <stop offset="0" stop-color="#1b2b4d"/><stop offset="1" stop-color="#070c16" stop-opacity="0"/>
-        </radialGradient>
-      </defs>
-      <circle cx="210" cy="210" r="170" fill="url(#hg)"/>
-      <circle cx="210" cy="210" r="139" fill="none" stroke="rgba(110,168,254,.25)" stroke-dasharray="2 8"/>
-      <circle cx="210" cy="210" r="110" fill="none" stroke="rgba(242,193,78,.18)"/>
-      <rect x="157" y="157" width="106" height="106" rx="14" fill="#0b1424" stroke="#6ea8fe" stroke-width="1.3"/>
-      <rect x="169" y="169" width="82" height="82" rx="8" fill="none" stroke="rgba(110,168,254,.2)"/>
-      <text x="210" y="204" text-anchor="middle" fill="#e8eef9" font-family="Georgia,serif" font-size="13">ESP32</text>
-      <text x="210" y="220" text-anchor="middle" fill="#f2c14e" font-family="Georgia,serif" font-size="13" font-style="italic">S31</text>
-      <g stroke="#6ea8fe" stroke-width="1" opacity=".8">
-        <path d="M157 180H95"/><path d="M157 200H78"/><path d="M157 220H92"/><path d="M157 240H108"/>
-        <path d="M263 180H325"/><path d="M263 200H342"/><path d="M263 220H328"/><path d="M263 240H312"/>
-      </g>
-      <g fill="#f2c14e">
-        <circle cx="95" cy="180" r="2.5"/><circle cx="78" cy="200" r="2.5"/><circle cx="92" cy="220" r="2.5"/><circle cx="108" cy="240" r="2.5"/>
-        <circle cx="325" cy="180" r="2.5"/><circle cx="342" cy="200" r="2.5"/><circle cx="328" cy="220" r="2.5"/><circle cx="312" cy="240" r="2.5"/>
-      </g>
-      <g fill="none" stroke="#5dd39e" opacity=".5">
-        <circle cx="210" cy="210" r="62"/><path d="M148 272l-18 18"/><path d="M272 272l18 18"/>
-      </g>
-    </svg>
-  </div>
-</header>
+<header class="topbar"><div class="wrap">
+  <div class="brand"><b>S31</b><span>COMPANION / PIN PLAN</span></div>
+  <nav class="nav"><a href="#mcu">01 GPIO</a><a href="#expander">02 扩展器</a><a href="#audit">03 检查</a><a href="#table">04 全表</a></nav>
+</div></header>
 
-<main>
-<section class="section">
-  <div class="section-head">
-    <span class="fig">01</span>
-    <h2>引脚地图</h2>
-    <p>把鼠标放在引脚上，右侧会显示它的全部复用、当前状态和限制。颜色：<span style="color:var(--green)">空闲</span>、<span style="color:var(--gold)">已用</span>、<span style="color:var(--red)">保留/未引出</span>。功能标签用颜色区分 LCD / SD / ADC / Touch / Boot。</p>
-  </div>
-  <div class="filters" id="filters">
-    <button class="filter active" data-filter="all">全部 / All</button>
-    <button class="filter" data-filter="free">空闲 / Free</button>
-    <button class="filter" data-filter="used">已用 / Used</button>
-    <button class="filter" data-filter="reserved">保留 / Reserved</button>
-    <button class="filter" data-filter="lcd">LCD</button>
-    <button class="filter" data-filter="sd">SD / SPI</button>
-    <button class="filter" data-filter="adc">ADC / Touch</button>
-    <button class="filter" data-filter="boot">Boot / JTAG</button>
-  </div>
-  <div class="stage">
-    <div class="board-wrap">
-      <svg id="chip-svg" class="chip-svg" viewBox="0 0 760 680" role="img" aria-label="ESP32-S31 GPIO 引脚图"></svg>
-      <div class="pin-grid" id="pin-grid"></div>
+<main class="wrap">
+<section class="hero">
+  <div>
+    <div class="kicker">ESP32-S31 · 圆形副机 · PIN ATLAS</div>
+    <h1>每个引脚，<br><em>都有去处。</em></h1>
+    <p class="lede">RGB565 IOMUX、SD、I2S、触摸、RTC、双路 USB 烧录与 TCA9535 低速 IO 的完整分配。</p>
+    <div class="stats">
+      <div class="stat"><b>46</b><span>MCU 已分配</span></div>
+      <div class="stat"><b>08</b><span>MCU 剩余</span></div>
+      <div class="stat"><b>16</b><span>TCA9535 IO</span></div>
+      <div class="stat"><b>02</b><span>烧录路径</span></div>
     </div>
+    <div class="legend">
+      <span><i style="background:var(--blue)"></i>已分配</span>
+      <span><i style="background:var(--green)"></i>空闲</span>
+      <span><i style="background:var(--gold)"></i>Strap / 预留</span>
+      <span><i style="background:var(--red)"></i>Flash / NC</span>
+    </div>
+  </div>
+  <div class="hero-note">
+    <b>关键边界</b><br>
+    RGB565 走 IOMUX，不改脚；FUSB 与外部 JTAG 不使用。UART0+CH343P 与 HUSB 是两条独立烧录路径。HUSB 专用模块 40/41，不占 GPIO。
+  </div>
+</section>
+
+<section class="section" id="mcu">
+  <div class="sec-head"><span class="sec-num">01 / GPIO</span><h2>S31 引脚分配</h2><p>点击引脚查看详情 · 手机端用下方卡片</p></div>
+  <div class="map-shell">
+    <div class="chip-panel"><svg id="chip-svg" class="chip-svg" viewBox="0 0 900 800" role="img" aria-label="ESP32-S31 副机引脚图"></svg></div>
     <aside class="inspector" id="inspector"></aside>
   </div>
+  <div class="toolbar">
+    <button data-f="all" class="on">全部</button><button data-f="assigned">已分配</button><button data-f="spare">空闲</button><button data-f="strap">Strap</button><button data-f="reserved">Flash/NC</button>
+    <input id="search" class="search" placeholder="搜索 GPIO / 功能…">
+  </div>
+  <div class="pin-grid" id="pin-grid"></div>
 </section>
 
-<section class="section">
-  <div class="section-head">
-    <span class="fig">02</span>
-    <h2>当前这块板子</h2>
-    <p>USBPods S31 · N16R32（16 MB Flash + 32 MB PSRAM）。固件当前占用 WS2812、产品 USB 和调试 USB-JTAG；SD、I2S、UART、屏幕都还没有接线。</p>
-  </div>
-  <div class="board-grid">
-    <div class="board-card">
-      <span class="card-k">CURRENT FIRMWARE</span>
-      <h3>已经占用的脚</h3>
-      <p>WS2812 同时驱动 19 和 37；调试口 USB Serial/JTAG 用 33/34。产品 USB 走专用 USB_DP/DM（模块 40/41），不占 GPIO。</p>
-      <div class="chips"><button class="minichip used " data-n="19"><b>19</b><span>LED·LCD</span></button><button class="minichip used " data-n="37"><b>37</b><span>LED·JTAG_SEL</span></button><button class="minichip used " data-n="33"><b>33</b><span>USB-JTAG·LCD</span></button><button class="minichip used " data-n="34"><b>34</b><span>USB-JTAG·LCD</span></button><span class="minichip used"><b>USB_DP</b><span>专用</span></span><span class="minichip used"><b>USB_DM</b><span>专用</span></span></div>
+<section class="section" id="expander">
+  <div class="sec-head"><span class="sec-num">02 / EXPANDER</span><h2>TCA9535 低速 IO</h2><p>I2C 53/54 · INT 57</p></div>
+  <div class="exp-shell">
+    <div class="exp-card">
+      <div class="exp-head"><b>TCA<br>9535</b><div><strong>16-bit I²C expander</strong><span>ADDR 0x20–0x27 · INT → GPIO57</span></div></div>
+      <div class="exp-grid" id="exp-grid"></div>
+      <div class="exp-note">拨轮 A/B/S 走 INT 读取；1 ms 全量读写在 400 kHz 下约 0.21 ms。快速旋转若丢步，把 A/B 移回 GPIO5/42。</div>
     </div>
-    <div class="board-card">
-      <span class="card-k">MODULE / BOOT</span>
-      <h3>模块与启动</h3>
-      <p>Flash 在模块内部，26–32 不引出；PSRAM 在封装内，不占 GPIO。EN/CHIP_PU 是复位；36/37/60/61 是明确 strap，38–40 复位保持高（IDF 标 boot select，datasheet 只列 60/61）。</p>
-      <div class="chips"><button class="minichip reserved reserved" data-n="26"><b>26</b><span>FLASH</span></button><button class="minichip reserved reserved" data-n="27"><b>27</b><span>FLASH</span></button><button class="minichip reserved reserved" data-n="28"><b>28</b><span>FLASH</span></button><button class="minichip reserved reserved" data-n="29"><b>29</b><span>FLASH</span></button><button class="minichip reserved reserved" data-n="30"><b>30</b><span>FLASH</span></button><button class="minichip reserved reserved" data-n="31"><b>31</b><span>FLASH</span></button><button class="minichip reserved reserved" data-n="32"><b>32</b><span>FLASH</span></button><button class="minichip reserved reserved" data-n="41"><b>41</b><span>未引出</span></button><span class="minichip used"><b>EN</b><span>RST</span></span><span class="minichip used"><b>BOOT</b><span>strap</span></span></div>
-    </div>
-    <div class="board-card">
-      <span class="card-k">DEBUG / FLASH</span>
-      <h3>烧录与调试</h3>
-      <p>产品口是专用 USB OTG D+/D-（模块 40/41）；调试口是 USB Serial/JTAG（GPIO33/34）。33/34 做 LCD 会失去调试口，但产品 USB 不受影响。没有 USB 线时可用 UART0 58/59 或 JTAG 54–57。</p>
-      <div class="chips"><button class="minichip free " data-n="58"><b>58</b><span>UART0</span></button><button class="minichip free " data-n="59"><b>59</b><span>UART0</span></button><button class="minichip free " data-n="54"><b>54</b><span>JTAG·SPI2</span></button><button class="minichip free " data-n="55"><b>55</b><span>JTAG·SPI2</span></button><button class="minichip free " data-n="56"><b>56</b><span>JTAG·SPI2</span></button><button class="minichip free " data-n="57"><b>57</b><span>JTAG·SPI2</span></button><span class="minichip used"><b>USB</b><span>JTAG</span></span></div>
-    </div>
-    <div class="board-card">
-      <span class="card-k">FREE SPACE</span>
-      <h3>还能接什么</h3>
-      <p>50 个脚当前空闲；其中 6 个 strapping/复位约束、4 个 JTAG，复用前先看限制。I2S 没有固定脚，走 GPIO matrix。</p>
-      <div class="chips"><button class="minichip free " data-n="0"><b>0</b><span>32K</span></button><button class="minichip free " data-n="1"><b>1</b><span>32K</span></button><button class="minichip free " data-n="2"><b>2</b><span>LCD</span></button><button class="minichip free " data-n="3"><b>3</b><span>LCD</span></button><button class="minichip free " data-n="4"><b>4</b><span>LCD</span></button><button class="minichip free " data-n="5"><b>5</b><span>LCD</span></button><button class="minichip free " data-n="60"><b>60</b><span>BOOT</span></button><button class="minichip free " data-n="61"><b>61</b><span>BOOT</span></button></div>
+    <div class="exp-card">
+      <div class="exp-head"><b>BUS</b><div><strong>与 MPU6050 共用 I²C1</strong><span>SDA 53 · SCL 54 · 400 kHz</span></div></div>
+      <div class="exp-note" style="border-color:var(--blue)">
+        P00 返回键 · P01 CHG · P02 PG · P03 LCD RST · P04 触摸 RST · P05–P07 拨轮 A/B/S · P10 LED · P11/P12 预留按钮 · P13–P15 可选检测 · P16/P17 空闲。
+      </div>
+      <div class="exp-note">
+        P03/P04 是输出，扩展器未初始化时默认输入；给 LCD/触摸复位加 RC 或下拉，保证上电保持复位。
+      </div>
     </div>
   </div>
 </section>
 
-<section class="section">
-  <div class="section-head">
-    <span class="fig">03</span>
-    <h2>硬规则</h2>
-    <p>这些不是“建议”，是芯片/模块层面的约束。做底板之前先对一遍。</p>
-  </div>
-  <div class="rule-grid">
-    <div class="rule">
-      <h3>保留与不可用</h3>
-      <p><span class="warn">GPIO29、GPIO41 不可用</span>（29 是 VDD_SPI/未有效引出，41 未 bonded）。<span class="warn">GPIO26–32</span> 是模块内部 Flash 专用，不要引到排针；PSRAM 在封装内，不占 GPIO。</p>
-      <div class="chips"><button class="minichip reserved reserved" data-n="29"><b>29</b><span>FLASH</span></button><button class="minichip reserved reserved" data-n="41"><b>41</b><span>未引出</span></button></div>
-    </div>
-    <div class="rule">
-      <h3>USB：只有一个 OTG</h3>
-      <p><span class="warn">GPIO33/34 = USB Serial/JTAG D-/D+（调试口）</span>。产品 USB 是专用 USB_DP/DM（模块 40/41），不占 GPIO；USB Host 与设备模式共用这个专用 OTG 口。33/34 做 LCD/GPIO 会失去 USB 调试口，但保留产品 USB。</p>
-      <div class="chips"><button class="minichip used " data-n="33"><b>33</b><span>USB-JTAG·LCD</span></button><button class="minichip used " data-n="34"><b>34</b><span>USB-JTAG·LCD</span></button></div>
-    </div>
-    <div class="rule">
-      <h3>并行 RGB：16 位会撞 USB</h3>
-      <p>RGB565 的 <span class="accent">DATA0–15 = GPIO8–19 + 33–36</span>，同步 = 40/43/44/45。其中 <span class="warn">33/34 是 USB Serial/JTAG 调试脚</span>；19 是 LED alt，35/36 是 SD1 D0/D1，40 是 SD1 CMD。产品 USB 用专用 40/41，所以 16 位并行 RGB + 产品 USB 可行，但要放弃 USB 调试口（改用 pad JTAG 54–57 或 UART0 烧录），并关掉/搬走 19 的 LED。需要同时保留调试口/SD 时，选 4 线 QSPI（例如 9–14）或 8 位 RGB（RGB332）。</p>
-      <div class="chips"><button class="minichip free " data-n="8"><b>8</b><span>LCD·TOUCH</span></button><button class="minichip free " data-n="9"><b>9</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="10"><b>10</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="11"><b>11</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="12"><b>12</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="13"><b>13</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="14"><b>14</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="15"><b>15</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="16"><b>16</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="17"><b>17</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="18"><b>18</b><span>LCD·SPI2</span></button><button class="minichip used " data-n="19"><b>19</b><span>LED·LCD</span></button><button class="minichip used " data-n="33"><b>33</b><span>USB-JTAG·LCD</span></button><button class="minichip used " data-n="34"><b>34</b><span>USB-JTAG·LCD</span></button><button class="minichip free " data-n="35"><b>35</b><span>LCD·SD1</span></button><button class="minichip free " data-n="36"><b>36</b><span>STRAP·LCD</span></button><button class="minichip free " data-n="40"><b>40</b><span>BOOT·LCD</span></button><button class="minichip free " data-n="43"><b>43</b><span>LCD·ADC1</span></button><button class="minichip free " data-n="44"><b>44</b><span>LCD·ADC1</span></button><button class="minichip free " data-n="45"><b>45</b><span>LCD·ADC1</span></button></div>
-    </div>
-    <div class="rule">
-      <h3>SD 与 SPI2 二选一</h3>
-      <p>SD slot0 = <span class="accent">20–25</span>，与 SPI2 IOMUX 完全重合；SD slot1 = <span class="accent">35–40</span>，与 LCD DATA14–18/PCLK 重合，其中 37 还是当前 LED。SPI2 还有一组 octal 复用 9–19。做 SD + 屏时先决定谁用哪组。</p>
-      <div class="chips"><button class="minichip free " data-n="20"><b>20</b><span>SD0·SPI2</span></button><button class="minichip free " data-n="21"><b>21</b><span>SD0·SPI2</span></button><button class="minichip free " data-n="22"><b>22</b><span>SD0·SPI2</span></button><button class="minichip free " data-n="23"><b>23</b><span>SD0·SPI2</span></button><button class="minichip free " data-n="24"><b>24</b><span>SD0·SPI2</span></button><button class="minichip free " data-n="25"><b>25</b><span>SD0·SPI2</span></button><button class="minichip free " data-n="35"><b>35</b><span>LCD·SD1</span></button><button class="minichip free " data-n="36"><b>36</b><span>STRAP·LCD</span></button><button class="minichip used " data-n="37"><b>37</b><span>LED·JTAG_SEL</span></button><button class="minichip free " data-n="38"><b>38</b><span>BOOT·LCD</span></button><button class="minichip free " data-n="39"><b>39</b><span>BOOT·LCD</span></button><button class="minichip free " data-n="40"><b>40</b><span>BOOT·LCD</span></button></div>
-    </div>
-    <div class="rule">
-      <h3>Boot、JTAG、UART</h3>
-      <p>Boot/strap：<span class="accent">36 VDD_SPI 电压、37 USB2JTAG、60/61 boot mode</span>（61 是下载 strap）；38/39/40 被 IDF 标为 boot select，但 datasheet 只列 60/61，复位保持高/勿强拉。JTAG：<span class="accent">54–57</span>；UART0：<span class="accent">58 TX / 59 RX</span>；EN/CHIP_PU 是复位。</p>
-      <div class="chips"><button class="minichip free " data-n="36"><b>36</b><span>STRAP·LCD</span></button><button class="minichip used " data-n="37"><b>37</b><span>LED·JTAG_SEL</span></button><button class="minichip free " data-n="38"><b>38</b><span>BOOT·LCD</span></button><button class="minichip free " data-n="39"><b>39</b><span>BOOT·LCD</span></button><button class="minichip free " data-n="40"><b>40</b><span>BOOT·LCD</span></button><button class="minichip free " data-n="60"><b>60</b><span>BOOT</span></button><button class="minichip free " data-n="61"><b>61</b><span>BOOT</span></button><button class="minichip free " data-n="54"><b>54</b><span>JTAG·SPI2</span></button><button class="minichip free " data-n="55"><b>55</b><span>JTAG·SPI2</span></button><button class="minichip free " data-n="58"><b>58</b><span>UART0</span></button><button class="minichip free " data-n="59"><b>59</b><span>UART0</span></button></div>
-    </div>
-    <div class="rule">
-      <h3>ADC、Touch、I2S</h3>
-      <p>ADC1 = <span class="accent">42–49</span>，ADC2 = <span class="accent">50–57</span>；Touch = <span class="accent">6–19</span>。I2S/I2C/UART1/2/RMT/PWM 没有固定脚，任意空闲 GPIO 走 GPIO matrix，避开 USB/Flash/strap 即可。</p>
-      <div class="chips"><button class="minichip free " data-n="42"><b>42</b><span>ADC1</span></button><button class="minichip free " data-n="43"><b>43</b><span>LCD·ADC1</span></button><button class="minichip free " data-n="44"><b>44</b><span>LCD·ADC1</span></button><button class="minichip free " data-n="45"><b>45</b><span>LCD·ADC1</span></button><button class="minichip free " data-n="46"><b>46</b><span>ADC1·CAM</span></button><button class="minichip free " data-n="47"><b>47</b><span>ADC1·CAM</span></button><button class="minichip free " data-n="48"><b>48</b><span>ADC1·CAM</span></button><button class="minichip free " data-n="49"><b>49</b><span>ADC1·CAM</span></button><button class="minichip free " data-n="50"><b>50</b><span>ADC2·CAM</span></button><button class="minichip free " data-n="51"><b>51</b><span>ADC2·CAM</span></button><button class="minichip free " data-n="52"><b>52</b><span>SPI2·ADC2</span></button><button class="minichip free " data-n="53"><b>53</b><span>SPI2·ADC2</span></button><button class="minichip free " data-n="54"><b>54</b><span>JTAG·SPI2</span></button><button class="minichip free " data-n="55"><b>55</b><span>JTAG·SPI2</span></button><button class="minichip free " data-n="56"><b>56</b><span>JTAG·SPI2</span></button><button class="minichip free " data-n="57"><b>57</b><span>JTAG·SPI2</span></button><button class="minichip free " data-n="6"><b>6</b><span>TOUCH</span></button><button class="minichip free " data-n="7"><b>7</b><span>LCD·TOUCH</span></button><button class="minichip free " data-n="8"><b>8</b><span>LCD·TOUCH</span></button><button class="minichip free " data-n="9"><b>9</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="10"><b>10</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="11"><b>11</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="12"><b>12</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="13"><b>13</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="14"><b>14</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="15"><b>15</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="16"><b>16</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="17"><b>17</b><span>LCD·SPI2</span></button><button class="minichip free " data-n="18"><b>18</b><span>LCD·SPI2</span></button><button class="minichip used " data-n="19"><b>19</b><span>LED·LCD</span></button></div>
-    </div>
+<section class="section" id="audit">
+  <div class="sec-head"><span class="sec-num">03 / CHECK</span><h2>分配检查</h2><p>46 + 08 + 08 = 62</p></div>
+  <div class="audit">
+    <div class="card"><span class="tag ok">PASS</span><h3>数量与 IOMUX</h3><p>46 个 MCU 已分配，8 个空闲，8 个 Flash/NC；RGB565 使用固定 IOMUX，时序路径正确。</p></div>
+    <div class="card"><span class="tag ok">PASS</span><h3>双烧录路径</h3><p>UART0 58/59 → CH343P；HUSB 专用 40/41 → ROM USB-OTG。两条路径互不占 GPIO，可互为备份。</p></div>
+    <div class="card"><span class="tag ok">PASS</span><h3>电源键</h3><p>GPIO6 内部上拉，是 LP 脚可唤醒；GPIO7 作为 PWR_HOLD 控制负载开关，短按休眠、长按关机。</p></div>
+    <div class="card"><span class="tag warn">WARN</span><h3>Strap 脚</h3><p>GPIO36（D15）与 GPIO40（PCLK）是 strap 敏感脚；37/38/39/60 是剩余脚，不能当普通安全余量。</p></div>
+    <div class="card"><span class="tag warn">WARN</span><h3>扩展器时序</h3><p>拨轮在 TCA9535 上，1 ms 轮询可行但快速旋转可能丢步；用 INT 读取，实测丢步则把 A/B 移回 GPIO5/42。</p></div>
+    <div class="card"><span class="tag info">NOTE</span><h3>HUSB 40/41</h3><p>HUSB 是模块专用 USB_DP/DM，不是 GPIO40/41；GPIO40 是 LCD PCLK，GPIO41 未引出。</p></div>
   </div>
 </section>
 
-<section class="section">
-  <div class="section-head">
-    <span class="fig">04</span>
-    <h2>全部引脚</h2>
-    <p>搜索 GPIO 编号或功能；表格和上面的高亮使用同一份数据。模块不一定把所有脚都引到排针，最终以你的底板原理图为准。</p>
-  </div>
-  <div class="table-tools"><input class="search" id="search" placeholder="搜索 GPIO / LCD / SD / ADC / I2S …"></div>
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th>GPIO</th><th>状态</th><th>复用功能</th><th>说明</th></tr></thead>
-      <tbody id="pin-table"></tbody>
-    </table>
-  </div>
+<section class="section" id="table">
+  <div class="sec-head"><span class="sec-num">04 / TABLE</span><h2>全部引脚</h2><p>62 个编号，包含 Flash/NC</p></div>
+  <div class="toolbar"><input id="table-search" class="search" placeholder="筛选 GPIO / 功能 / 备注…"></div>
+  <div class="table-wrap"><table><thead><tr><th>GPIO</th><th>状态</th><th>分配</th><th>备注</th></tr></thead><tbody id="pin-table"></tbody></table></div>
 </section>
+
+<footer>ESP32-S31 圆形副机 · 方案文档见 <a href="companion-board-plan.md">companion-board-plan.md</a> · HUSB 40/41 专用，EN 专用复位。</footer>
 </main>
 
-<footer>
-  <b>专用脚</b>：USB OTG D+ = 模块 40 / 芯片 44，D- = 模块 41 / 芯片 45，不占 GPIO；USB Serial/JTAG D-/D+ = GPIO33/34；EN/CHIP_PU 是复位。<br>
-  <b>模组引出</b>：WROOM-3 排针实际是 54 个 GPIO（0–25、33–40、42–61）；26–32、29、41 不在排针。<br>
-  <b>数据来源</b>：ESP-IDF 6.1.1 `soc/esp32s31` 的 `soc_caps.h`、`io_mux_reg.h`、`adc_channel.h`、`touch_sensor_channel.h`、`sdmmc_pins.h`、`spi_pins.h`；当前固件 `main/Kconfig.projbuild` 与 `user/src/bsp`。<br>
-  这是芯片级引脚能力图；ESP32-S31-WROOM-3 模块和底板实际引出的脚可能更少。GPIO matrix 能力（I2S/I2C/UART1/2/RMT/PWM）适用于任意有效 GPIO。EN/CHIP_PU、USB OTG D+/D-、USB Serial/JTAG 属于专用引脚/接口，不在这 62 个 GPIO 内。
-</footer>
-</div>
-
 <script>
-const PINS = [{"n": 0, "funcs": ["GPIO0", "XTAL_32K_N", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["32K"], "status": "free", "used_by": "", "note": "32.768 kHz 晶振；不用晶振时可作普通 GPIO；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 1, "funcs": ["GPIO1", "XTAL_32K_P", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["32K"], "status": "free", "used_by": "", "note": "32.768 kHz 晶振；不用晶振时可作普通 GPIO；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 2, "funcs": ["GPIO2", "LCD_DATA19", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 3, "funcs": ["GPIO3", "LCD_DATA20", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 4, "funcs": ["GPIO4", "LCD_DATA21", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 5, "funcs": ["GPIO5", "LCD_DATA22", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 6, "funcs": ["GPIO6", "TOUCH_CH0", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 7, "funcs": ["GPIO7", "LCD_DATA23", "TOUCH_CH1", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "TOUCH"], "status": "free", "used_by": "", "note": "旧 gpio_struct 注释把 GPIO7 列为 strap，但该注释是模板且与 S31 实际 boot pin 不符；按普通 GPIO 使用前确认；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 8, "funcs": ["GPIO8", "LCD_DATA0", "TOUCH_CH2", "GMAC_TXD0", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 9, "funcs": ["GPIO9", "LCD_DATA1", "SPI2_OCT_HOLD", "TOUCH_CH3", "GMAC_TXD1", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SPI2", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 10, "funcs": ["GPIO10", "LCD_DATA2", "SPI2_OCT_CS", "TOUCH_CH4", "GMAC_TXD2", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SPI2", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 11, "funcs": ["GPIO11", "LCD_DATA3", "SPI2_OCT_MOSI", "TOUCH_CH5", "GMAC_TXD3", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SPI2", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 12, "funcs": ["GPIO12", "LCD_DATA4", "SPI2_OCT_CLK", "TOUCH_CH6", "GMAC_TXEN", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SPI2", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 13, "funcs": ["GPIO13", "LCD_DATA5", "SPI2_OCT_MISO", "TOUCH_CH7", "GMAC_RMII_CLK", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SPI2", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 14, "funcs": ["GPIO14", "LCD_DATA6", "SPI2_OCT_WP", "TOUCH_CH8", "GMAC_RX_CLK", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SPI2", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 15, "funcs": ["GPIO15", "LCD_DATA7", "SPI2_OCT_IO4", "TOUCH_CH9", "GMAC_RXDV", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SPI2", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 16, "funcs": ["GPIO16", "LCD_DATA8", "SPI2_OCT_IO5", "TOUCH_CH10", "GMAC_RXD3", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SPI2", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 17, "funcs": ["GPIO17", "LCD_DATA9", "SPI2_OCT_IO6", "TOUCH_CH11", "GMAC_RXD2", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SPI2", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 18, "funcs": ["GPIO18", "LCD_DATA10", "SPI2_OCT_IO7", "TOUCH_CH12", "GMAC_RXD1", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SPI2", "TOUCH"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 19, "funcs": ["GPIO19", "LCD_DATA11", "SPI2_OCT_DQS", "TOUCH_CH13", "GMAC_RXD0"], "tags": ["LED", "LCD", "SPI2", "TOUCH"], "status": "used", "used_by": "LED alt (current board)", "note": "当前固件 WS2812 状态灯；改 Kconfig 后可释放"}, {"n": 20, "funcs": ["GPIO20", "SD0_D0", "SPI2_CLK", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["SD0", "SPI2"], "status": "free", "used_by": "", "note": "SD slot0；与 SPI2 IOMUX 共用引脚；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 21, "funcs": ["GPIO21", "SD0_D1", "SPI2_MOSI", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["SD0", "SPI2"], "status": "free", "used_by": "", "note": "SD slot0；与 SPI2 IOMUX 共用引脚；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 22, "funcs": ["GPIO22", "SD0_D2", "SPI2_MISO", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["SD0", "SPI2"], "status": "free", "used_by": "", "note": "SD slot0；与 SPI2 IOMUX 共用引脚；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 23, "funcs": ["GPIO23", "SD0_D3", "SPI2_CS", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["SD0", "SPI2"], "status": "free", "used_by": "", "note": "SD slot0；与 SPI2 IOMUX 共用引脚；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 24, "funcs": ["GPIO24", "SD0_CLK", "SPI2_HD", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["SD0", "SPI2"], "status": "free", "used_by": "", "note": "SD slot0；与 SPI2 IOMUX 共用引脚；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 25, "funcs": ["GPIO25", "SD0_CMD", "SPI2_WP", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["SD0", "SPI2"], "status": "free", "used_by": "", "note": "SD slot0；与 SPI2 IOMUX 共用引脚；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 26, "funcs": ["GPIO26", "Flash CS"], "tags": ["FLASH"], "status": "reserved", "used_by": "模块 Flash", "note": "模块内部 Flash 专用，不引出、不要占用"}, {"n": 27, "funcs": ["GPIO27", "Flash Q"], "tags": ["FLASH"], "status": "reserved", "used_by": "模块 Flash", "note": "模块内部 Flash 专用，不引出、不要占用"}, {"n": 28, "funcs": ["GPIO28", "Flash WP"], "tags": ["FLASH"], "status": "reserved", "used_by": "模块 Flash", "note": "模块内部 Flash 专用，不引出、不要占用"}, {"n": 29, "funcs": ["GPIO29", "VDD_SPI / not bonded"], "tags": ["FLASH"], "status": "reserved", "used_by": "模块 Flash", "note": "模块内部 Flash 专用，不引出、不要占用"}, {"n": 30, "funcs": ["GPIO30", "Flash HOLD"], "tags": ["FLASH"], "status": "reserved", "used_by": "模块 Flash", "note": "模块内部 Flash 专用，不引出、不要占用"}, {"n": 31, "funcs": ["GPIO31", "Flash CLK"], "tags": ["FLASH"], "status": "reserved", "used_by": "模块 Flash", "note": "模块内部 Flash 专用，不引出、不要占用"}, {"n": 32, "funcs": ["GPIO32", "Flash D"], "tags": ["FLASH"], "status": "reserved", "used_by": "模块 Flash", "note": "模块内部 Flash 专用，不引出、不要占用"}, {"n": 33, "funcs": ["GPIO33", "USB_SERIAL_JTAG_D-", "LCD_DATA12"], "tags": ["USB-JTAG", "LCD"], "status": "used", "used_by": "USB Serial/JTAG D- (debug)", "note": "USB Serial/JTAG 调试口，复用为 LCD DATA12/13；产品 USB 是专用 USB_DP/DM，不占 GPIO。用此脚做 LCD/GPIO 会失去调试口"}, {"n": 34, "funcs": ["GPIO34", "USB_SERIAL_JTAG_D+", "LCD_DATA13"], "tags": ["USB-JTAG", "LCD"], "status": "used", "used_by": "USB Serial/JTAG D+ (debug)", "note": "USB Serial/JTAG 调试口，复用为 LCD DATA12/13；产品 USB 是专用 USB_DP/DM，不占 GPIO。用此脚做 LCD/GPIO 会失去调试口"}, {"n": 35, "funcs": ["GPIO35", "LCD_DATA14", "SD1_D0", "GMAC_REF_CLK", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "SD1"], "status": "free", "used_by": "", "note": "SD slot1；与 LCD DATA14-18 / PCLK 复用；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 36, "funcs": ["GPIO36", "LCD_DATA15", "SD1_D1", "GMAC_RXDV", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["STRAP", "LCD", "SD1"], "status": "free", "used_by": "", "note": "SD slot1；与 LCD DATA14-18 / PCLK 复用；上电 strapping：VDD_SPI 电压选择；模块内部上拉，勿拉低；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 37, "funcs": ["GPIO37", "LCD_DATA16", "SD1_D2", "GMAC_TXEN"], "tags": ["LED", "JTAG_SEL", "LCD", "SD1"], "status": "used", "used_by": "LED primary (older board)", "note": "当前固件 WS2812 状态灯；改 Kconfig 后可释放；SD slot1；与 LCD DATA14-18 / PCLK 复用；上电 strapping：USB2JTAG select；无内部上下拉，外部必须给确定电平"}, {"n": 38, "funcs": ["GPIO38", "LCD_DATA17", "SD1_D3", "GMAC_RXD3", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["BOOT", "LCD", "SD1"], "status": "free", "used_by": "", "note": "SD slot1；与 LCD DATA14-18 / PCLK 复用；IDF 标为 boot mode select；datasheet 只列 60/61，复位时保持高/勿强拉；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 39, "funcs": ["GPIO39", "LCD_DATA18", "SD1_CLK", "GMAC_RXD2", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["BOOT", "LCD", "SD1"], "status": "free", "used_by": "", "note": "SD slot1；与 LCD DATA14-18 / PCLK 复用；IDF 标为 boot mode select；datasheet 只列 60/61，复位时保持高/勿强拉；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 40, "funcs": ["GPIO40", "LCD_PCLK", "SD1_CMD", "GMAC_RXD1", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["BOOT", "LCD", "SD1"], "status": "free", "used_by": "", "note": "LCD PCLK；同时是 SD1 CMD；SD slot1；与 LCD DATA14-18 / PCLK 复用；IDF 标为 boot mode select；datasheet 只列 60/61，复位时保持高/勿强拉；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 41, "funcs": ["GPIO41", "未引出 / not bonded", "GMAC_RXD0"], "tags": ["未引出"], "status": "reserved", "used_by": "未引出", "note": "芯片内部隔离，包上不可用"}, {"n": 42, "funcs": ["GPIO42", "ADC1_CH0", "GMAC_RX_CLK", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["ADC1"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 43, "funcs": ["GPIO43", "LCD_DE", "ADC1_CH1", "GMAC_RMII_CLK", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "ADC1"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 44, "funcs": ["GPIO44", "LCD_HSYNC", "ADC1_CH2", "GMAC_TXD0", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "ADC1"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 45, "funcs": ["GPIO45", "LCD_VSYNC", "ADC1_CH3", "GMAC_TXD1", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["LCD", "ADC1"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 46, "funcs": ["GPIO46", "ADC1_CH4", "GMAC_TXD2", "CAM_DATA0", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["ADC1", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 47, "funcs": ["GPIO47", "ADC1_CH5", "GMAC_TXD3", "CAM_DATA1", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["ADC1", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 48, "funcs": ["GPIO48", "ADC1_CH6", "CAM_DATA2", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["ADC1", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 49, "funcs": ["GPIO49", "ADC1_CH7", "CAM_DATA3", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["ADC1", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 50, "funcs": ["GPIO50", "ADC2_CH0", "CAM_DATA4", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["ADC2", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 51, "funcs": ["GPIO51", "ADC2_CH1", "CAM_DATA5", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["ADC2", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 52, "funcs": ["GPIO52", "SPI2_CS", "ADC2_CH2", "CAM_DATA6", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["SPI2", "ADC2", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 53, "funcs": ["GPIO53", "SPI2_CLK", "ADC2_CH3", "CAM_DATA7", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["SPI2", "ADC2", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 54, "funcs": ["GPIO54", "SPI2_MOSI", "ADC2_CH4", "JTAG_MTDO", "CAM_PCLK", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["JTAG", "SPI2", "ADC2", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 55, "funcs": ["GPIO55", "SPI2_MISO", "ADC2_CH5", "JTAG_MTCK", "CAM_XCLK", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["JTAG", "SPI2", "ADC2", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 56, "funcs": ["GPIO56", "SPI2_HD", "ADC2_CH6", "JTAG_MTDI", "CAM_VSYNC", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["JTAG", "SPI2", "ADC2", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 57, "funcs": ["GPIO57", "SPI2_WP", "ADC2_CH7", "JTAG_MTMS", "CAM_HSYNC", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["JTAG", "SPI2", "ADC2", "CAM"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 58, "funcs": ["GPIO58", "UART0_TXD", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["UART0"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 59, "funcs": ["GPIO59", "UART0_RXD", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["UART0"], "status": "free", "used_by": "", "note": "当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 60, "funcs": ["GPIO60", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["BOOT"], "status": "free", "used_by": "", "note": "上电 boot mode select；避免外部强拉（GPIO61 是下载 strap）；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}, {"n": 61, "funcs": ["GPIO61", "GPIO matrix: I2S / I2C / UART1/2 / RMT / PWM"], "tags": ["BOOT"], "status": "free", "used_by": "", "note": "上电 boot mode select；避免外部强拉（GPIO61 是下载 strap）；当前固件未使用；GPIO matrix 可做 I2S/I2C/UART/RMT/PWM"}];
-const STATE_LABEL = {free:'空闲 / Free', used:'已用 / Used', reserved:'保留 / Reserved'};
-const TAG_CLASS = t => t.replace(/[^A-Za-z0-9_一-鿿]/g,'');
-const $ = s => document.querySelector(s);
-const NS = 'http://www.w3.org/2000/svg';
-let activeFilter = 'all';
-let selected = 33;
+const PINS = [
+  {n:0,label:"RTC N",func:"XTAL_32K_N",status:"assigned",note:"32.768 kHz 晶振 N；单晶振方案"},
+  {n:1,label:"RTC P",func:"XTAL_32K_P",status:"assigned",note:"32.768 kHz 晶振 P；单晶振方案"},
+  {n:2,label:"T SCL",func:"GPIO2 / I2C0 SCL",status:"assigned",note:"触摸 I2C SCL；需要上拉"},
+  {n:3,label:"T SDA",func:"GPIO3 / I2C0 SDA",status:"assigned",note:"触摸 I2C SDA；需要上拉"},
+  {n:4,label:"T INT",func:"GPIO4 / Touch INT",status:"assigned",note:"触摸中断"},
+  {n:5,label:"SPARE",func:"GPIO5",status:"spare",note:"空闲；可作为拨轮 A/B 的备用脚"},
+  {n:6,label:"PWR KEY",func:"GPIO6 / LP GPIO",status:"assigned",note:"电源键，内部上拉；LP 脚可唤醒；短按休眠/唤醒"},
+  {n:7,label:"PWR HOLD",func:"GPIO7 / LP GPIO",status:"assigned",note:"PWR_HOLD，控制负载开关/PMIC 使能；长按释放关机"},
+  {n:8,label:"LCD D0",func:"LCD_DATA0",status:"assigned",note:"RGB565 IOMUX D0"},
+  {n:9,label:"LCD D1",func:"LCD_DATA1",status:"assigned",note:"RGB565 IOMUX D1"},
+  {n:10,label:"LCD D2",func:"LCD_DATA2",status:"assigned",note:"RGB565 IOMUX D2"},
+  {n:11,label:"LCD D3",func:"LCD_DATA3",status:"assigned",note:"RGB565 IOMUX D3"},
+  {n:12,label:"LCD D4",func:"LCD_DATA4",status:"assigned",note:"RGB565 IOMUX D4"},
+  {n:13,label:"LCD D5",func:"LCD_DATA5",status:"assigned",note:"RGB565 IOMUX D5"},
+  {n:14,label:"LCD D6",func:"LCD_DATA6",status:"assigned",note:"RGB565 IOMUX D6"},
+  {n:15,label:"LCD D7",func:"LCD_DATA7",status:"assigned",note:"RGB565 IOMUX D7"},
+  {n:16,label:"LCD D8",func:"LCD_DATA8",status:"assigned",note:"RGB565 IOMUX D8"},
+  {n:17,label:"LCD D9",func:"LCD_DATA9",status:"assigned",note:"RGB565 IOMUX D9"},
+  {n:18,label:"LCD D10",func:"LCD_DATA10",status:"assigned",note:"RGB565 IOMUX D10"},
+  {n:19,label:"LCD D11",func:"LCD_DATA11",status:"assigned",note:"RGB565 IOMUX D11"},
+  {n:20,label:"SD D0",func:"SDIO_DATA0",status:"assigned",note:"SD slot0 D0"},
+  {n:21,label:"SD D1",func:"SDIO_DATA1",status:"assigned",note:"SD slot0 D1"},
+  {n:22,label:"SD D2",func:"SDIO_DATA2",status:"assigned",note:"SD slot0 D2"},
+  {n:23,label:"SD D3",func:"SDIO_DATA3",status:"assigned",note:"SD slot0 D3"},
+  {n:24,label:"SD CLK",func:"SDIO_CLK",status:"assigned",note:"SD slot0 CLK"},
+  {n:25,label:"SD CMD",func:"SDIO_CMD",status:"assigned",note:"SD slot0 CMD"},
+  {n:26,label:"FLASH",func:"SPI0/1 Flash CS",status:"reserved",note:"模块内部 Flash，不引出"},
+  {n:27,label:"FLASH",func:"SPI0/1 Flash Q",status:"reserved",note:"模块内部 Flash，不引出"},
+  {n:28,label:"FLASH",func:"SPI0/1 Flash WP",status:"reserved",note:"模块内部 Flash，不引出"},
+  {n:29,label:"FLASH",func:"VDD_SPI / NC",status:"reserved",note:"VDD_SPI/未有效引出"},
+  {n:30,label:"FLASH",func:"SPI0/1 Flash HOLD",status:"reserved",note:"模块内部 Flash，不引出"},
+  {n:31,label:"FLASH",func:"SPI0/1 Flash CLK",status:"reserved",note:"模块内部 Flash，不引出"},
+  {n:32,label:"FLASH",func:"SPI0/1 Flash D",status:"reserved",note:"模块内部 Flash，不引出"},
+  {n:33,label:"LCD D12",func:"LCD_DATA12 / USB pad",status:"assigned",note:"RGB565 IOMUX D12；原 USB Serial/JTAG pad，不使用 FUSB"},
+  {n:34,label:"LCD D13",func:"LCD_DATA13 / USB pad",status:"assigned",note:"RGB565 IOMUX D13；原 USB Serial/JTAG pad，不使用 FUSB"},
+  {n:35,label:"LCD D14",func:"LCD_DATA14",status:"assigned",note:"RGB565 IOMUX D14"},
+  {n:36,label:"LCD D15",func:"LCD_DATA15 / VDD_SPI strap",status:"assigned",strap:true,note:"RGB565 IOMUX D15；VDD_SPI strap，复位时保持高/勿拉低"},
+  {n:37,label:"SPARE",func:"GPIO37 / JTAG_SEL strap",status:"spare",strap:true,note:"空闲；JTAG 源选择 strap，无内部上下拉；不要当普通安全脚"},
+  {n:38,label:"SPARE",func:"GPIO38 / boot strap",status:"spare",strap:true,note:"空闲；IDF 标 boot select，保守保持高/勿强拉"},
+  {n:39,label:"SPARE",func:"GPIO39 / boot strap",status:"spare",strap:true,note:"空闲；IDF 标 boot select，保守保持高/勿强拉"},
+  {n:40,label:"LCD PCLK",func:"LCD_PCLK",status:"assigned",strap:true,note:"RGB565 IOMUX PCLK；启动敏感脚，注意复位电平"},
+  {n:41,label:"NC",func:"未引出",status:"reserved",note:"未 bonded，包上不可用"},
+  {n:42,label:"SPARE",func:"GPIO42 / ADC1",status:"spare",note:"空闲；可作拨轮 A/B 备用脚"},
+  {n:43,label:"LCD DE",func:"LCD_H_ENABLE",status:"assigned",note:"RGB565 IOMUX DE"},
+  {n:44,label:"LCD HS",func:"LCD_H_SYNC",status:"assigned",note:"RGB565 IOMUX HSYNC"},
+  {n:45,label:"LCD VS",func:"LCD_V_SYNC",status:"assigned",note:"RGB565 IOMUX VSYNC"},
+  {n:46,label:"SPARE",func:"GPIO46 / ADC1",status:"spare",note:"空闲；可作拨轮 A/B 备用脚"},
+  {n:47,label:"BAT ADC",func:"ADC1_CH5",status:"assigned",note:"电池电压采样；分压到 ≤3.3V"},
+  {n:48,label:"I2S BCLK",func:"I2S0 BCLK",status:"assigned",note:"I2S 外部音频输入；GPIO matrix"},
+  {n:49,label:"I2S WS",func:"I2S0 WS",status:"assigned",note:"I2S 外部音频输入；GPIO matrix"},
+  {n:50,label:"I2S DIN",func:"I2S0 SD_IN",status:"assigned",note:"I2S 外部音频输入；GPIO matrix"},
+  {n:51,label:"UART TX",func:"UART1 TX",status:"assigned",note:"对外设备通信"},
+  {n:52,label:"UART RX",func:"UART1 RX",status:"assigned",note:"对外设备通信"},
+  {n:53,label:"I2C SDA",func:"I2C1 SDA",status:"assigned",note:"MPU6050 + TCA9535；需要上拉"},
+  {n:54,label:"I2C SCL",func:"I2C1 SCL",status:"assigned",note:"MPU6050 + TCA9535；需要上拉"},
+  {n:55,label:"BL PWM",func:"LEDC PWM",status:"assigned",note:"屏幕背光 PWM"},
+  {n:56,label:"SPARE",func:"GPIO56",status:"spare",note:"空闲；可作拨轮 A/B 备用脚"},
+  {n:57,label:"EXP INT",func:"GPIO57",status:"assigned",note:"TCA9535 开漏中断输入"},
+  {n:58,label:"UART0 TX",func:"UART0 TXD",status:"assigned",note:"→ CH343P RXD；烧录/日志"},
+  {n:59,label:"UART0 RX",func:"UART0 RXD",status:"assigned",note:"← CH343P TXD；烧录/日志"},
+  {n:60,label:"SPARE",func:"GPIO60 / boot strap",status:"spare",strap:true,note:"空闲；boot strap，保持高/勿强拉"},
+  {n:61,label:"BOOT",func:"GPIO61 / download strap",status:"assigned",strap:true,note:"BOOT 键；拉低复位进入 ROM 下载"}
+];
 
-function matches(p, f){
-  if(f === 'all') return true;
-  if(f === 'free' || f === 'used' || f === 'reserved') return p.status === f;
-  if(f === 'lcd') return p.tags.includes('LCD');
-  if(f === 'sd') return p.tags.includes('SD0') || p.tags.includes('SD1') || p.tags.includes('SPI2');
-  if(f === 'adc') return p.tags.some(t => t.startsWith('ADC') || t === 'TOUCH');
-  if(f === 'boot') return p.tags.some(t => ['BOOT','STRAP','JTAG','JTAG_SEL','UART0'].includes(t));
-  return true;
-}
-function tagHtml(t){ return `<span class="tag ${TAG_CLASS(t)}">${t}</span>`; }
-function badge(p){ return `<span class="badge ${p.status}">${STATE_LABEL[p.status]}</span>`; }
+const EXP = [
+  ["P00","返回键","IN"],["P01","充电 CHG","IN"],["P02","充电 PG","IN"],["P03","LCD RST","OUT"],
+  ["P04","触摸 RST","OUT"],["P05","拨轮 A","IN"],["P06","拨轮 B","IN"],["P07","拨轮 S","IN"],
+  ["P10","普通 LED","OUT"],["P11","预留按钮 1","IN"],["P12","预留按钮 2","IN"],["P13","SD 检测","IN"],
+  ["P14","PMIC IRQ","IN"],["P15","VBUS 检测","IN"],["P16","空闲","—"],["P17","空闲","—"]
+];
 
-function renderInspector(p){
-  const used = p.used_by ? `<div class="insp-callout">当前：${p.used_by}</div>` : '';
-  const funcs = p.funcs.map(f => `<li>${f}</li>`).join('');
-  const tags = p.tags.length ? p.tags.map(tagHtml).join('') : tagHtml('GPIO');
-  $('#inspector').innerHTML = `
-    <div class="insp-kicker">SELECTED PIN</div>
-    <div class="insp-title"><span class="insp-num">${p.n}</span><div><h3>GPIO${p.n}</h3>${badge(p)}</div></div>
-    <p class="insp-note">${p.note}</p>
-    <div class="insp-tags">${tags}</div>
-    <h4>复用功能</h4><ul class="func-list">${funcs}</ul>
-    ${used}`;
-}
-
-function renderTable(){
-  const q = ($('#search')?.value || '').trim().toLowerCase();
-  $('#pin-table').innerHTML = PINS.map(p => {
-    const text = (`GPIO${p.n} ${p.funcs.join(' ')} ${p.note} ${p.tags.join(' ')}`).toLowerCase();
-    const dim = (!matches(p, activeFilter) || (q && !text.includes(q))) ? 'dim' : '';
-    return `<tr class="${dim}" data-n="${p.n}"><td class="gpio">GPIO${p.n}</td><td>${badge(p)}</td><td class="funcs">${p.funcs.join(' · ')}</td><td class="note">${p.note}</td></tr>`;
-  }).join('');
-  document.querySelectorAll('#pin-table tr').forEach(tr => tr.addEventListener('click', () => selectPin(+tr.dataset.n)));
-}
-
-function renderGrid(){
-  $('#pin-grid').innerHTML = PINS.map(p => {
-    const dim = matches(p, activeFilter) ? '' : 'dim';
-    const labels = p.tags.slice(0,2).join(' · ') || 'GPIO';
-    return `<button class="pgrid-pin ${p.status} ${dim}" data-n="${p.n}"><b>${p.n}</b><span>${labels}</span></button>`;
-  }).join('');
-  document.querySelectorAll('.pgrid-pin').forEach(b => b.addEventListener('click', () => selectPin(+b.dataset.n)));
-}
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+const statusText = {assigned:"已分配",spare:"空闲",reserved:"保留/NC"};
+let selected = 6, filter = "all", query = "";
 
 function renderSvg(){
-  const svg = $('#chip-svg');
-  svg.innerHTML = '';
-  const make = (tag, attrs={}) => { const e = document.createElementNS(NS, tag); for(const [k,v] of Object.entries(attrs)) e.setAttribute(k,v); svg.appendChild(e); return e; };
-  const defs = make('defs');
-  defs.innerHTML = `<radialGradient id="chipGlow" cx="50%" cy="45%" r="65%"><stop offset="0" stop-color="#1b2b4d" stop-opacity=".85"/><stop offset="1" stop-color="#070c16" stop-opacity="0"/></radialGradient>`;
-  make('rect',{x:210,y:16,width:340,height:648,rx:24,fill:'url(#chipGlow)',stroke:'none'});
-  make('rect',{x:270,y:32,width:220,height:616,rx:16,fill:'#0a1322',stroke:'#6ea8fe','stroke-width':1.1,class:'chip-body'});
-  make('rect',{x:288,y:50,width:184,height:580,rx:10,fill:'none',stroke:'rgba(110,168,254,.18)','stroke-dasharray':'2 6'});
-  const title = make('text',{x:380,y:300,'text-anchor':'middle',fill:'#e8eef9','font-family':'Georgia,serif','font-size':18}); title.textContent='ESP32';
-  const title2 = make('text',{x:380,y:322,'text-anchor':'middle',fill:'#f2c14e','font-family':'Georgia,serif','font-size':18,'font-style':'italic'}); title2.textContent='S31';
-  const sub = make('text',{x:380,y:346,'text-anchor':'middle',fill:'#8b9bb8','font-family':'ui-monospace,monospace','font-size':8.5,'letter-spacing':'.12em'}); sub.textContent='62 GPIO · 7 FLASH + 1 NC';
-  const sub2 = make('text',{x:380,y:362,'text-anchor':'middle',fill:'#61708a','font-family':'ui-monospace,monospace','font-size':7.5}); sub2.textContent='product USB = 33 / 34';
-
-  const color = p => p.status === 'used' ? '#f2c14e' : p.status === 'reserved' ? '#ff7b72' : '#5dd39e';
-  const left = PINS.slice(0,31), right = PINS.slice(31);
-  const draw = (p, i, side) => {
-    const y = 54 + i * 18;
-    const g = make('g',{class:'pin', 'data-n':p.n, tabindex:'0', role:'button'});
-    g.style.cursor='pointer';
-    const x0 = side === 'l' ? 128 : 632;
-    const x1 = side === 'l' ? 270 : 490;
-    const line = document.createElementNS(NS,'line');
-    line.setAttribute('x1',x0); line.setAttribute('y1',y); line.setAttribute('x2',x1); line.setAttribute('y2',y);
-    line.setAttribute('stroke',color(p)); line.setAttribute('stroke-width','1'); line.setAttribute('opacity', p.status==='free'?'.55':'.95'); line.setAttribute('class','pin-line');
-    g.appendChild(line);
-    const dot = document.createElementNS(NS,'circle');
-    dot.setAttribute('cx',x0); dot.setAttribute('cy',y); dot.setAttribute('r','3.2'); dot.setAttribute('fill',color(p)); dot.setAttribute('stroke','#07101c'); dot.setAttribute('stroke-width','1'); dot.setAttribute('class','pin-dot');
-    g.appendChild(dot);
-    const label = document.createElementNS(NS,'text');
-    label.setAttribute('x', side === 'l' ? 118 : 642); label.setAttribute('y', y+3.2);
-    label.setAttribute('text-anchor', side === 'l' ? 'end' : 'start');
-    label.setAttribute('fill', p.status === 'reserved' ? '#a85a5a' : '#c7d4e8');
-    label.setAttribute('font-family','ui-monospace,monospace'); label.setAttribute('font-size','9'); label.setAttribute('class','pin-label');
-    label.textContent = `GPIO${p.n}`;
-    g.appendChild(label);
-    const tag = document.createElementNS(NS,'text');
-    tag.setAttribute('x', side === 'l' ? 18 : 742); tag.setAttribute('y', y+3);
-    tag.setAttribute('text-anchor', side === 'l' ? 'start' : 'end');
-    tag.setAttribute('fill', p.status === 'reserved' ? '#a85a5a' : '#61708a');
-    tag.setAttribute('font-family','ui-monospace,monospace'); tag.setAttribute('font-size','7.5');
-    tag.textContent = p.tags.length ? p.tags.slice(0,2).join('·') : '—';
-    g.appendChild(tag);
-    g.addEventListener('click', () => selectPin(p.n));
-    g.addEventListener('mouseenter', () => renderInspector(p));
-    g.addEventListener('focus', () => renderInspector(p));
-    svg.appendChild(g);
-  };
-  left.forEach((p,i)=>draw(p,i,'l'));
-  right.forEach((p,i)=>draw(p,i,'r'));
+  const W=900,H=800, bx=350, by=55, bw=200, bh=690;
+  let s = `<rect class="chip-body" x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="16"/>
+  <rect class="chip-inner" x="${bx+12}" y="${by+12}" width="${bw-24}" height="${bh-24}" rx="10"/>
+  <text class="chip-title" x="${bx+bw/2}" y="${by+bh/2-6}">ESP32-S31</text>
+  <text class="chip-sub" x="${bx+bw/2}" y="${by+bh/2+16}">COMPANION BOARD</text>
+  <text class="chip-port" x="${bx+bw/2}" y="${by+bh/2+34}">HUSB 40/41 · EN</text>`;
+  for (let i=0;i<31;i++){
+    const p = PINS[i]; const y = 85+i*22;
+    s += `<g class="pin ${p.status} ${p.strap?"strap":""} ${p.n===selected?"selected":""}" data-n="${p.n}" tabindex="0">
+      <text class="num" x="18" y="${y+3}">${p.n}</text>
+      <text class="lab" x="326" y="${y+3}" text-anchor="end">${esc(p.label)}</text>
+      <line class="wire" x1="58" y1="${y}" x2="${bx}" y2="${y}"/>
+      <circle class="node" cx="${bx}" cy="${y}" r="3.5"/>
+    </g>`;
+  }
+  for (let i=0;i<31;i++){
+    const p = PINS[31+i]; const y = 85+i*22;
+    s += `<g class="pin ${p.status} ${p.strap?"strap":""} ${p.n===selected?"selected":""}" data-n="${p.n}" tabindex="0">
+      <text class="num" x="882" y="${y+3}" text-anchor="end">${p.n}</text>
+      <text class="lab" x="574" y="${y+3}">${esc(p.label)}</text>
+      <line class="wire" x1="${bx+bw}" y1="${y}" x2="842" y2="${y}"/>
+      <circle class="node" cx="${bx+bw}" cy="${y}" r="3.5"/>
+    </g>`;
+  }
+  $('#chip-svg').innerHTML = s;
+  document.querySelectorAll('#chip-svg .pin').forEach(g=>{
+    g.addEventListener('click',()=>selectPin(+g.dataset.n));
+    g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectPin(+g.dataset.n);}});
+  });
+  applyFilter();
 }
 
 function selectPin(n){
-  selected = n;
-  const p = PINS[n];
-  renderInspector(p);
-  document.querySelectorAll('#pin-table tr').forEach(tr => tr.classList.toggle('sel', +tr.dataset.n === n));
-  document.querySelectorAll('.pgrid-pin').forEach(b => b.classList.toggle('sel', +b.dataset.n === n));
-  document.querySelectorAll('.chip-svg .pin').forEach(g => g.classList.toggle('sel', +g.dataset.n === n));
+  selected=n;
+  const p=PINS[n];
+  const status=p.strap?"Strap / "+statusText[p.status]:statusText[p.status];
+  $('#inspector').innerHTML = `<div class="sel-kicker">SELECTED PIN</div>
+    <div class="sel-num"><b>${p.n}</b><div><strong>${esc(p.label)}</strong><span>GPIO${p.n}</span></div></div>
+    <span class="pill ${p.status}">${statusText[p.status]}</span>${p.strap?'<span class="pill strap">Strap</span>':''}
+    <p>${esc(p.note)}</p>
+    <div class="funcs"><span>复用 / 功能</span>${esc(p.func)}</div>`;
+  document.querySelectorAll('#chip-svg .pin').forEach(g=>g.classList.toggle('selected',+g.dataset.n===n));
+  document.querySelectorAll('#pin-grid button').forEach(b=>b.classList.toggle('selected',+b.dataset.n===n));
 }
-
-function applyFilter(f){
-  activeFilter = f;
-  document.querySelectorAll('.filter').forEach(b => b.classList.toggle('active', b.dataset.filter === f));
-  document.querySelectorAll('.chip-svg .pin').forEach(g => g.classList.toggle('dim', !matches(PINS[+g.dataset.n], f)));
-  document.querySelectorAll('.pgrid-pin').forEach(b => b.classList.toggle('dim', !matches(PINS[+b.dataset.n], f)));
-  renderTable();
+function renderGrid(){
+  $('#pin-grid').innerHTML=PINS.map(p=>`<button class="${p.status} ${p.strap?'strap':''}" data-n="${p.n}"><b>GPIO${p.n}</b><span>${esc(p.label)}</span></button>`).join('');
+  document.querySelectorAll('#pin-grid button').forEach(b=>b.addEventListener('click',()=>selectPin(+b.dataset.n)));
 }
-
-document.querySelectorAll('.filter').forEach(b => b.addEventListener('click', () => applyFilter(b.dataset.filter)));
-$('#search').addEventListener('input', renderTable);
-renderSvg(); renderGrid(); renderTable(); selectPin(selected);
+function renderExp(){
+  $('#exp-grid').innerHTML=EXP.map(([p,f,d])=>`<div class="exp-pin ${f==='空闲'?'free':''}"><b>${p}</b><span>${esc(f)}</span><em>${d}</em></div>`).join('');
+}
+function renderTable(){
+  $('#pin-table').innerHTML=PINS.map(p=>{
+    const cls = p.status==='spare' && !p.strap ? 'spare' : p.strap ? 'strap' : p.status;
+    return `<tr data-n="${p.n}" class="${p.status} ${p.strap?'strap':''}"><td class="gpio">GPIO${p.n}</td><td><span class="badge ${cls}">${p.strap?'STRAP':statusText[p.status]}</span></td><td class="func">${esc(p.label)}</td><td class="note">${esc(p.note)}</td></tr>`;
+  }).join('');
+  document.querySelectorAll('#pin-table tr').forEach(tr=>tr.addEventListener('click',()=>selectPin(+tr.dataset.n)));
+}
+function applyFilter(){
+  document.querySelectorAll('#chip-svg .pin').forEach(g=>{
+    const p=PINS[+g.dataset.n];
+    const ok = filter==='all' || (filter==='strap'?p.strap:p.status===filter);
+    g.classList.toggle('dim',!ok);
+  });
+  document.querySelectorAll('#pin-grid button').forEach(b=>{
+    const p=PINS[+b.dataset.n];
+    const ok = filter==='all' || (filter==='strap'?p.strap:p.status===filter);
+    b.classList.toggle('dim',!ok);
+  });
+  document.querySelectorAll('#pin-table tr').forEach(tr=>{
+    const p=PINS[+tr.dataset.n];
+    const okF = filter==='all' || (filter==='strap'?p.strap:p.status===filter);
+    const q=query.trim().toLowerCase();
+    const okQ = !q || (`gpio${p.n} ${p.label} ${p.func} ${p.note}`).toLowerCase().includes(q);
+    tr.classList.toggle('dim',!(okF&&okQ));
+  });
+}
+document.querySelectorAll('.toolbar button[data-f]').forEach(b=>b.addEventListener('click',()=>{
+  filter=b.dataset.f; document.querySelectorAll('.toolbar button[data-f]').forEach(x=>x.classList.toggle('on',x===b)); applyFilter();
+}));
+$('#search').addEventListener('input',e=>{query=e.target.value;applyFilter();});
+$('#table-search').addEventListener('input',e=>{query=e.target.value;applyFilter();});
+renderSvg(); renderGrid(); renderExp(); renderTable(); selectPin(selected);
 </script>
 </body>
 </html>
