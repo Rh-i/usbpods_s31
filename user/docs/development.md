@@ -1,6 +1,6 @@
 # 开发环境、权限与配置
 
-仓库根目录就是 ESP-IDF 工程根：`CMakeLists.txt`、`main/`、`components/`、`src/`、`third_party/` 和 `sdkconfig.defaults*` 都在根目录。VS Code 的 ESP-IDF 扩展直接打开仓库根，即可检索、Build、Flash，不再进入 `firmware/`。
+仓库根目录就是 ESP-IDF 工程根：`CMakeLists.txt`、`main/` 薄壳和 `sdkconfig.defaults*` 在根目录；应用代码、组件和第三方源码在 `user/` 下。VS Code 的 ESP-IDF 扩展直接打开仓库根，即可检索、Build、Flash，不再进入 `firmware/`。
 
 ## 1. 必需工具
 
@@ -36,10 +36,10 @@ sudo usermod -aG uucp "$USER"
 groups
 ```
 
-不想改组时，也可以用 `user_code/tools/udev/99-usbpods.rules`：
+不想改组时，也可以用 `user/tools/udev/99-usbpods.rules`：
 
 ```sh
-sudo cp user_code/tools/udev/99-usbpods.rules /etc/udev/rules.d/
+sudo cp user/tools/udev/99-usbpods.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 ```
@@ -76,9 +76,9 @@ command -v pw-cli pw-metadata wpctl
 - 运行 WebUI 不需要管理员权限，也不需要 pyserial / windows-curses：
 
   ```powershell
-  py user_code\tools\usbpods_webui\usbpods_webui.py
+  py user\tools\usbpods_webui\usbpods_webui.py
   ```
-- 如果使用 TUI，需要 `py -m pip install -r user_code\tools\usbpods_tui\requirements.txt`（pyserial + windows-curses）。
+- 如果使用 TUI，需要 `py -m pip install -r user\tools\usbpods_tui\requirements.txt`（pyserial + windows-curses）。
 - 串口被别的程序占用（厂商工具、旧 WebUI/TUI）时，先关闭占用者。`--list` 可以查看当前 COM 口，`--port COM5` 可手动指定。
 - 浏览器 WebUI 默认只监听 `127.0.0.1:8765`；需要局域网访问时才用 `--listen 0.0.0.0`，并自行确认防火墙规则。
 
@@ -89,16 +89,16 @@ command -v pw-cli pw-metadata wpctl
 3. 先生成一次编译数据库：
 
    ```sh
-   cp user_code/tools/env/env_idf.example.sh user_code/tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
-   . user_code/tools/env/env_idf.sh
+   cp user/tools/env/env_idf.example.sh user/tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
+   . user/tools/env/env_idf.sh
    idf.py build
    ```
 4. 生成 clangd 配置（不同机器工具链版本不同，`.clangd` 不提交）：
 
    ```sh
-   python3 user_code/tools/env/gen_clangd.py
+   python3 user/tools/env/gen_clangd.py
    # 或指定工具链根目录：
-   IDF_TOOLS_PATH=/opt/esp/tools python3 user_code/tools/env/gen_clangd.py
+   IDF_TOOLS_PATH=/opt/esp/tools python3 user/tools/env/gen_clangd.py
    ```
 
 `.vscode/settings.json` 不提交（已忽略），因为 ESP-IDF 扩展会往里面写本机路径。仓库提供 `.vscode/settings.example.json`，复制成 `.vscode/settings.json` 使用；`idf.currentSetup`、`idf.espIdfPath`、`idf.toolsPath`、`idf.pythonBinPath`、`idf.port`、`idf.monitorPort`、`clangd.path` 等请放到 VS Code 用户设置（User Settings），不要提交。
@@ -112,8 +112,8 @@ command -v pw-cli pw-metadata wpctl
 ```sh
 git submodule update --init --recursive
 rustup target add riscv32imafc-unknown-none-elf
-cp user_code/tools/env/env_idf.example.sh user_code/tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
-. user_code/tools/env/env_idf.sh
+cp user/tools/env/env_idf.example.sh user/tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
+. user/tools/env/env_idf.sh
 idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
@@ -125,8 +125,8 @@ Windows 把端口换成 `-p COM5`。产品口和调试口的区别见 2.2。
 顶层 `CMakeLists.txt` 把 `IDF_TARGET` 锁为 `esp32s31`。普通 Build/Flash/Debug 不需要额外操作；扩展的 Set Target 或 `idf.py set-target` 切到别的芯片会在改名 `sdkconfig` 之前被拒绝。确实需要切换时，在 ESP-IDF 终端运行：
 
 ```sh
-python3 user_code/tools/target_switch.py <target>   # 按提示键入目标名确认
-python3 user_code/tools/target_switch.py esp32s31   # 恢复锁定
+python3 user/tools/target_switch.py <target>   # 按提示键入目标名确认
+python3 user/tools/target_switch.py esp32s31   # 恢复锁定
 ```
 
 脚本会创建/删除根目录的 `target_override.cmake`（已忽略）。切换后扩展的 Build/Flash/Debug 直接使用新目标。
@@ -134,10 +134,10 @@ python3 user_code/tools/target_switch.py esp32s31   # 恢复锁定
 Flash 容量由 `hw_profile.json` 决定（不存在时保守使用 16 MB）。首次连接板子或换模组后运行：
 
 ```sh
-python3 user_code/tools/hw_detect.py --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*-if00
+python3 user/tools/hw_detect.py --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*-if00
 # 没有板子/CI 时手动选择：
-python3 user_code/tools/hw_detect.py --profile N16R32
-python3 user_code/tools/hw_detect.py --profile N32R16V
+python3 user/tools/hw_detect.py --profile N16R32
+python3 user/tools/hw_detect.py --profile N32R16V
 idf.py reconfigure
 ```
 
@@ -157,13 +157,13 @@ idf.py reconfigure
 | `managed_components/`                                                              | 组件管理器按 `dependencies.lock` 生成                  |
 | `sdkconfig`、`sdkconfig.old`                                                     | 可抛弃的生成配置；共享默认值在 `sdkconfig.defaults*`   |
 | `hw_profile.json`、`.usbpods_defaults.sha256`                                    | 由检测脚本/CMake 生成的本机硬件 profile 与 defaults 哈希 |
-| `target_override.cmake`                                                            | 仅由 `user_code/tools/target_switch.py` 在显式切换目标后生成     |
+| `target_override.cmake`                                                            | 仅由 `user/tools/target_switch.py` 在显式切换目标后生成     |
 | `sdkconfig.defaults.local`                                                         | 本机非关键配置覆盖                                       |
-| `.clangd`                                                                          | 由 `user_code/tools/env/gen_clangd.py` 按本机工具链生成          |
-| `user_code/tools/env/env_idf.sh`                                                             | 本机 ESP-IDF 路径；模板是 `env_idf.example.sh`         |
+| `.clangd`                                                                          | 由 `user/tools/env/gen_clangd.py` 按本机工具链生成          |
+| `user/tools/env/env_idf.sh`                                                             | 本机 ESP-IDF 路径；模板是 `env_idf.example.sh`         |
 | `.vscode/settings.json`、`.vscode/settings.local.json`、`.vscode/*.local.json` | 本机 IDE/ESP-IDF 扩展写入的路径和串口                    |
 | `.cache/`、`__pycache__/`、`*.pyc`                                             | 语言服务器/Python 缓存                                   |
-| `third_party/lhdcv5/target/`                                                       | Rust 构建产物                                            |
+| `user/third_party/lhdcv5/target/`                                                       | Rust 构建产物                                            |
 | `.idea/`、`CMakeUserPresets.json`                                                | 其他 IDE 的本机配置                                      |
 
 ## 7. 常见问题

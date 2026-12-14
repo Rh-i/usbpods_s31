@@ -922,7 +922,7 @@
     } else {
       el("setup-title").innerHTML = `<span class="zh">允许当前用户访问串口</span><span class="en">Allow serial access</span>`;
       el("setup-desc").innerHTML = `<span class="zh">加入 dialout/uucp，或安装仓库提供的 udev 规则；修改后重新登录或重插设备。</span><span class="en">Add your user to dialout/uucp or install the udev rule, then log in again or replug.</span>`;
-      el("setup-cmd").textContent = 'sudo usermod -aG dialout "$USER"\n# 或 / or\nsudo cp user_code/tools/udev/99-usbpods.rules /etc/udev/rules.d/\nsudo udevadm control --reload-rules && sudo udevadm trigger\n# 若被 brltty 占用 / if brltty takes it：\nsudo systemctl stop brltty-udev.service';
+      el("setup-cmd").textContent = 'sudo usermod -aG dialout "$USER"\n# 或 / or\nsudo cp user/tools/udev/99-usbpods.rules /etc/udev/rules.d/\nsudo udevadm control --reload-rules && sudo udevadm trigger\n# 若被 brltty 占用 / if brltty takes it：\nsudo systemctl stop brltty-udev.service';
     }
     lastErrorShown = err;
   }

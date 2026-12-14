@@ -60,7 +60,7 @@ __pycache__/
 *.egg-info/
 dist/
 
-# Virtual environment folders. Keep the pattern narrow: user_code/tools/env/ is
+# Virtual environment folders. Keep the pattern narrow: user/tools/env/ is
 # tracked source, only a root-level env/ is a virtualenv.
 venv/
 .venv/
@@ -97,7 +97,7 @@ env_idf.sh
 # USBPods locked-config generated inputs
 /target_override.cmake
 /hw_profile.json
-/user_code/config/hw_profile.json
+/user/config/hw_profile.json
 /.usbpods_defaults.sha256
 /sdkconfig.defaults.local
 

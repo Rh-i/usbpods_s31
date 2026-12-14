@@ -7,10 +7,10 @@
   - 增加主机格式按钮、诊断面板、日志面板、自动刷新等
 
 运行：
-  python3 user_code/tools/usbpods_webui/usbpods_webui.py
-  python3 user_code/tools/usbpods_webui/usbpods_webui.py --list
-  python3 user_code/tools/usbpods_webui/usbpods_webui.py --port /dev/ttyACM1
-  python3 user_code/tools/usbpods_webui/usbpods_webui.py --demo
+  python3 user/tools/usbpods_webui/usbpods_webui.py
+  python3 user/tools/usbpods_webui/usbpods_webui.py --list
+  python3 user/tools/usbpods_webui/usbpods_webui.py --port /dev/ttyACM1
+  python3 user/tools/usbpods_webui/usbpods_webui.py --demo
 """
 
 from __future__ import annotations

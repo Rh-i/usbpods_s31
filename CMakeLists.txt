@@ -2,16 +2,17 @@
 # USBPods S31 —— ESP32-S31 USB 蓝牙声卡
 #
 # 目录分层：
-#   src/bsp            外设封装（LED、LED 模式）
-#   src/service        日志、模式、设置、系统
-#   src/device         BTstack/A2DP、codec、UAC2、CDC
-#   src/usbpods_console 行命令控制台
-#   src/tasks          FreeRTOS 任务体
-#   main/              宿主入口和板级初始化
+#   user/src/bsp        外设封装（LED、LED 模式）
+#   user/src/service    日志、模式、设置、系统
+#   user/src/device     BTstack/A2DP、codec、UAC2、CDC
+#   user/src/usbpods_console 行命令控制台
+#   user/src/tasks      FreeRTOS 任务体
+#   user/main/         宿主入口和板级初始化
+#   main/              IDF main 组件薄壳（CMake/Kconfig/manifest）
 #
 # 构建锁定：
 #   - IDF_TARGET 固定为 esp32s31；普通 Build 不允许切换。
-#   - Flash 容量由 user_code/config/hw_profile.json / USBPODS_HW_PROFILE 决定，
+#   - Flash 容量由 user/config/hw_profile.json / USBPODS_HW_PROFILE 决定，
 #     生成 build/sdkconfig.defaults.hw 注入本次构建。
 #   - sdkconfig 只是可抛弃缓存；defaults/profile 变化时会自动重建。
 # ==============================================================================
@@ -24,7 +25,7 @@ set(USBPODS_LOCKED_TARGET "esp32s31")
 set(_usbpods_override_file "${CMAKE_CURRENT_LIST_DIR}/target_override.cmake")
 set(USBPODS_TARGET "${USBPODS_LOCKED_TARGET}")
 
-# 只有 user_code/tools/target_switch.py 在用户键入目标名后才会创建这个文件。
+# 只有 user/tools/target_switch.py 在用户键入目标名后才会创建这个文件。
 if(EXISTS "${_usbpods_override_file}")
     include("${_usbpods_override_file}")
     if(NOT USBPODS_TARGET)
@@ -53,7 +54,7 @@ if("$ENV{_IDF_PY_SET_TARGET_ACTION}" STREQUAL "1")
         message(FATAL_ERROR
             "[usbpods] BLOCKED: idf.py set-target '${_usbpods_requested_target}' != "
             "effective target '${USBPODS_TARGET}'. sdkconfig was NOT renamed.\n"
-            "Intentional switch: python3 user_code/tools/target_switch.py ${_usbpods_requested_target}")
+            "Intentional switch: python3 user/tools/target_switch.py ${_usbpods_requested_target}")
     endif()
 elseif(_usbpods_requested_target AND
        NOT "${_usbpods_requested_target}" STREQUAL "${USBPODS_TARGET}")
@@ -80,12 +81,12 @@ if(DEFINED ENV{USBPODS_HW_PROFILE} AND USBPODS_HW_PROFILE STREQUAL "auto")
     set(USBPODS_HW_PROFILE "$ENV{USBPODS_HW_PROFILE}")
 endif()
 
-set(_usbpods_hw_json "${CMAKE_CURRENT_LIST_DIR}/user_code/config/hw_profile.json")
+set(_usbpods_hw_json "${CMAKE_CURRENT_LIST_DIR}/user/config/hw_profile.json")
 
 # 可选：没有 profile 时在 CMake configure 阶段跑一次 esptool。
-# 会复位板子，默认关闭；推荐用 user_code/tools/hw_detect.py 一次性生成 profile。
+# 会复位板子，默认关闭；推荐用 user/tools/hw_detect.py 一次性生成 profile。
 option(USBPODS_HW_AUTODETECT
-       "Run esptool at configure time if user_code/config/hw_profile.json is absent" OFF)
+       "Run esptool at configure time if user/config/hw_profile.json is absent" OFF)
 if(USBPODS_HW_AUTODETECT AND NOT EXISTS "${_usbpods_hw_json}")
     if(DEFINED PYTHON)
         set(_usbpods_python "${PYTHON}")
@@ -93,7 +94,7 @@ if(USBPODS_HW_AUTODETECT AND NOT EXISTS "${_usbpods_hw_json}")
         find_program(_usbpods_python NAMES python3 python REQUIRED)
     endif()
     execute_process(
-        COMMAND "${_usbpods_python}" "${CMAKE_CURRENT_LIST_DIR}/user_code/tools/hw_detect.py"
+        COMMAND "${_usbpods_python}" "${CMAKE_CURRENT_LIST_DIR}/user/tools/hw_detect.py"
                 --port "$ENV{ESPPORT}" --output "${_usbpods_hw_json}"
         RESULT_VARIABLE _usbpods_detect_rc
         OUTPUT_VARIABLE _usbpods_detect_out
@@ -127,9 +128,9 @@ else()
     # 告警并按 16 MB 使用（esp_flash_spi_init.c:586）。
     set(_usbpods_flash_mb 16)
     message(WARNING
-        "[usbpods] no user_code/config/hw_profile.json: using conservative 16 MB flash. "
+        "[usbpods] no user/config/hw_profile.json: using conservative 16 MB flash. "
         "It boots on N16R32 and N32R16V, but N32R16V cannot use its upper 16 MB. "
-        "Run user_code/tools/hw_detect.py --port <debug-port>, or --profile N32R16V.")
+        "Run user/tools/hw_detect.py --port <debug-port>, or --profile N32R16V.")
 endif()
 
 if(NOT _usbpods_flash_mb MATCHES "^(16|32)$")
@@ -216,9 +217,10 @@ file(WRITE "${_usbpods_hash_stamp}" "${_usbpods_defaults_hash}")
 # 4) IDF project + 构建期配置守卫
 # ==============================================================================
 # components/ 是第三方包装组件；src/ 下的子目录是应用层组件。
+# 应用代码已移到 user/ 下，EXTRA_COMPONENT_DIRS 继续给 IDF 组件系统提供路径。
 set(EXTRA_COMPONENT_DIRS
-    "${CMAKE_CURRENT_LIST_DIR}/components"
-    "${CMAKE_CURRENT_LIST_DIR}/src")
+    "${CMAKE_CURRENT_LIST_DIR}/user/components"
+    "${CMAKE_CURRENT_LIST_DIR}/user/src")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 

@@ -1,9 +1,9 @@
-[submodule "third_party/btstack"]
-	path = third_party/btstack
+[submodule "user/third_party/btstack"]
+	path = user/third_party/btstack
 	url = https://github.com/bluekitchen/btstack.git
-[submodule "third_party/fdk-aac"]
-	path = third_party/fdk-aac
+[submodule "user/third_party/fdk-aac"]
+	path = user/third_party/fdk-aac
 	url = https://github.com/mstorsjo/fdk-aac.git
-[submodule "third_party/ldacBT"]
-	path = third_party/ldacBT
+[submodule "user/third_party/ldacBT"]
+	path = user/third_party/ldacBT
 	url = https://github.com/EHfive/ldacBT.git
