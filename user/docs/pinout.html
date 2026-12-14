@@ -103,6 +103,8 @@ h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
 .card-tabs button:hover{color:var(--text);border-color:var(--line-strong)}
 .card-tabs button.on{color:var(--blue);border-color:rgba(110,168,254,.6);background:rgba(110,168,254,.1)}
 .card-scroll{overflow:auto;border:1px solid var(--line);border-radius:12px;background:rgba(8,13,24,.55);padding:8px}
+.card-scroll.tca-chip{max-width:520px;margin:0 auto}
+.card-scroll.tca-chip .card-svg{min-width:0}
 .card-svg{display:block;width:100%;min-width:1100px;height:auto}
 .card-svg .card{fill:#0b1220;stroke:#263854;stroke-width:1.1}
 .card-svg .head{fill:rgba(110,168,254,.07)}
@@ -789,8 +791,8 @@ function renderCardTabs(){
 function renderCards(idx=activeCard){
   activeCard=idx;
   const card=CARD_DEFS[idx]; const isTca=card.group==='TCA9555 低速 IO';
-  $('#tca-tables').hidden=!isTca; $('.card-scroll').hidden=isTca;
-  if(isTca){ renderCardTabs(); return; }
+  $('#tca-tables').hidden=!isTca; $('.card-scroll').hidden=false;
+  $('.card-scroll').classList.toggle('tca-chip',isTca);
   const rows=card.dedicated?DEDICATED_ROWS:NETS.find(g=>g.g===card.group).rows;
   const svg=$('#card-svg'); const W=1340, cardY=140, cardW=650, rowH=26, headH=30;
   const chip={x:100,y:280,w:420,h:420};
@@ -824,6 +826,12 @@ function renderCards(idx=activeCard){
         <text class="pin" x="${p.x}" y="${s.side==='top'?p.y-6:p.y+13}" text-anchor="middle" style="opacity:${on?1:.2}">${s.pin}</text>`;
     }
   });
+  if(isTca){
+    svg.setAttribute('viewBox','50 220 520 540');
+    svg.innerHTML=out;
+    renderCardTabs();
+    return;
+  }
   const cardH=headH+rows.length*rowH+12;
   const cardTop=Math.max(150,chip.y+(chip.h-cardH)/2);
   out += `<rect class="card" x="${cardX}" y="${cardTop}" width="${cardW}" height="${cardH}" rx="10"/>
