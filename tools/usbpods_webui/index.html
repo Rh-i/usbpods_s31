@@ -78,11 +78,14 @@
   .port-chip {
     display: inline-flex; align-items: center; gap: 8px; max-width: 330px; min-height: 38px;
     padding: 5px 9px; border: 1px solid var(--line); background: transparent;
-    color: var(--muted); font-size: 11px; text-align: left;
+    color: var(--muted); font-size: 11px; text-align: left; min-width: 0;
   }
   .port-chip:hover { border-color: var(--line-strong); color: var(--text); }
-  .port-chip .path { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); }
-  .port-chip .role { display: inline-flex; flex-direction: column; align-items: flex-start; line-height: 1.3; color: var(--muted-2); }
+  .port-chip .path {
+    flex: 1 1 auto; min-width: 0; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; font-family: var(--mono);
+  }
+  .port-chip .role { flex: none; display: inline-flex; flex-direction: column; align-items: flex-start; line-height: 1.3; color: var(--muted-2); }
   .port-chip .bi { line-height: 1.3; }
   .appbar .spacer { flex: 1; }
   .mode { display: flex; min-height: 40px; border: 1px solid var(--line); background: var(--surface-2); }
@@ -333,6 +336,16 @@
   .device-btn.empty .st { color: var(--muted-2); }
   .device-btn .st.ok { color: var(--ok); }
   .simple-foot .err { color: var(--bad); }
+  /* Long-form explanations are Chinese-only; keep English for short labels,
+     buttons and table keys.  This keeps notes from doubling in height. */
+  .enblock,
+  .mem-note .en,
+  .notice .en,
+  .setup p .en,
+  .dialog-foot .hintline .en,
+  .pro-note .en,
+  .empty .en { display: none; }
+
   .notice .zh, .setup .zh { display: block; }
   .notice .en, .setup .en { font-size: 9.5px; }
   .setup pre { white-space: pre-wrap; }
@@ -563,6 +576,18 @@
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
+
+  // A restarted backend can leave a fetch pending forever; without a
+  // timeout that would freeze the poll loop (refreshing stays true).
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 4000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   const CODEC_ORDER = ["LDAC", "LHDC", "AAC-ELD", "AAC", "SBC"];
   const CODEC_BITS = { SBC: 1, AAC: 2, LDAC: 3, "AAC-ELD": 4, LHDC: 5 };
@@ -806,7 +831,7 @@
 
   async function api(action, payload = {}, silent = false) {
     try {
-      const response = await fetch("/api/action", {
+      const response = await fetchWithTimeout("/api/action", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-USBPods-Token": TOKEN },
         body: JSON.stringify(Object.assign({ action }, payload)),
@@ -1266,6 +1291,9 @@
       `<p class="mem-note"><span class="zh">heap_caps 汇总约 ${bytes(heapTotal)} = 主 DRAM 堆区 ${bytes(heapRegion)} + LP SRAM 32K + ROM 可用区约 16K + 32K DMA 预留池。预留池由主堆切出，所以总量重复计了 32K，这也是“已用 ${bytes(heapUsed)}”高于上方 ${bytes(heapRegion)} 堆区的原因；不要用这些数字直接相减。碎片 = 空闲 − 最大连续块；这里数值较大是因为释放的栈/静态区形成了多个空闲块，不是泄漏。判断 AAC-ELD 只看最大连续块。</span><span class="en">The heap_caps total (~${bytes(heapTotal)}) sums the main DRAM heap (${bytes(heapRegion)}), LP SRAM 32K, the ~16K ROM region and a 32K DMA reserve pool. The reserve pool is carved out of the main heap, so the total counts 32K twice; this is why “used ${bytes(heapUsed)}” exceeds the ${bytes(heapRegion)} heap region. Do not subtract these figures directly. Fragmentation = free − largest block; the larger value here comes from multiple free blocks left by reduced stacks/static regions, not a leak. Judge AAC-ELD by the largest contiguous block.</span></p>`,
       "mb0");
 
+    const legacyLayout = staticUsed > 170000;
+    const pktQueueBytes = legacyLayout ? 42512 : 0;
+
     const psram = groupHtml("外部 PSRAM", "External PSRAM",
       `<div class="meter">${meterRow("PSRAM 使用", "PSRAM usage",
         [["ps", pct(psUsed, psTotal)]],
@@ -1288,8 +1316,6 @@
     // snapshots; the optimized build shares one 11,392-byte pool and moves
     // the console snapshots to on-demand PSRAM. Detect by the live static
     // total so a rollback to v1.0.5 still shows the right breakdown.
-    const legacyLayout = staticUsed > 170000;
-    const pktQueueBytes = legacyLayout ? 42512 : 0;
     const diagBytes = legacyLayout ? 5476 : 3172;
     const btstackBytes = legacyLayout ? 22192 : 20968;
     const usbBytes = legacyLayout ? 9856 : 4736;
@@ -1478,7 +1504,7 @@
   // ---------------------------------------------------------------- ports
   async function loadPorts() {
     try {
-      const res = await fetch("/api/ports", { cache: "no-store" });
+      const res = await fetchWithTimeout("/api/ports", { cache: "no-store" });
       const data = await res.json();
       if (!data.ok) return;
       ports = data.ports || [];
@@ -1800,7 +1826,7 @@
     if (refreshing) return;
     refreshing = true;
     try {
-      const res = await fetch("/api/state", { cache: "no-store" });
+      const res = await fetchWithTimeout("/api/state", { cache: "no-store" });
       state = await res.json();
       render();
     } catch (err) {
