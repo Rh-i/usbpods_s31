@@ -147,8 +147,16 @@
   .device-btn[aria-selected="true"] .nm { color: var(--accent); }
   .device-btn.empty .nm { color: var(--muted-2); }
 
-  .simple-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  .simple-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: stretch; }
+  .simple-grid > div { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .simple-grid > div > .group { margin-bottom: 0; }
+  .simple-grid > div > .group.grow { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .simple-grid > div > .group.grow > .group-body { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; }
+  #simple-connection { flex: 1 1 auto; display: flex; flex-direction: column; }
+  #simple-connection .row { flex: 1 1 auto; }
   .quality { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .quality.single { grid-template-columns: 1fr; }
+  .quality.single button small { display: none; }
   .quality button { border: 1px solid var(--line); background: var(--surface-2); border-radius: 7px; padding: 10px 12px; text-align: left; line-height: 1.3; }
   .quality button b { display: block; font-size: 12.5px; font-weight: 550; line-height: 1.3; }
   .quality button small { display: block; color: var(--muted); font-size: 10px; line-height: 1.35; margin-top: 4px; }
@@ -160,7 +168,11 @@
   .volume-row input { width: 100%; accent-color: var(--accent); }
   .volume-row output { text-align: right; font: 12px var(--mono); color: var(--muted); }
   .note { margin: 12px 0 0; color: var(--muted-2); font-size: 11px; line-height: 1.65; }
-  .simple-foot { display: flex; align-items: flex-start; gap: 9px; flex-wrap: wrap; color: var(--muted); font-size: 11px; margin-top: 4px; }
+  .simple-foot {
+    flex: none; display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+    margin-top: auto; padding: 10px 16px; border-top: 1px solid var(--line);
+    background: var(--surface-2); color: var(--muted); font-size: 11px;
+  }
   .simple-foot .bi { line-height: 1.3; }
   .simple-foot .sep { color: var(--muted-2); align-self: center; }
 
@@ -188,6 +200,13 @@
   .node.hot .lab { color: var(--accent); }
   .node .ok { color: var(--ok); }
   .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  .codec-split { align-items: start; }
+  .codec-split > div { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .codec-split > .group, .codec-split > div > .group { margin-bottom: 0; }
+  .manage-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .manage-grid .wide { grid-column: 1 / -1; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn-row + .btn-row { margin-top: 8px; }
   .triple { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; align-items: start; }
   .kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; min-height: 36px; padding: 6px 16px; border-bottom: 1px solid var(--line); font-size: 11px; }
   .kv:last-child { border-bottom: 0; }
@@ -306,15 +325,16 @@
   .toast.err { border-left-color: var(--bad); }
 
   .kv-list .kv { min-height: 36px; }
-  .seg { display: flex; flex-wrap: wrap; gap: 4px; }
-  .seg button { min-height: 30px; padding: 3px 8px; border: 1px solid var(--line); background: var(--surface-2); border-radius: 6px; font: 10.5px var(--mono); color: var(--muted); }
+  .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; }
+  .seg button { min-height: 30px; padding: 3px 4px; border: 1px solid var(--line); background: var(--surface-2); border-radius: 6px; font: 10.5px var(--mono); color: var(--muted); }
   .seg button:hover { border-color: var(--line-strong); color: var(--text); }
   .seg button.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-  .codec-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) 40px; gap: 10px; align-items: center; min-height: 42px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 11px; }
+  .codec-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) 32px; gap: 10px; align-items: center; min-height: 42px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 11px; }
   .codec-row:last-child { border-bottom: 0; }
   .codec-row .name { font-size: 11.5px; font-weight: 550; }
   .codec-row .desc { color: var(--muted); font-size: 9.5px; line-height: 1.35; }
   .codec-row.unsupported { opacity: .45; }
+  .codec-row .switch { justify-self: end; }
   .switch { position: relative; width: 32px; height: 18px; display: inline-block; }
   .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
   .switch span { display: block; width: 32px; height: 18px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface-3); }
@@ -329,7 +349,6 @@
   .auto-host { display: flex; align-items: center; gap: 7px; margin-top: 9px; color: var(--muted); font-size: 10.5px; line-height: 1.3; }
   .auto-host input { accent-color: var(--accent); }
   .auto-host .en { font-size: 9px; }
-  .config-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 13px 16px; }
   .device-btn[aria-selected="true"] .nm { color: var(--accent); }
   .device-btn .cur { color: var(--accent); font-size: 8.5px; }
   .device-btn .st { color: var(--muted); }
@@ -456,7 +475,7 @@
 
     <div class="simple-grid">
       <div>
-        <div class="group">
+        <div class="group grow">
           <div class="group-head"><h2>音质 <span class="en">Sound</span></h2></div>
           <div class="group-body">
             <div class="quality" id="quality-modes" role="group" aria-label="音质模式 / Sound mode">
@@ -467,7 +486,7 @@
             <p class="note" id="hero-summary"><span class="zh">自动选择适合耳机和环境的编码与码率。</span><span class="enblock">Auto picks the codec and bitrate for the headset and RF conditions.</span></p>
           </div>
         </div>
-        <div class="group" style="margin-bottom:0">
+        <div class="group grow">
           <div class="group-head"><h2>音量 <span class="en">Volume</span></h2></div>
           <div class="group-body">
             <div class="volume-row">
@@ -476,24 +495,24 @@
             </div>
             <p class="note" id="volume-note"><span class="zh">界面、耳机 AVRCP 和主机音量三处同步。</span><span class="enblock">3-way sync between the UI, headset AVRCP, and host volume.</span></p>
           </div>
+          <div class="simple-foot" id="simple-foot"></div>
         </div>
       </div>
 
       <div>
-        <div class="group" style="margin-bottom:0">
+        <div class="group grow">
           <div class="group-head"><h2>连接与设备 <span class="en">Connection &amp; device</span></h2></div>
           <div id="simple-connection"></div>
         </div>
       </div>
     </div>
-    <div class="simple-foot" id="simple-foot" style="margin-top:16px"></div>
   </section>
 
   <section id="pro-view" hidden>
     <div class="pro-head">
       <div class="page-kicker"><span class="zh">详细参数</span><span class="en">Detailed parameters</span></div>
       <h1 id="pro-title">概览 <span class="en">Overview</span></h1>
-      <p>运行状态、诊断与编码设置。<span class="enblock">Live status, diagnostics and codec settings.</span></p>
+      <p id="pro-subtitle">运行状态、诊断与编码设置。<span class="enblock">Live status, diagnostics and codec settings.</span></p>
     </div>
     <nav class="pro-tabs" aria-label="详细参数页面 / Detailed parameter pages">
       <button type="button" data-pro-tab="overview" aria-current="page">概览 <small>Overview</small></button>
@@ -918,6 +937,11 @@
     const used = !!(selected && selected.used);
     const caps = selected ? (selected.caps || []) : [];
     const hasHiRes = caps.includes("LHDC") || caps.includes("LDAC");
+    const qualityEl = el("quality-modes");
+    qualityEl.classList.toggle("single", !hasHiRes);
+    qualityEl.querySelectorAll('[data-quality="high"], [data-quality="stable"]').forEach((b) => {
+      b.hidden = !hasHiRes;
+    });
 
     el("hero-name").textContent = used ? slotName(selected) : "未配对";
     let stateZh = "空槽位";
@@ -940,7 +964,7 @@
     if (!used) {
       el("hero-summary").innerHTML = `<span class="zh">选择一个槽位，扫描并配对耳机后即可使用。</span><span class="enblock">Select a slot, scan and pair a headset to begin.</span>`;
     } else if (!hasHiRes) {
-      el("hero-summary").innerHTML = `<span class="zh">当前耳机没有 LHDC/LDAC 高码率模式；高音质与稳定模式不可用。</span><span class="enblock">This headset has no LHDC/LDAC high-bitrate mode; High quality and Stable are unavailable.</span>`;
+      el("hero-summary").innerHTML = `<span class="zh">当前耳机使用固定编码；音质模式固定为自动。</span><span class="enblock">This headset uses a fixed codec; sound mode stays on Auto.</span>`;
     } else if (!cfg) {
       el("hero-summary").innerHTML = `<span class="zh">正在读取槽位配置…</span><span class="enblock">Reading slot configuration…</span>`;
     } else {
@@ -1021,12 +1045,6 @@
     const play = on
       ? (line.playing ? ["播放中", "Playing"] : (line.stream ? ["已开流", "Streaming"] : ["待机", "Standby"]))
       : ["未连接", "Offline"];
-    const sync = s.platform && s.platform.host_volume
-      ? valueBi("界面 / 耳机 / 主机", "UI / headset / host")
-      : valueBi("界面 / 耳机", "UI / headset");
-    const syncSide = s.platform && s.platform.host_volume
-      ? bi("三处同步", "3-way sync", "center")
-      : bi("系统控制主机音量", "Host volume by OS", "center");
     const actionName = (current && current.used) ? slotName(current) : (selected && selected.used ? slotName(selected) : "");
     const disconnectRow = actionName
       ? `<div class="row">${label("连接操作", "Connection action")}<span class="v">${esc(actionName)}</span><span class="a row-actions"><button class="btn small" type="button" data-reconnect-current>重连 <span class="en">Reconnect</span></button><button class="btn small bad" type="button" data-disconnect-current>断开 <span class="en">Disconnect</span></button></span></div>`
@@ -1036,7 +1054,6 @@
       `<div class="row">${label("USB 输入", "USB input")}${usbHtml}<span class="a dim">UAC2</span></div>`,
       `<div class="row">${label("蓝牙链路", "Bluetooth link")}<span class="v">${esc(bt)}</span><span class="a dim">${rate.tx_pkts != null ? rate.tx_pkts + " pkt/s" : "--"}</span></div>`,
       `<div class="row">${label("播放状态", "Playback")}${valueBi(play[0], play[1])}<span class="a dim">A2DP</span></div>`,
-      `<div class="row">${label("音量同步", "Volume sync")}${sync}<span class="a dim">${syncSide}</span></div>`,
       `<div class="row">${label("界面版本", "WebUI version")}<span class="v">${esc(WEBUI_VERSION)}</span><span class="a dim">WebUI</span></div>`,
       `<div class="row">${label("串口", "Serial port")}<span class="v mono">${esc(s.port || "自动")}</span><span class="a"><button class="btn small" type="button" data-open-port>更改 <span class="en">Change</span></button></span></div>`,
       disconnectRow,
@@ -1066,6 +1083,11 @@
     diagnostics: ["诊断", "Diagnostics"],
     codec: ["编码设置", "Codec settings"],
   };
+  const PRO_SUBTITLES = {
+    overview: "连接状态、信号链与关键指标。",
+    diagnostics: "内存分布、任务与音频事件。",
+    codec: "按耳机能力选择编码、码率、采样率与位深。",
+  };
 
   function setView(next) {
     view = next;
@@ -1088,6 +1110,7 @@
     document.querySelectorAll("[data-pro-panel]").forEach((p) => { p.hidden = p.dataset.proPanel !== tab; });
     const t = PRO_TITLES[tab] || PRO_TITLES.overview;
     el("pro-title").innerHTML = `<span class="zh">${t[0]}</span><span class="en">${t[1]}</span>`;
+    el("pro-subtitle").textContent = PRO_SUBTITLES[tab] || PRO_SUBTITLES.overview;
     try { localStorage.setItem("usbpods.protab", tab); } catch (e) {}
   }
 
@@ -1267,12 +1290,8 @@
         <span><i class="used"></i>DRAM 堆区 / heap ${bytes(heapRegion)}</span>
         <span><i class="rom"></i>ROM ${bytes(romReserved)}</span>
       </div>` +
-      kvRow("IRAM 代码区", "IRAM code region", `${bytes(iramUsed)} · ${pct(iramUsed, total)}%`) +
       kvRow("IRAM 代码 / 数据", "IRAM text / data", `${bytes(iramText)} / ${bytes(iramData)}`) +
-      kvRow("DRAM 静态区", "DRAM static (.data/.bss)", `${bytes(staticUsed)} · ${pct(staticUsed, total)}%`) +
-      kvRow("DRAM 堆区", "DRAM heap region", `${bytes(heapRegion)} · ${pct(heapRegion, total)}%`) +
-      kvRow("ROM 保留区", "ROM reserved", `${bytes(romReserved)} · ${pct(romReserved, total)}%`) +
-      `<p class="mem-note"><span class="zh">这四段合计 512 KiB，是可加的地址窗口分布。IRAM 是同一块 SRAM 中被启动/中断/BT/PHY/Flash/PSRAM 与 LHDC 热路径占用的部分，不是额外内存；DRAM 堆区是链接器留给 malloc 的主区域，任务栈、BTstack/Controller 和 FDK/LHDC/LDAC 工作区都在里面。</span><span class="en">These four segments add up to the 512 KiB address window. IRAM is the part of the same SRAM used by boot/ISR/BT/PHY/flash/PSRAM and LHDC hot code, not extra memory. The DRAM heap region is the main area left for malloc: task stacks, BTstack/controller buffers and FDK/LHDC/LDAC workspaces all live there.</span></p>`,
+      `<p class="mem-note"><span class="zh">四段合计 512 KiB，是可加的地址窗口分布，IRAM 与 DRAM 堆区不是额外内存。</span><span class="en">The four segments add up to the 512 KiB address window; IRAM and the DRAM heap region are not extra memory.</span></p>`,
       "mb0");
 
     const heapGroup = groupHtml("堆分配器（heap_caps）", "Heap allocator (heap_caps)",
@@ -1285,10 +1304,9 @@
         <span><i class="overhead"></i>分配器开销 / overhead ${bytes(heapOverhead)}</span>
         <span><i class="free"></i>空闲 / free ${bytes(heapFree)}</span>
       </div>` +
-      kvRow("已用 / 空闲", "Used / free", `${bytes(heapUsed)} / ${bytes(heapFree)}`, heapFree >= 24 * 1024 ? "ok" : "bad") +
       kvRow("最大连续块 / 历史最低", "Largest / minimum free", `${bytes(heapLargest)} / ${bytes(heapMin)}`) +
       kvRow("碎片", "Fragmentation", exactBytes(Math.max(0, heapFree - heapLargest))) +
-      `<p class="mem-note"><span class="zh">heap_caps 汇总约 ${bytes(heapTotal)} = 主 DRAM 堆区 ${bytes(heapRegion)} + LP SRAM 32K + ROM 可用区约 16K + 32K DMA 预留池。预留池由主堆切出，所以总量重复计了 32K，这也是“已用 ${bytes(heapUsed)}”高于上方 ${bytes(heapRegion)} 堆区的原因；不要用这些数字直接相减。碎片 = 空闲 − 最大连续块；这里数值较大是因为释放的栈/静态区形成了多个空闲块，不是泄漏。判断 AAC-ELD 只看最大连续块。</span><span class="en">The heap_caps total (~${bytes(heapTotal)}) sums the main DRAM heap (${bytes(heapRegion)}), LP SRAM 32K, the ~16K ROM region and a 32K DMA reserve pool. The reserve pool is carved out of the main heap, so the total counts 32K twice; this is why “used ${bytes(heapUsed)}” exceeds the ${bytes(heapRegion)} heap region. Do not subtract these figures directly. Fragmentation = free − largest block; the larger value here comes from multiple free blocks left by reduced stacks/static regions, not a leak. Judge AAC-ELD by the largest contiguous block.</span></p>`,
+      `<p class="mem-note"><span class="zh">总量含 LP SRAM、ROM 区与 32K DMA 预留池，口径与上方堆区不同，不能直接相减。判断 AAC-ELD 只看最大连续块。</span><span class="en">The total includes LP SRAM, the ROM region and the 32K DMA reserve pool, so it cannot be subtracted from the heap region above. Judge AAC-ELD by the largest contiguous block.</span></p>`,
       "mb0");
 
     const legacyLayout = staticUsed > 170000;
@@ -1301,15 +1319,13 @@
       (legacyLayout ? "" :
         kvRow("编码包共享池", "Codec packet pool", bytes(11392)) +
         kvRow("CDC 环形缓冲", "CDC rings", bytes(5120))) +
-      kvRow("最大连续块", "Largest free block", bytes(psLargest)) +
-      `<p class="mem-note"><span class="zh">PSRAM 容量大但经过 cache，延迟高于内部 SRAM；编码包共享池、CDC 环和 FDK AAC 大工作池在这里，PCM、ISR 和任务栈仍留在内部 SRAM。</span><span class="en">PSRAM has ample capacity but goes through cache; the codec packet pool, CDC rings and FDK AAC large workspace live here, while PCM, ISRs and task stacks stay in internal SRAM.</span></p>`,
+      kvRow("最大连续块", "Largest free block", bytes(psLargest)),
       "mb0");
 
     const nvsGroup = groupHtml("NVS / 非易失存储", "NVS / Non-volatile storage",
       `<div class="meter">${meterRow("NVS 使用", "NVS usage",
         [["nvs", pct(nvsUsed, nvsTotal)]],
-        `${nvsTotal ? Math.round(nvsUsed * 100 / nvsTotal) : "--"}% · ${nvsUsed}/${nvsTotal}`)}</div>` +
-      `<p class="mem-note"><span class="zh">配对密钥、音量和编码设置位于 Flash 的 NVS 分区，不属于内部 RAM。</span><span class="en">Pairing keys, volume and codec settings live in the flash NVS partition, not internal RAM.</span></p>`,
+        `${nvsTotal ? Math.round(nvsUsed * 100 / nvsTotal) : "--"}% · ${nvsUsed}/${nvsTotal}`)}</div>`,
       "mb0");
 
     // v1.0.5 keeps five separate codec queues and two static console
@@ -1322,8 +1338,8 @@
     const staticCategorized = 65536 + pktQueueBytes + btstackBytes + usbBytes + 8192 + diagBytes + 3600;
     const staticOther = Math.max(0, staticUsed - staticCategorized);
     const consumerNote = legacyLayout
-      ? `<p class="mem-note"><span class="zh">分类基于 v1.0.5 构建，“其他”= 静态总量 − 已分类。编码包队列明细：LHDC 11.1K、AAC 9.4K、SBC 9.4K、AAC-ELD 8K、LDAC 3.5K；同一时刻只使用一个编码器。PCM 槽位池由 USB ISR 写入，必须留在内部 SRAM。任务栈和编码器工作区在 heap 里，不在此表。</span><span class="en">Categories reflect the v1.0.5 build; “Other” is the static total minus the classified items. Packet queues: LHDC 11.1K, AAC 9.4K, SBC 9.4K, AAC-ELD 8K, LDAC 3.5K; only one codec is active at a time. The PCM slot arena is written from the USB ISR and must stay in internal SRAM. Task stacks and encoder workspaces live in the heap, not in this table.</span></p>`
-      : `<p class="mem-note"><span class="zh">分类基于当前优化构建，“其他”= 静态总量 − 已分类。编码包共享池 11.4K 已放到 PSRAM，不占内部静态；原来五个独立队列约 42.5K，改用共享池后释放约 31K。诊断缓冲 = 事件 trace 1.25K + coredump 1.9K；console 任务快照改为按需 PSRAM。CDC TX/RX 环已搬到 PSRAM，BTstack 连接池按单耳机配置为 1。LHDC 冷 helper 已移到 flash，IRAM 只保留约 14.7K 热路径。PCM 槽位池由 USB ISR 写入，必须留在内部 SRAM。任务栈和编码器工作区在 heap 里，不在此表。剩余大项是 PCM 池 64K：缩到 48K 可省 16K，但会降低 LHDC 192k/24 的抖动余量，风险高。</span><span class="en">Categories reflect the current optimized build; “Other” is the static total minus the classified items. The 11.4K codec packet pool now lives in PSRAM, so it is not counted in internal static; it replaced the former ~42.5K of separate queues. Diagnostic buffers = 1.25K event trace + 1.9K coredump; the console task snapshots now allocate on demand from PSRAM. The CDC TX/RX rings live in PSRAM, and the BTstack pool is sized for one HCI connection (single headset). LHDC cold helpers moved to flash; only about 14.7K of hot code remains in IRAM. The PCM slot arena is written from the USB ISR and must stay in internal SRAM. Task stacks and encoder workspaces live in the heap, not in this table. The remaining large item is the 64K PCM arena: shrinking it to 48K saves 16K but reduces LHDC 192k/24 jitter margin, so it is high risk.</span></p>`;
+      ? `<p class="mem-note"><span class="zh">分类基于 v1.0.5 构建，“其他”= 静态总量 − 已分类；同一时刻只用一个编码器，PCM 槽位池由 USB ISR 写入，必须留在内部 SRAM。</span><span class="en">Categories reflect the v1.0.5 build; “Other” is the static total minus the classified items. Only one codec is active at a time; the PCM slot arena is written from the USB ISR and must stay in internal SRAM.</span></p>`
+      : `<p class="mem-note"><span class="zh">分类基于当前优化构建，“其他”= 静态总量 − 已分类；编码包池与 CDC 环已移到 PSRAM，PCM 池 64K 是最大单项，缩容会降低 LHDC 192k/24 的抖动余量。</span><span class="en">Categories reflect the current optimized build; “Other” is the static total minus the classified items. The codec packet pool and CDC rings now live in PSRAM; the 64K PCM arena is the largest remaining item, and shrinking it cuts LHDC 192k/24 jitter margin.</span></p>`;
     const consumers = groupHtml("主要静态占用", "Major static consumers",
       kvRow("PCM 槽位池", "PCM slot arena", bytes(65536)) +
       (legacyLayout ? kvRow("编码包队列", "Codec packet queues", bytes(42512)) : "") +
@@ -1416,41 +1432,45 @@
       return;
     }
     if (!cfg) {
-      el("codec-panels").innerHTML = groupHtml("编码与格式", "Codec & format",
-        `<div class="empty"><span class="zh">正在读取槽位配置…</span><span class="en">Reading slot configuration…</span></div>`);
+      const isCurrent = !!(s.link && s.link.connected && String(s.link.slot) === String(slot.n));
+      el("codec-panels").innerHTML = isCurrent
+        ? groupHtml("编码与格式", "Codec & format",
+          `<div class="empty"><span class="zh">正在读取槽位配置…</span><span class="en">Reading slot configuration…</span></div>`)
+        : groupHtml("编码与格式", "Codec & format",
+          `<div class="empty"><span class="zh">该槽位已配对但未连接；连接后才能读取和修改编码配置。</span><span class="en">This slot is paired but offline; connect it to read or change codec settings.</span><button class="btn small primary" type="button" data-device-action="connect" style="margin-top:12px">连接 <span class="en">Connect</span></button></div>`);
       return;
     }
-    const rows = CODEC_ORDER.map((name) => {
-      const ok = supported(name);
+    const visibleCodecs = CODEC_ORDER.filter((name) => supported(name));
+    const rows = visibleCodecs.map((name) => {
       const on = codecOn(cfg, name);
       const locked = name === "SBC";
       let desc = "Fixed 48k / 16 bit";
       if (name === "LHDC") desc = cfgSummary(cfg.lhdc, cfg.lhdc_hz, cfg.lhdc_bits);
       if (name === "LDAC") desc = cfgSummary(cfg.ldac, cfg.ldac_hz, cfg.ldac_bits);
-      const descHtml = ok
-        ? esc(desc)
-        : `<span class="zh">耳机不支持</span><span class="en">Not supported</span>`;
-      return `<div class="codec-row ${ok ? "" : "unsupported"}"><span class="name">${name}</span><span class="desc">${descHtml}</span><label class="switch"><input type="checkbox" data-codec="${name}" ${on ? "checked" : ""} ${(!ok || locked) ? "disabled" : ""}><span></span></label></div>`;
+      return `<div class="codec-row"><span class="name">${name}</span><span class="desc">${esc(desc)}</span><label class="switch"><input type="checkbox" data-codec="${name}" ${on ? "checked" : ""} ${locked ? "disabled" : ""}><span></span></label></div>`;
     }).join("");
 
     const lhdcHz = Number(cfg.lhdc_hz);
     const lhdcBits = Number(cfg.lhdc_bits);
+    const lhdcOn = supported("LHDC") && codecOn(cfg, "LHDC");
+    const ldacOn = supported("LDAC") && codecOn(cfg, "LDAC");
     const fieldHtml = [
-      configField("LHDC 码率", "LHDC bitrate", "lhdc", LHDC_MODES, cfg.lhdc, supported("LHDC")),
-      configField("LHDC 采样率", "LHDC sample rate", "lhdc_hz", LHDC_HZ, cfg.lhdc_hz, supported("LHDC"),
+      lhdcOn ? configField("LHDC 码率", "LHDC bitrate", "lhdc", LHDC_MODES, cfg.lhdc, true) : "",
+      lhdcOn ? configField("LHDC 采样率", "LHDC sample rate", "lhdc_hz", LHDC_HZ, cfg.lhdc_hz, true,
         (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : khz(Number(v)),
-        (v) => lhdcBits === 16 && (Number(v) === 96000 || Number(v) === 192000)),
-      configField("LHDC 位深", "LHDC bit depth", "lhdc_bits", LHDC_BITS, cfg.lhdc_bits, supported("LHDC"),
+        (v) => lhdcBits === 16 && (Number(v) === 96000 || Number(v) === 192000)) : "",
+      lhdcOn ? configField("LHDC 位深", "LHDC bit depth", "lhdc_bits", LHDC_BITS, cfg.lhdc_bits, true,
         (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " bit",
-        (v) => lhdcHz >= 96000 && Number(v) === 16),
-      configField("LDAC 码率", "LDAC bitrate", "ldac", LDAC_MODES, cfg.ldac, supported("LDAC")),
-      configField("LDAC 采样率", "LDAC sample rate", "ldac_hz", LDAC_HZ, cfg.ldac_hz, supported("LDAC"),
-        (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : khz(Number(v))),
-      configField("LDAC 位深", "LDAC bit depth", "ldac_bits", LDAC_BITS, cfg.ldac_bits, supported("LDAC"),
-        (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " bit"),
-      configField("发射功率", "Transmit power", "tx", TX_MODES, cfg.tx, true,
-        (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " dBm"),
+        (v) => lhdcHz >= 96000 && Number(v) === 16) : "",
+      ldacOn ? configField("LDAC 码率", "LDAC bitrate", "ldac", LDAC_MODES, cfg.ldac, true) : "",
+      ldacOn ? configField("LDAC 采样率", "LDAC sample rate", "ldac_hz", LDAC_HZ, cfg.ldac_hz, true,
+        (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : khz(Number(v))) : "",
+      ldacOn ? configField("LDAC 位深", "LDAC bit depth", "ldac_bits", LDAC_BITS, cfg.ldac_bits, true,
+        (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " bit") : "",
     ].join("");
+
+    const txHtml = configField("发射功率", "Transmit power", "tx", TX_MODES, cfg.tx, true,
+      (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " dBm");
 
     let hostHtml = "";
     if (s.platform && s.platform.host_control) {
@@ -1465,29 +1485,41 @@
         <div class="hint"><span class="zh">请在 Windows 声音设置中选择 USBPods S31 的采样率和位深。</span><span class="en">Select the USBPods S31 sample rate and bit depth in Windows sound settings.</span></div></div>`;
     }
 
+    const anyHiRes = supported("LHDC") || supported("LDAC");
+    const fixedNote = !anyHiRes
+      ? `<div class="hint"><span class="zh">当前耳机没有可调的高码率选项；只显示它支持的编码。</span></div>`
+      : (!lhdcOn && !ldacOn
+        ? `<div class="hint"><span class="zh">开启 LHDC 或 LDAC 后，可在这里调整码率、采样率和位深。</span></div>`
+        : "");
     const left = groupHtml("编码与格式", "Codec & format",
-      `<div class="group-body"><div class="codec-list">${rows}</div></div>` +
-      fieldHtml + hostHtml +
-      `<div class="config-actions"><button class="btn primary" type="button" data-device-action="connect">连接 <span class="en">Connect</span></button>
-        <button class="btn bad" type="button" data-device-action="disconnect">断开 <span class="en">Disconnect</span></button>
-        <button class="btn" type="button" data-device-action="scan">扫描 <span class="en">Scan</span></button></div>`);
+      `<div class="group-body"><div class="codec-list">${rows}</div>${fixedNote}</div>` + fieldHtml);
 
+    const lhdcActive = lhdcOn
+      ? kvRow("LHDC 配置", "LHDC setting", esc(cfgSummary(cfg.lhdc, cfg.lhdc_hz, cfg.lhdc_bits)))
+      : "";
+    const ldacActive = ldacOn
+      ? kvRow("LDAC 配置", "LDAC setting", esc(cfgSummary(cfg.ldac, cfg.ldac_hz, cfg.ldac_bits)))
+      : "";
     const active = groupHtml("当前配置", "Active configuration",
       kvRow("生效编码", "Effective codec", esc(codecDisplay(s.link && s.link.codec))) +
       kvRow("采样率", "Sample rate", s.link && s.link.connected ? khz((s.metrics || {}).codec_rate) : "--") +
       kvRow("位深", "Bit depth", s.link && s.link.connected ? `${(s.metrics || {}).codec_bits || "?"} bit` : "--") +
-      kvRow("LHDC 配置", "LHDC setting", esc(cfgSummary(cfg.lhdc, cfg.lhdc_hz, cfg.lhdc_bits))) +
-      kvRow("LDAC 配置", "LDAC setting", esc(cfgSummary(cfg.ldac, cfg.ldac_hz, cfg.ldac_bits))) +
-      kvRow("发射功率", "Transmit power", String(cfg.tx) === "auto" ? "Auto" : `${esc(String(cfg.tx))} dBm`));
+      lhdcActive + ldacActive);
+
+    const output = groupHtml("发射与主机", "Transmit & host", txHtml + hostHtml);
 
     const manage = groupHtml("设备管理", "Device management",
-      `<div class="group-body"><div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn small" type="button" data-device-action="rename">改名 <span class="en">Rename</span></button>
-        <button class="btn small bad" type="button" data-device-action="forget">忘记 <span class="en">Forget</span></button>
-        <button class="btn small" type="button" data-device-action="scan">扫描新耳机 <span class="en">Scan for headphones</span></button>
-      </div></div>`);
+      `<div class="group-body">
+        <div class="manage-grid">
+          <button class="btn small primary" type="button" data-device-action="connect">连接 <span class="en">Connect</span></button>
+          <button class="btn small bad" type="button" data-device-action="disconnect">断开 <span class="en">Disconnect</span></button>
+          <button class="btn small" type="button" data-device-action="rename">改名 <span class="en">Rename</span></button>
+          <button class="btn small bad" type="button" data-device-action="forget">忘记 <span class="en">Forget</span></button>
+          <button class="btn small wide" type="button" data-device-action="scan">扫描新耳机 <span class="en">Scan for headphones</span></button>
+        </div>
+      </div>`);
 
-    el("codec-panels").innerHTML = `<div class="split">${left}<div>${active}${manage}</div></div>`;
+    el("codec-panels").innerHTML = `<div class="split codec-split"><div>${left}${active}</div><div>${output}${manage}</div></div>`;
   }
 
   // ---------------------------------------------------------------- render entry
