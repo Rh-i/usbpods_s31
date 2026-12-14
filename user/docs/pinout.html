@@ -98,6 +98,29 @@ h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
 .net-svg .dot.audio{fill:var(--violet)}
 .net-svg .dot.usb{fill:var(--orange)}
 .net-svg .dot.pwr{fill:var(--gold)}
+.card-scroll{overflow:auto;border:1px solid var(--line);border-radius:12px;background:rgba(8,13,24,.55);padding:8px}
+.card-svg{display:block;width:100%;min-width:1100px;height:auto}
+.card-svg .card{fill:#0b1220;stroke:#263854;stroke-width:1.1}
+.card-svg .head{fill:rgba(110,168,254,.07)}
+.card-svg .s31{fill:rgba(110,168,254,.08);stroke:rgba(110,168,254,.7);stroke-width:1.4}
+.card-svg .t{font:550 11px var(--sans);fill:#dce7f8}
+.card-svg .sub{font:8px var(--mono);fill:#8b9bb8;letter-spacing:.08em}
+.card-svg .l{font:9px var(--mono);fill:#b8c6df}
+.card-svg .w{font:8px var(--sans);fill:var(--gold)}
+.card-svg .net{font:8px var(--mono);fill:#8b9bb8}
+.card-svg .pin{font:8.5px var(--mono);fill:#dce7f8}
+.card-svg .wire{fill:none;stroke:rgba(110,168,254,.5);stroke-width:1.1}
+.card-svg .wire.touch{stroke:rgba(86,212,221,.5)}
+.card-svg .wire.sd{stroke:rgba(93,211,158,.5)}
+.card-svg .wire.audio{stroke:rgba(182,146,246,.5)}
+.card-svg .wire.usb{stroke:rgba(255,166,87,.55)}
+.card-svg .wire.pwr{stroke:rgba(242,193,78,.5)}
+.card-svg .dot{fill:var(--blue)}
+.card-svg .dot.touch{fill:var(--cyan)}
+.card-svg .dot.sd{fill:var(--green)}
+.card-svg .dot.audio{fill:var(--violet)}
+.card-svg .dot.usb{fill:var(--orange)}
+.card-svg .dot.pwr{fill:var(--gold)}
 
 .chip-svg{width:100%;height:auto;display:block;position:relative;z-index:1}
 .chip-svg .pin{cursor:pointer}
@@ -211,7 +234,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 <body>
 <header class="topbar"><div class="wrap">
   <div class="brand"><b>S31</b><span>COMPANION / PIN PLAN</span></div>
-  <nav class="nav"><a href="#mcu">01 GPIO</a><a href="#topology">02 连接</a><a href="#expander">03 扩展器</a><a href="#audit">04 检查</a><a href="#table">05 全表</a></nav>
+  <nav class="nav"><a href="#mcu">01 GPIO</a><a href="#topology">02 连接</a><a href="#cards">03 卡片</a><a href="#expander">04 扩展器</a><a href="#audit">05 检查</a><a href="#table">06 全表</a></nav>
 </div></header>
 
 <main class="wrap">
@@ -262,8 +285,14 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
   <div class="topo-note"><span><b>SPARE</b>：GPIO5 / 37 / 38 / 39 / 42 / 46 / 56 / 60。</span><span><b>未连接</b>：GPIO26–32 Flash，GPIO41 NC。</span><span><b>HUSB</b>：专用 40/41，不是 GPIO40/41。</span></div>
 </section>
 
+<section class="section" id="cards">
+  <div class="sec-head"><span class="sec-num">03 / SYSTEM</span><h2>模块卡片连接</h2><p>外设卡片 + 真实逐 IO 走线</p></div>
+  <div class="card-scroll"><svg id="card-svg" class="card-svg" viewBox="0 0 1220 1200" role="img" aria-label="ESP32-S31 模块卡片连接图"></svg></div>
+  <div class="topo-note"><span><b>左侧</b>：RGB565、触摸、RTC、电源。</span><span><b>右侧</b>：I2C、SD、I2S、UART、USB、TCA9535。</span><span><b>每根线</b>对应一个 GPIO 网络。</span></div>
+</section>
+
 <section class="section" id="expander">
-  <div class="sec-head"><span class="sec-num">03 / EXPANDER</span><h2>TCA9535 低速 IO</h2><p>I2C 53/54 · INT 57</p></div>
+  <div class="sec-head"><span class="sec-num">04 / EXPANDER</span><h2>TCA9535 低速 IO</h2><p>I2C 53/54 · INT 57</p></div>
   <div class="exp-shell">
     <div class="exp-card">
       <div class="exp-head"><b>TCA<br>9535</b><div><strong>16-bit I²C expander</strong><span>ADDR 0x20–0x27 · INT → GPIO57</span></div></div>
@@ -283,7 +312,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 </section>
 
 <section class="section" id="audit">
-  <div class="sec-head"><span class="sec-num">04 / CHECK</span><h2>分配检查</h2><p>46 + 08 + 08 = 62</p></div>
+  <div class="sec-head"><span class="sec-num">05 / CHECK</span><h2>分配检查</h2><p>46 + 08 + 08 = 62</p></div>
   <div class="audit">
     <div class="card"><span class="tag ok">PASS</span><h3>数量与 IOMUX</h3><p>46 个 MCU 已分配，8 个空闲，8 个 Flash/NC；RGB565 使用固定 IOMUX，时序路径正确。</p></div>
     <div class="card"><span class="tag ok">PASS</span><h3>双烧录路径</h3><p>UART0 58/59 → CH343P；HUSB 专用 40/41 → ROM USB-OTG。两条路径互不占 GPIO，可互为备份。</p></div>
@@ -295,7 +324,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 </section>
 
 <section class="section" id="table">
-  <div class="sec-head"><span class="sec-num">05 / TABLE</span><h2>全部引脚</h2><p>62 个编号，包含 Flash/NC</p></div>
+  <div class="sec-head"><span class="sec-num">06 / TABLE</span><h2>全部引脚</h2><p>62 个编号，包含 Flash/NC</p></div>
   <div class="toolbar"><input id="table-search" class="search" placeholder="筛选 GPIO / 功能 / 备注…"></div>
   <div class="table-wrap"><table><thead><tr><th>GPIO</th><th>状态</th><th>分配</th><th>备注</th></tr></thead><tbody id="pin-table"></tbody></table></div>
 </section>
@@ -546,7 +575,71 @@ function renderNets(){
   svg.innerHTML=out;
 }
 
-renderSvg(); renderNets(); renderGrid(); renderExp(); renderTable(); selectPin(selected);
+
+const CARD_DEFS = [
+  {side:"left",title:"RGB565 / FPC",sub:"IOMUX · 21 网络",group:"RGB565 屏幕 / FPC"},
+  {side:"left",title:"触摸",sub:"I2C0 + INT",group:"触摸 / TOUCH"},
+  {side:"left",title:"RTC",sub:"32.768 kHz",group:"RTC 32.768 kHz"},
+  {side:"left",title:"电源 / 电池",sub:"KEY + HOLD + ADC",group:"电源 / 电池"},
+  {side:"right",title:"I2C1 / MPU + TCA",sub:"共享总线",group:"I2C1 / MPU6050 + TCA9535"},
+  {side:"right",title:"SD 卡",sub:"4-bit SDIO",group:"SD 卡 / SDIO slot0"},
+  {side:"right",title:"I2S",sub:"192k/24",group:"I2S 音频输入"},
+  {side:"right",title:"UART1",sub:"外部设备",group:"外部 UART1"},
+  {side:"right",title:"USB / 烧录",sub:"双路径",group:"USB / 烧录"},
+  {side:"right",title:"TCA9535",sub:"16-bit 低速 IO",group:"TCA9535 低速 IO"}
+];
+function renderCards(){
+  const svg=$('#card-svg'); const W=1220, rowH=23, headH=30, gap=14, cardW=330;
+  const left=CARD_DEFS.filter(c=>c.side==='left');
+  const right=CARD_DEFS.filter(c=>c.side==='right');
+  const layout=(cards,side)=>{
+    let y=55;
+    cards.forEach(c=>{
+      c.x=side==='left'?20:870;
+      c.y=y; c.rows=NETS.find(g=>g.g===c.group).rows; c.rowY=[]; c.cls=NETS.find(g=>g.g===c.group).cls;
+      y+=headH;
+      c.rows.forEach(()=>{c.rowY.push(y); y+=rowH;});
+      c.h=y-c.y+8; y+=gap;
+    });
+    return y;
+  };
+  const leftEnd=layout(left,'left'); const rightEnd=layout(right,'right');
+  const bodyBottom=Math.max(leftEnd,rightEnd)+10;
+  let out=`<rect class="s31" x="470" y="45" width="300" height="${bodyBottom-45}" rx="16"/>
+    <text class="t" x="620" y="${(bodyBottom+45)/2-6}" text-anchor="middle">ESP32-S31</text>
+    <text class="sub" x="620" y="${(bodyBottom+45)/2+14}" text-anchor="middle">MCU · 46 GPIO USED</text>
+    <text class="sub" x="620" y="${(bodyBottom+45)/2+30}" text-anchor="middle">HUSB 40/41 · EN</text>`;
+  const drawRow=(c,r,y)=>{
+    const isGpio=/^GPIO\d+$/.test(r[0]);
+    const s31x=c.side==='left'?470:770;
+    const cardEdge=c.side==='left'?c.x+cardW:c.x;
+    if(isGpio){
+      out += `<line class="wire ${c.cls}" x1="${cardEdge}" y1="${y-4}" x2="${s31x}" y2="${y-4}"/>
+        <circle class="dot ${c.cls}" cx="${s31x}" cy="${y-4}" r="2.5"/>
+        <text class="net" x="${c.side==='left'?410:820}" y="${y-9}" text-anchor="middle">${esc(r[1])}</text>
+        <text class="pin" x="${c.side==='left'?462:778}" y="${y}" text-anchor="${c.side==='left'?'end':'start'}">${esc(r[0])}</text>`;
+    }
+    if(isGpio){
+      out += `<text class="l" x="${c.x+14}" y="${y}">${esc(r[2])}</text>
+        <text class="w" x="${c.x+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
+    }else{
+      out += `<text class="l" x="${c.x+14}" y="${y}">${esc(r[0])}</text>
+        <text class="l" x="${c.x+92}" y="${y}">${esc(r[2])}</text>
+        <text class="w" x="${c.x+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
+    }
+  };
+  [...left,...right].forEach(c=>{
+    out += `<rect class="card" x="${c.x}" y="${c.y}" width="${cardW}" height="${c.h}" rx="10"/>
+      <rect class="head" x="${c.x}" y="${c.y}" width="${cardW}" height="${headH}" rx="10"/>
+      <text class="t" x="${c.x+14}" y="${c.y+19}">${esc(c.title)}</text>
+      <text class="sub" x="${c.x+cardW-14}" y="${c.y+19}" text-anchor="end">${esc(c.sub)}</text>`;
+    c.rows.forEach((r,i)=>drawRow(c,r,c.rowY[i]));
+  });
+  svg.setAttribute('viewBox',`0 0 ${W} ${bodyBottom+20}`);
+  svg.innerHTML=out;
+}
+
+renderSvg(); renderNets(); renderCards(); renderGrid(); renderExp(); renderTable(); selectPin(selected);
 </script>
 </body>
 </html>
