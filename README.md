@@ -37,6 +37,19 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
 - 诊断页的 trace 覆盖 USB、AVDTP、PCM slot、编码超预算、静音和心跳事件；WebUI 可标记、暂停、导出和清空
 
+## 引脚图
+
+完整、可交互的静态页面：[docs/pinout.html](docs/pinout.html)。直接在浏览器打开这个文件即可；GitHub 的文件页只显示源码，不是渲染页。也可以运行 `python3 -m http.server` 后访问 `/docs/pinout.html`。
+
+当前固件只占用 WS2812（GPIO19/37，兼容当前板和旧板）和调试 USB Serial/JTAG（GPIO33/34）；产品 USB 是专用 USB_DP/DM（模块 40/41），不占 GPIO。Flash 使用模块内部 GPIO26–32；32 MB PSRAM 在封装内，不占 GPIO。GPIO29/41 不可用，其余 50 个 GPIO 当前空闲。WROOM-3 排针实际引出 54 个 GPIO：0–25、33–40、42–61。
+
+做底板前先看页面里的冲突提示：
+
+- RGB565 并行 16 位数据是 `GPIO8–19 + 33–36`，其中 **33/34 是 USB Serial/JTAG 调试脚**，19 是 LED alt，35/36 是 SD1 D0/D1；同步脚 40 是 SD1 CMD。产品 USB 用专用 40/41，所以 16 位并行 RGB + 产品 USB 可行，但要放弃 USB 调试口（改用 pad JTAG 54–57 或 UART0 烧录），并关掉/搬走 19 的 LED。需要同时保留调试口/SD 时，可选 4 线 QSPI（例如 9–14）或 8 位 RGB（只有 RGB332）。
+- SD slot0 = `20–25`，与 SPI2 IOMUX 重合；SD slot1 = `35–40`，与 LCD DATA14–18 / PCLK 重合，其中 37 还是当前 LED。SPI2 另有 octal 复用 `9–19`。
+- Boot/strap = `36 VDD_SPI 电压 / 37 USB2JTAG select / 60·61 boot mode select`（61 是下载 strap）；38/39/40 被 IDF 标为 boot select，但 datasheet 只列 60/61，复位时保持高/勿强拉。JTAG = `54–57`；UART0 = `58 TX / 59 RX`；EN/CHIP_PU 是复位。
+- I2S、I2C、UART1/2、RMT/PWM 没有固定引脚，任意空闲 GPIO 走 GPIO matrix。
+
 ## 构建
 
 安装 ESP-IDF 6.1.x、Rust 工具链和组件管理器依赖：
