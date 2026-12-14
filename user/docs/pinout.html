@@ -187,7 +187,12 @@ h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
 .pin-grid button.reserved{border-left:2px solid var(--red);opacity:.55}
 .pin-grid button.strap{border-left:2px solid var(--gold)}
 .pin-grid button.dim{display:none}
+.tca-tables{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .tca-step{border:1px solid var(--line);border-radius:12px;background:rgba(11,18,32,.62);padding:16px;margin-bottom:14px}
+.tca-table{width:100%;border-collapse:collapse;font-size:10px}
+.tca-table th{background:rgba(110,168,254,.07);color:var(--muted2);font:9px var(--mono);text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}
+.tca-table td{padding:6px 8px;border-bottom:1px solid rgba(122,154,214,.10);color:var(--muted);font:9.5px var(--sans);vertical-align:top}
+.tca-table td:first-child{font-family:var(--mono);color:var(--text)}
 .step-kicker{font:9px var(--mono);letter-spacing:.16em;color:var(--gold);margin-bottom:4px}
 .tca-step h3{margin:0 0 12px;font:400 18px var(--serif);color:var(--text)}
 .tca-flow{display:grid;grid-template-columns:180px minmax(0,1fr) 180px;gap:14px;align-items:center}
@@ -256,6 +261,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
   .audit{grid-template-columns:1fr}
   .tca-flow{grid-template-columns:1fr}
   .tca-wire{grid-template-columns:50px 70px 16px minmax(0,1fr)}
+  .tca-tables{grid-template-columns:1fr}
   .search{margin-left:0;width:100%}
 }
 </style>
@@ -263,7 +269,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 <body>
 <header class="topbar"><div class="wrap">
   <div class="brand"><b>S31</b><span>COMPANION / PIN PLAN</span></div>
-  <nav class="nav"><a href="#mcu">01 GPIO</a><a href="#cards">02 模块</a><a href="#expander">03 扩展器</a><a href="#audit">04 检查</a><a href="#table">05 全表</a></nav>
+  <nav class="nav"><a href="#mcu">01 GPIO</a><a href="#cards">02 模块</a><a href="#audit">03 检查</a><a href="#table">04 全表</a></nav>
 </div></header>
 
 <main class="wrap">
@@ -321,42 +327,53 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
   <div class="sec-head"><span class="sec-num">02 / MODULE</span><h2>模块卡片连接</h2><p>选择一个模块 · 只显示它的真实引脚与网络</p></div>
   <div class="card-tabs" id="card-tabs"></div>
   <div class="card-scroll"><svg id="card-svg" class="card-svg" viewBox="0 0 1600 1000" role="img" aria-label="ESP32-S31 模块卡片连接图"></svg></div>
+  <div class="tca-tables" id="tca-tables" hidden>
+    <div class="tca-step">
+      <div class="step-kicker">STEP 1</div>
+      <h3>① 单片机 → TCA9555</h3>
+      <table class="tca-table">
+        <thead><tr><th>ESP32-S31</th><th>信号</th><th>TCA9555</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>GPIO53</td><td>SDA</td><td>SDA</td><td>I2C1 数据，需上拉</td></tr>
+          <tr><td>GPIO54</td><td>SCL</td><td>SCL</td><td>I2C1 时钟，需上拉</td></tr>
+          <tr><td>GPIO57</td><td>INT</td><td>INT</td><td>开漏中断输入</td></tr>
+          <tr><td>3.3V</td><td>VCC</td><td>VDD</td><td>3.3V 供电</td></tr>
+          <tr><td>GND</td><td>GND</td><td>GND</td><td>共地</td></tr>
+          <tr><td>—</td><td>ADDR</td><td>0x20–0x27</td><td>A0–A2 配置地址</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="tca-step">
+      <div class="step-kicker">STEP 2</div>
+      <h3>② TCA9555 → 外设</h3>
+      <table class="tca-table">
+        <thead><tr><th>TCA9555</th><th>外设</th><th>方向</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>P00</td><td>返回键</td><td>输入</td><td>—</td></tr>
+          <tr><td>P01</td><td>充电 CHG</td><td>输入</td><td>开漏输入</td></tr>
+          <tr><td>P02</td><td>充电 PG</td><td>输入</td><td>开漏输入</td></tr>
+          <tr><td>P03</td><td>LCD RESET</td><td>输出</td><td>上电默认输入，加 RC/下拉</td></tr>
+          <tr><td>P04</td><td>触摸 RST</td><td>输出</td><td>上电默认输入，加 RC/下拉</td></tr>
+          <tr><td>P05</td><td>拨轮 A</td><td>输入</td><td>快速旋转丢步风险</td></tr>
+          <tr><td>P06</td><td>拨轮 B</td><td>输入</td><td>快速旋转丢步风险</td></tr>
+          <tr><td>P07</td><td>拨轮 S</td><td>输入</td><td>—</td></tr>
+          <tr><td>P10</td><td>普通 LED</td><td>输出</td><td>—</td></tr>
+          <tr><td>P11</td><td>预留按钮 1</td><td>输入</td><td>—</td></tr>
+          <tr><td>P12</td><td>预留按钮 2</td><td>输入</td><td>—</td></tr>
+          <tr><td>P13</td><td>SD 检测</td><td>输入</td><td>可选</td></tr>
+          <tr><td>P14</td><td>PMIC IRQ</td><td>输入</td><td>可选</td></tr>
+          <tr><td>P15</td><td>CH343P VBUS 检测</td><td>输入</td><td>可选</td></tr>
+          <tr><td>P16–P17</td><td>空闲</td><td>—</td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
   <div class="topo-note"><span><b>选择上方模块</b>：芯片上高亮的引脚就是该模块用到的 GPIO。</span><span><b>卡片列表</b>与高亮引脚一一对应；TCA 本地 IO 只占扩展脚。</span><span><b>其他引脚</b>淡显，位置仍按真实 64-pin 符号。</span></div>
 </section>
 
-<section class="section" id="expander">
-  <div class="sec-head"><span class="sec-num">03 / EXPANDER</span><h2>TCA9555 低速 IO</h2><p>两步：单片机连接 → 外设连接</p></div>
-  <div class="tca-step">
-    <div class="step-kicker">STEP 1</div>
-    <h3>① 单片机 → TCA9555</h3>
-    <div class="tca-flow">
-      <div class="tca-node"><b>ESP32-S31</b><span>I2C1 master · 3.3V</span></div>
-      <div class="tca-wires">
-        <div class="tca-wire"><span>SDA</span><b>GPIO53</b><i>→</i><b>TCA9555 SDA</b></div>
-        <div class="tca-wire"><span>SCL</span><b>GPIO54</b><i>→</i><b>TCA9555 SCL</b></div>
-        <div class="tca-wire"><span>INT</span><b>GPIO57</b><i>←</i><b>TCA9555 INT</b></div>
-        <div class="tca-wire"><span>VCC</span><b>3.3V</b><i>→</i><b>TCA9555 VDD</b></div>
-        <div class="tca-wire"><span>GND</span><b>GND</b><i>→</i><b>TCA9555 GND</b></div>
-        <div class="tca-wire"><span>ADDR</span><b>0x20–0x27</b><i>·</i><b>地址由 A0–A2 配置</b></div>
-      </div>
-      <div class="tca-node"><b>TCA9555</b><span>16-bit I2C IO expander</span></div>
-    </div>
-    <div class="exp-note" style="border-color:var(--blue);margin-top:12px">与 MPU6050 共用 I2C1；400 kHz；SDA/SCL 需要上拉，INT 为开漏低有效。</div>
-  </div>
-  <div class="tca-step">
-    <div class="step-kicker">STEP 2</div>
-    <h3>② TCA9555 → 外设</h3>
-    <div class="exp-card">
-      <div class="exp-head"><b>TCA<br>9555</b><div><strong>16-bit I²C expander</strong><span>P00–P07 / P10–P17</span></div></div>
-      <div class="exp-grid" id="exp-grid"></div>
-      <div class="exp-note">拨轮 A/B/S 走 INT 读取；1 ms 全量读写在 400 kHz 下约 0.21 ms。快速旋转若丢步，把 A/B 移回 GPIO5/42。</div>
-      <div class="exp-note">P03/P04 是输出，扩展器未初始化时默认输入；给 LCD/触摸复位加 RC 或下拉，保证上电保持复位。</div>
-    </div>
-  </div>
-</section>
 
 <section class="section" id="audit">
-  <div class="sec-head"><span class="sec-num">04 / CHECK</span><h2>分配检查</h2><p>46 + 08 + 08 = 62</p></div>
+  <div class="sec-head"><span class="sec-num">03 / CHECK</span><h2>分配检查</h2><p>46 + 08 + 08 = 62</p></div>
   <div class="audit">
     <div class="card"><span class="tag ok">PASS</span><h3>数量与 IOMUX</h3><p>46 个 MCU 已分配，8 个空闲，8 个 Flash/NC；RGB565 使用固定 IOMUX，时序路径正确。</p></div>
     <div class="card"><span class="tag ok">PASS</span><h3>双烧录路径</h3><p>UART0 58/59 → CH343P；HUSB 专用 40/41 → ROM USB-OTG。两条路径互不占 GPIO，可互为备份。</p></div>
@@ -368,7 +385,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 </section>
 
 <section class="section" id="table">
-  <div class="sec-head"><span class="sec-num">05 / TABLE</span><h2>全部引脚</h2><p>62 GPIO + 专用脚 · 可按类型筛选</p></div>
+  <div class="sec-head"><span class="sec-num">04 / TABLE</span><h2>全部引脚</h2><p>62 GPIO + 专用脚 · 可按类型多选（并集）</p></div>
   <div class="toolbar" id="table-filters">
     <button data-tf="all" class="on">全部</button>
     <button data-tf="assigned">已分配</button>
@@ -615,7 +632,7 @@ function renderGrid(){
 function renderExp(){
   $('#exp-grid').innerHTML=EXP.map(([p,f,d])=>`<div class="exp-pin ${f==='空闲'?'free':''}"><b>${p}</b><span>${esc(f)}</span><em>${d}</em></div>`).join('');
 }
-let tableFilter="all", tableQuery="";
+let tableFilters=new Set(), tableQuery="";
 function renderTable(){
   const rows = PINS.map(p=>{
     const cls = p.status==='spare' && !p.strap ? 'spare' : p.strap ? 'strap' : p.status;
@@ -644,14 +661,20 @@ function applyFilter(){
 function filterTable(){
   document.querySelectorAll('#pin-table tr').forEach(tr=>{
     const st=tr.dataset.status||'', mv=tr.dataset.move||'';
-    const okF = tableFilter==='all' || (['assigned','spare','reserved','dedicated'].includes(tableFilter) ? st===tableFilter : mv===tableFilter);
+    const okF = tableFilters.size===0 || [...tableFilters].some(f=>['assigned','spare','reserved','dedicated'].includes(f) ? st===f : mv===f);
     const q=tableQuery.trim().toLowerCase();
     const okQ = !q || tr.innerText.toLowerCase().includes(q);
     tr.classList.toggle('dim',!(okF&&okQ));
   });
 }
-document.querySelectorAll('#table-filters button[data-tf]').forEach(b=>b.addEventListener('click',()=>{
-  tableFilter=b.dataset.tf; document.querySelectorAll('#table-filters button[data-tf]').forEach(x=>x.classList.toggle('on',x===b)); filterTable();
+const tfButtons=[...document.querySelectorAll('#table-filters button[data-tf]')];
+tfButtons.forEach(b=>b.addEventListener('click',()=>{
+  const v=b.dataset.tf;
+  if(v==='all') tableFilters.clear();
+  else if(tableFilters.has(v)) tableFilters.delete(v);
+  else tableFilters.add(v);
+  tfButtons.forEach(x=>x.classList.toggle('on',x.dataset.tf==='all'?tableFilters.size===0:tableFilters.has(x.dataset.tf)));
+  filterTable();
 }));
 $('#table-search').addEventListener('input',e=>{tableQuery=e.target.value;filterTable();});
 
@@ -765,7 +788,10 @@ function renderCardTabs(){
 }
 function renderCards(idx=activeCard){
   activeCard=idx;
-  const card=CARD_DEFS[idx]; const rows=card.dedicated?DEDICATED_ROWS:NETS.find(g=>g.g===card.group).rows;
+  const card=CARD_DEFS[idx]; const isTca=card.group==='TCA9555 低速 IO';
+  $('#tca-tables').hidden=!isTca; $('.card-scroll').hidden=isTca;
+  if(isTca){ renderCardTabs(); return; }
+  const rows=card.dedicated?DEDICATED_ROWS:NETS.find(g=>g.g===card.group).rows;
   const svg=$('#card-svg'); const W=1340, cardY=140, cardW=650, rowH=26, headH=30;
   const chip={x:100,y:280,w:420,h:420};
   const cardX=650;
@@ -826,7 +852,7 @@ function renderCards(idx=activeCard){
   renderCardTabs();
 }
 
-renderSvg(); renderCards(0); renderGrid(); renderExp(); renderTable(); selectPin(selected);
+renderSvg(); renderCards(0); renderGrid(); renderTable(); selectPin(selected);
 </script>
 </body>
 </html>
