@@ -1270,8 +1270,11 @@
       `<div class="meter">${meterRow("PSRAM 使用", "PSRAM usage",
         [["ps", pct(psUsed, psTotal)]],
         `${bytes(psUsed)} / ${bytes(psTotal)} · free ${bytes(psFree)}`)}</div>` +
+      (legacyLayout ? "" :
+        kvRow("编码包共享池", "Codec packet pool", bytes(11392)) +
+        kvRow("CDC 环形缓冲", "CDC rings", bytes(5120))) +
       kvRow("最大连续块", "Largest free block", bytes(psLargest)) +
-      `<p class="mem-note"><span class="zh">PSRAM 容量大但经过 cache，延迟高于内部 SRAM；FDK AAC 的大工作池在这里，PCM、ISR 和任务栈仍留在内部 SRAM。</span><span class="en">PSRAM has ample capacity but goes through cache; the FDK AAC large workspace lives here, while PCM, ISRs and task stacks stay in internal SRAM.</span></p>`,
+      `<p class="mem-note"><span class="zh">PSRAM 容量大但经过 cache，延迟高于内部 SRAM；编码包共享池、CDC 环和 FDK AAC 大工作池在这里，PCM、ISR 和任务栈仍留在内部 SRAM。</span><span class="en">PSRAM has ample capacity but goes through cache; the codec packet pool, CDC rings and FDK AAC large workspace live here, while PCM, ISRs and task stacks stay in internal SRAM.</span></p>`,
       "mb0");
 
     const nvsGroup = groupHtml("NVS / 非易失存储", "NVS / Non-volatile storage",
@@ -1286,7 +1289,7 @@
     // the console snapshots to on-demand PSRAM. Detect by the live static
     // total so a rollback to v1.0.5 still shows the right breakdown.
     const legacyLayout = staticUsed > 170000;
-    const pktQueueBytes = legacyLayout ? 42512 : 11392;
+    const pktQueueBytes = legacyLayout ? 42512 : 0;
     const diagBytes = legacyLayout ? 5476 : 3172;
     const btstackBytes = legacyLayout ? 22192 : 20968;
     const usbBytes = legacyLayout ? 9856 : 4736;
@@ -1294,12 +1297,10 @@
     const staticOther = Math.max(0, staticUsed - staticCategorized);
     const consumerNote = legacyLayout
       ? `<p class="mem-note"><span class="zh">分类基于 v1.0.5 构建，“其他”= 静态总量 − 已分类。编码包队列明细：LHDC 11.1K、AAC 9.4K、SBC 9.4K、AAC-ELD 8K、LDAC 3.5K；同一时刻只使用一个编码器。PCM 槽位池由 USB ISR 写入，必须留在内部 SRAM。任务栈和编码器工作区在 heap 里，不在此表。</span><span class="en">Categories reflect the v1.0.5 build; “Other” is the static total minus the classified items. Packet queues: LHDC 11.1K, AAC 9.4K, SBC 9.4K, AAC-ELD 8K, LDAC 3.5K; only one codec is active at a time. The PCM slot arena is written from the USB ISR and must stay in internal SRAM. Task stacks and encoder workspaces live in the heap, not in this table.</span></p>`
-      : `<p class="mem-note"><span class="zh">分类基于当前优化构建，“其他”= 静态总量 − 已分类。编码包队列已合并为一个 11.4K 共享池，五个 codec 轮流使用；切换时由 owner 校验防止重叠，原来的五个独立队列约 42.5K，已释放约 31K。诊断缓冲 = 事件 trace 1.25K + coredump 1.9K；console 任务快照改为按需 PSRAM。CDC TX/RX 环已搬到 PSRAM，BTstack 连接池按单耳机配置为 1。LHDC 冷 helper 已移到 flash，IRAM 只保留约 14.7K 热路径。PCM 槽位池由 USB ISR 写入，必须留在内部 SRAM。任务栈和编码器工作区在 heap 里，不在此表。剩余大项是 PCM 池 64K：缩到 48K 可省 16K，但会降低 LHDC 192k/24 的抖动余量，风险高。</span><span class="en">Categories reflect the current optimized build; “Other” is the static total minus the classified items. The five codec queues now share one 11.4K pool (owner-checked on every codec switch), freeing about 31K from the former ~42.5K. Diagnostic buffers = 1.25K event trace + 1.9K coredump; the console task snapshots now allocate on demand from PSRAM. The CDC TX/RX rings live in PSRAM, and the BTstack pool is sized for one HCI connection (single headset). LHDC cold helpers moved to flash; only about 14.7K of hot code remains in IRAM. The PCM slot arena is written from the USB ISR and must stay in internal SRAM. Task stacks and encoder workspaces live in the heap, not in this table. The remaining large item is the 64K PCM arena: shrinking it to 48K saves 16K but reduces LHDC 192k/24 jitter margin, so it is high risk.</span></p>`;
+      : `<p class="mem-note"><span class="zh">分类基于当前优化构建，“其他”= 静态总量 − 已分类。编码包共享池 11.4K 已放到 PSRAM，不占内部静态；原来五个独立队列约 42.5K，改用共享池后释放约 31K。诊断缓冲 = 事件 trace 1.25K + coredump 1.9K；console 任务快照改为按需 PSRAM。CDC TX/RX 环已搬到 PSRAM，BTstack 连接池按单耳机配置为 1。LHDC 冷 helper 已移到 flash，IRAM 只保留约 14.7K 热路径。PCM 槽位池由 USB ISR 写入，必须留在内部 SRAM。任务栈和编码器工作区在 heap 里，不在此表。剩余大项是 PCM 池 64K：缩到 48K 可省 16K，但会降低 LHDC 192k/24 的抖动余量，风险高。</span><span class="en">Categories reflect the current optimized build; “Other” is the static total minus the classified items. The 11.4K codec packet pool now lives in PSRAM, so it is not counted in internal static; it replaced the former ~42.5K of separate queues. Diagnostic buffers = 1.25K event trace + 1.9K coredump; the console task snapshots now allocate on demand from PSRAM. The CDC TX/RX rings live in PSRAM, and the BTstack pool is sized for one HCI connection (single headset). LHDC cold helpers moved to flash; only about 14.7K of hot code remains in IRAM. The PCM slot arena is written from the USB ISR and must stay in internal SRAM. Task stacks and encoder workspaces live in the heap, not in this table. The remaining large item is the 64K PCM arena: shrinking it to 48K saves 16K but reduces LHDC 192k/24 jitter margin, so it is high risk.</span></p>`;
     const consumers = groupHtml("主要静态占用", "Major static consumers",
       kvRow("PCM 槽位池", "PCM slot arena", bytes(65536)) +
-      kvRow(legacyLayout ? "编码包队列" : "编码包共享池",
-        legacyLayout ? "Codec packet queues" : "Shared codec packet pool",
-        bytes(pktQueueBytes)) +
+      (legacyLayout ? kvRow("编码包队列", "Codec packet queues", bytes(42512)) : "") +
       kvRow("BTstack 静态池", "BTstack pools & state", bytes(btstackBytes)) +
       kvRow("USB / CDC 缓冲", "USB / CDC buffers", bytes(usbBytes)) +
       kvRow("ISR 栈", "ISR stack", bytes(8192)) +

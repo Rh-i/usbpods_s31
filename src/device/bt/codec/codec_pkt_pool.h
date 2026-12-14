@@ -1,13 +1,14 @@
 /**
  * @file codec_pkt_pool.h
- * @brief Shared internal-SRAM pool for the per-codec encoded-packet queues.
+ * @brief Shared PSRAM pool for the per-codec encoded-packet queues.
  *
  * Only one A2DP codec is active at a time, but each codec keeps its own
  * packet queue.  Keeping all five queues in .bss wastes about 31 KiB of
  * internal SRAM while a codec such as AAC-ELD is running.  This module
  * provides one 11,392-byte pool (the size of the largest queue, LHDC) that
  * the active codec borrows.  The queues are task-context only, never
- * touched by an ISR or DMA, so the pool stays in internal SRAM.
+ * touched by an ISR or DMA, so the pool lives in PSRAM and falls back to
+ * internal SRAM on boards without PSRAM.
  *
  * Ownership is explicit: acquire() fails if another codec still owns the
  * pool, which turns a codec-switch ordering bug into a clean configuration
@@ -18,7 +19,7 @@
 
 #include <stddef.h>
 
-/* Internal .bss size of one LHDC queue: 16 * sizeof(lhdc_pkt_t). */
+/* Pool size: one LHDC queue (16 * sizeof(lhdc_pkt_t)). */
 #define CODEC_PKT_POOL_BYTES 11392U
 
 typedef enum {

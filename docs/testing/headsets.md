@@ -396,3 +396,14 @@ LHDC CPU 热路径 bit-exact 优化、IRAM 补齐、16 包队列、AVRCP 延迟 
   PSRAM used 5,224 B；CPU1 约 78%，`rates.push_drops=0`。
 - 注意：LHDC bench 会临时分配约 75 KB 内部工作区，会把 `sram_min`
   拉低；这是诊断扰动，不是稳态占用。
+
+#### 2026-12-14 编码包共享池移到 PSRAM
+
+- `codec_pkt_pool` 首次 acquire 时用 `heap_caps_aligned_alloc` 优先从 PSRAM
+  分配 11,392 B，失败再回退内部 SRAM；队列只在编码/BTstack 任务上下文访问，
+  不走 ISR/DMA。
+- `sram_static` 143,232→131,840 B；PSRAM 增加约 11.4 KB。
+- AAC-ELD（AirPods）实测 33 包/s、`rates.push_drops=0`、CPU1 约 71%，
+  内部空闲 163,475 B、最大连续块 98,304 B。
+- LDAC/LHDC 未在这次改动后重新做耳机实测；队列代码与编码器无关，但高码率
+  路径仍建议复测。
