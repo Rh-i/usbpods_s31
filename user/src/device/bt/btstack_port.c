@@ -13,7 +13,7 @@
 /* 上游 port/esp32/components/btstack/btstack_port_esp32.c 提供 */
 extern uint8_t btstack_init(void);
 
-/* A2DP Source 引擎（src/device/bt/btstack_avdtp_source.c）提供 */
+/* A2DP Source 引擎（user/src/device/bt/btstack_avdtp_source.c）提供 */
 extern int btstack_main(int argc, const char *argv[]);
 
 uint8_t usbpods_btstack_init(void)

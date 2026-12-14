@@ -1,7 +1,7 @@
 /*
  * codec_lhdc.c — Savitech LHDC V5 (vendor 0x053A, codec 0x4C35) A2DP source.
  *
- * Encoder: the Rust lhdcv5 crate (third_party/lhdcv5, no_std port, staticlib)
+ * Encoder: the Rust lhdcv5 crate (user/third_party/lhdcv5, no_std port, staticlib)
  * behind its C wrapper lhdcv5BT_enc.c.  One encode call consumes exactly one
  * 5 ms frame (240/480/960 samples at 48/96/192 k); the wrapper's internal
  * circular buffer flushes a complete multi-frame payload when enough frames

@@ -1,9 +1,9 @@
 LHDC V5 component notice
 ========================
 
-The C++ wrapper under firmware/third_party/lhdcv5/src (lhdcv5BT_enc.c and
+The C++ wrapper under user/third_party/lhdcv5/src (lhdcv5BT_enc.c and
 related AOSP-derived files) carries the Android Open Source Project Apache
-License 2.0 notice. The Rust no_std port under firmware/third_party/lhdcv5/src
+License 2.0 notice. The Rust no_std port under user/third_party/lhdcv5/src
 is part of this repository and is distributed under the same source terms
 for the personal, non-commercial project.
 

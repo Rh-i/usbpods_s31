@@ -1,7 +1,7 @@
 # ==============================================================================
 # FDK-AAC 2.0.3 IDF 组件（编码器子集）
 #
-# 直接编译 third_party/fdk-aac 的源文件，不调用 add_subdirectory：
+# 直接编译 user/third_party/fdk-aac 的源文件，不调用 add_subdirectory：
 # IDF 6.1 的组件依赖扫描以 script 模式执行 CMakeLists，add_subdirectory
 # 在该模式下不可用。
 #

@@ -2,7 +2,7 @@
  * @file board_cfg.hpp
  * @brief 宿主板级实例与配置
  *
- * 板级实例只放在宿主（main/board/），库内不定义具体板子的对象。
+ * 板级实例只放在宿主（user/main/board/），库内不定义具体板子的对象。
  */
 
 #ifndef __USBPODS_BOARD_CFG_HPP__

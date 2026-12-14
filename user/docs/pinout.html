@@ -344,7 +344,7 @@ footer b{color:var(--muted)}
 <footer>
   <b>专用脚</b>：USB OTG D+ = 模块 40 / 芯片 44，D- = 模块 41 / 芯片 45，不占 GPIO；USB Serial/JTAG D-/D+ = GPIO33/34；EN/CHIP_PU 是复位。<br>
   <b>模组引出</b>：WROOM-3 排针实际是 54 个 GPIO（0–25、33–40、42–61）；26–32、29、41 不在排针。<br>
-  <b>数据来源</b>：ESP-IDF 6.1.1 `soc/esp32s31` 的 `soc_caps.h`、`io_mux_reg.h`、`adc_channel.h`、`touch_sensor_channel.h`、`sdmmc_pins.h`、`spi_pins.h`；当前固件 `main/Kconfig.projbuild` 与 `src/bsp`。<br>
+  <b>数据来源</b>：ESP-IDF 6.1.1 `soc/esp32s31` 的 `soc_caps.h`、`io_mux_reg.h`、`adc_channel.h`、`touch_sensor_channel.h`、`sdmmc_pins.h`、`spi_pins.h`；当前固件 `main/Kconfig.projbuild` 与 `user/src/bsp`。<br>
   这是芯片级引脚能力图；ESP32-S31-WROOM-3 模块和底板实际引出的脚可能更少。GPIO matrix 能力（I2S/I2C/UART1/2/RMT/PWM）适用于任意有效 GPIO。EN/CHIP_PU、USB OTG D+/D-、USB Serial/JTAG 属于专用引脚/接口，不在这 62 个 GPIO 内。
 </footer>
 </div>

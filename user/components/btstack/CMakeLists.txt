@@ -1,10 +1,10 @@
 # ==============================================================================
 # BTstack v1.8.3 ESP32-S31 接入组件
 #
-# 只引用 third_party/btstack 的上游源码，不改上游仓库：
+# 只引用 user/third_party/btstack 的上游源码，不改上游仓库：
 #   - Classic-only 源目录 + FreeRTOS/embedded 平台层
 #   - ESP32 VHCI 传输、NVS TLV
-#   - 配置头来自 components/btstack_config
+#   - 配置头来自 user/components/btstack_config
 #
 # 上游 port/esp32/components/btstack/CMakeLists.txt 用 CONFIG_BTDM_CTRL_MODE_BTDM
 # 作为 Classic 源的门控；S31 是 BR/EDR only，所以这里直接显式加入 src/classic，

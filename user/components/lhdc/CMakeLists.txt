@@ -1,4 +1,4 @@
-# Savitech LHDC V5 encoder: Rust staticlib (third_party/lhdcv5) + its C wrapper.
+# Savitech LHDC V5 encoder: Rust staticlib (user/third_party/lhdcv5) + its C wrapper.
 #
 # The Rust crate is no_std and allocates through newlib malloc/free (see
 # src/rt.rs), so the archive links directly into the IDF firmware.  The

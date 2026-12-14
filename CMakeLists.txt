@@ -216,7 +216,7 @@ file(WRITE "${_usbpods_hash_stamp}" "${_usbpods_defaults_hash}")
 # ==============================================================================
 # 4) IDF project + 构建期配置守卫
 # ==============================================================================
-# components/ 是第三方包装组件；src/ 下的子目录是应用层组件。
+# user/components 是第三方包装组件；user/src 下的子目录是应用层组件。
 # 应用代码已移到 user/ 下，EXTRA_COMPONENT_DIRS 继续给 IDF 组件系统提供路径。
 set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_LIST_DIR}/user/components"

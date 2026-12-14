@@ -2,7 +2,7 @@
  * @file task.hpp
  * @brief FreeRTOS 任务入口声明
  *
- * 任务体放在 src/tasks/，由宿主 app_init() 创建；任务只做调度和状态机，
+ * 任务体放在 user/src/tasks/，由宿主 app_init() 创建；任务只做调度和状态机，
  * 不直接配置外设（外设初始化在 board_init()）。
  */
 
