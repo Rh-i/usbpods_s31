@@ -189,6 +189,11 @@ h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
 .pin-grid button.reserved{border-left:2px solid var(--red);opacity:.55}
 .pin-grid button.strap{border-left:2px solid var(--gold)}
 .pin-grid button.dim{display:none}
+.tca-layout{display:block}
+.tca-layout.tca-mode{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:14px;align-items:center}
+.tca-layout.tca-mode .card-scroll{border:0;background:transparent;padding:0}
+.tca-layout.tca-mode .card-svg{min-width:0;width:100%}
+.tca-layout.tca-mode .tca-tables{grid-template-columns:1fr}
 .tca-tables{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .tca-step{border:1px solid var(--line);border-radius:12px;background:rgba(11,18,32,.62);padding:16px;margin-bottom:14px}
 .tca-table{width:100%;border-collapse:collapse;font-size:10px}
@@ -264,6 +269,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
   .tca-flow{grid-template-columns:1fr}
   .tca-wire{grid-template-columns:50px 70px 16px minmax(0,1fr)}
   .tca-tables{grid-template-columns:1fr}
+  .tca-layout.tca-mode{grid-template-columns:1fr}
   .search{margin-left:0;width:100%}
 }
 </style>
@@ -328,6 +334,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 <section class="section" id="cards">
   <div class="sec-head"><span class="sec-num">02 / MODULE</span><h2>模块卡片连接</h2><p>选择一个模块 · 只显示它的真实引脚与网络</p></div>
   <div class="card-tabs" id="card-tabs"></div>
+  <div class="tca-layout" id="tca-layout">
   <div class="card-scroll"><svg id="card-svg" class="card-svg" viewBox="0 0 1600 1000" role="img" aria-label="ESP32-S31 模块卡片连接图"></svg></div>
   <div class="tca-tables" id="tca-tables" hidden>
     <div class="tca-step">
@@ -369,6 +376,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
         </tbody>
       </table>
     </div>
+  </div>
   </div>
   <div class="topo-note"><span><b>选择上方模块</b>：芯片上高亮的引脚就是该模块用到的 GPIO。</span><span><b>卡片列表</b>与高亮引脚一一对应；TCA 本地 IO 只占扩展脚。</span><span><b>其他引脚</b>淡显，位置仍按真实 64-pin 符号。</span></div>
 </section>
@@ -792,7 +800,7 @@ function renderCards(idx=activeCard){
   activeCard=idx;
   const card=CARD_DEFS[idx]; const isTca=card.group==='TCA9555 低速 IO';
   $('#tca-tables').hidden=!isTca; $('.card-scroll').hidden=false;
-  $('.card-scroll').classList.toggle('tca-chip',isTca);
+  $('#tca-layout').classList.toggle('tca-mode',isTca);
   const rows=card.dedicated?DEDICATED_ROWS:NETS.find(g=>g.g===card.group).rows;
   const svg=$('#card-svg'); const W=1340, cardY=140, cardW=650, rowH=26, headH=30;
   const chip={x:100,y:280,w:420,h:420};
@@ -827,7 +835,7 @@ function renderCards(idx=activeCard){
     }
   });
   if(isTca){
-    svg.setAttribute('viewBox','50 220 520 540');
+    svg.setAttribute('viewBox','0 0 620 820');
     svg.innerHTML=out;
     renderCardTabs();
     return;
