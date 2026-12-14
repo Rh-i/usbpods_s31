@@ -110,7 +110,8 @@ h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
 .card-svg .t{font:550 11px var(--sans);fill:#dce7f8}
 .card-svg .sub{font:8px var(--mono);fill:#8b9bb8;letter-spacing:.08em}
 .card-svg .l{font:9px var(--mono);fill:#b8c6df}
-.card-svg .w{font:8px var(--sans);fill:var(--gold)}
+.card-svg .w{font:8.5px var(--sans);fill:var(--gold)}
+.card-svg .rowline{stroke:rgba(122,154,214,.10);stroke-width:1}
 .card-svg .net{font:8px var(--mono);fill:#8b9bb8}
 .card-svg .pin{font:8.5px var(--mono);fill:#dce7f8}
 .card-svg .wire{fill:none;stroke:rgba(110,168,254,.5);stroke-width:1.1}
@@ -288,7 +289,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
   <div class="sec-head"><span class="sec-num">02 / MODULE</span><h2>模块卡片连接</h2><p>选择一个模块 · 只显示它的真实引脚与网络</p></div>
   <div class="card-tabs" id="card-tabs"></div>
   <div class="card-scroll"><svg id="card-svg" class="card-svg" viewBox="0 0 1600 1000" role="img" aria-label="ESP32-S31 模块卡片连接图"></svg></div>
-  <div class="topo-note"><span><b>选择上方模块</b>：芯片上高亮的引脚就是该模块用到的 GPIO。</span><span><b>卡片列表</b>的 GPIO 与网络一一对应；同名网络即连接。</span><span><b>其他引脚</b>淡显，位置仍按真实 64-pin 符号。</span></div>
+  <div class="topo-note"><span><b>选择上方模块</b>：芯片上高亮的引脚就是该模块用到的 GPIO。</span><span><b>卡片列表</b>与高亮引脚一一对应；TCA 本地 IO 只占扩展脚。</span><span><b>其他引脚</b>淡显，位置仍按真实 64-pin 符号。</span></div>
 </section>
 
 <section class="section" id="expander">
@@ -640,6 +641,7 @@ function renderCards(idx=activeCard){
   const chip={x:100,y:280,w:420,h:420};
   const cardX=650;
   const gpios=new Set(); rows.forEach(r=>{if(/^GPIO\d+$/.test(r[0])) gpios.add(+r[0].slice(4));});
+  if(card.group==='TCA9535 低速 IO'){[53,54,57].forEach(g=>gpios.add(g));}
   const pos=(s)=>{
     if(s.side==='left'){const y=300+(s.pin-1)*22; return {x:chip.x,y,stubX:60,stubY:y};}
     if(s.side==='right'){const y=300+(48-s.pin)*22; return {x:chip.x+chip.w,y,stubX:560,stubY:y};}
@@ -665,22 +667,25 @@ function renderCards(idx=activeCard){
         <text class="pin" x="${p.x}" y="${s.side==='top'?p.y-6:p.y+13}" text-anchor="middle" style="opacity:${on?1:.2}">${s.pin}</text>`;
     }
   });
-  out += `<rect class="card" x="${cardX}" y="${cardY}" width="${cardW}" height="${headH+rows.length*rowH+12}" rx="10"/>
-    <rect class="head" x="${cardX}" y="${cardY}" width="${cardW}" height="${headH}" rx="10"/>
-    <text class="t" x="${cardX+14}" y="${cardY+19}">${esc(card.title)}</text>
-    <text class="sub" x="${cardX+cardW-14}" y="${cardY+19}" text-anchor="end">${esc(card.sub)}</text>
-    <text class="sub" x="${cardX+14}" y="${cardY+45}">GPIO</text>
-    <text class="sub" x="${cardX+96}" y="${cardY+45}">NET</text>
-    <text class="sub" x="${cardX+230}" y="${cardY+45}">外设目标</text>
-    <text class="sub" x="${cardX+cardW-14}" y="${cardY+45}" text-anchor="end">注意</text>`;
+  const cardH=headH+rows.length*rowH+12;
+  const cardTop=Math.max(150,chip.y+(chip.h-cardH)/2);
+  out += `<rect class="card" x="${cardX}" y="${cardTop}" width="${cardW}" height="${cardH}" rx="10"/>
+    <rect class="head" x="${cardX}" y="${cardTop}" width="${cardW}" height="${headH}" rx="10"/>
+    <text class="t" x="${cardX+14}" y="${cardTop+19}">${esc(card.title)}</text>
+    <text class="sub" x="${cardX+cardW-14}" y="${cardTop+19}" text-anchor="end">${esc(card.sub)}</text>
+    <text class="sub" x="${cardX+14}" y="${cardTop+45}">${card.group==='TCA9535 低速 IO'?'扩展脚':'GPIO'}</text>
+    <text class="sub" x="${cardX+96}" y="${cardTop+45}">NET</text>
+    <text class="sub" x="${cardX+230}" y="${cardTop+45}">外设目标</text>
+    <text class="sub" x="${cardX+cardW-14}" y="${cardTop+45}" text-anchor="end">注意</text>`;
   rows.forEach((r,i)=>{
-    const y=cardY+62+i*rowH;
-    out += `<text class="l" x="${cardX+14}" y="${y}">${esc(r[0])}</text>
+    const y=cardTop+62+i*rowH;
+    out += `<line class="rowline" x1="${cardX+10}" y1="${y+8}" x2="${cardX+cardW-10}" y2="${y+8}"/>
+      <text class="l" x="${cardX+14}" y="${y}">${esc(r[0])}</text>
       <text class="net" x="${cardX+96}" y="${y}">${esc(r[1])}</text>
       <text class="l" x="${cardX+230}" y="${y}">${esc(r[2])}</text>
       <text class="w" x="${cardX+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
   });
-  svg.setAttribute('viewBox',`0 0 ${W} 800`);
+  svg.setAttribute('viewBox',`0 0 ${W} 820`);
   svg.innerHTML=out;
   renderCardTabs();
 }
