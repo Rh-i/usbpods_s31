@@ -19,7 +19,7 @@ Linux：
 ```sh
 python3 user/tools/usbpods_webui/usbpods_webui.py
 python3 user/tools/usbpods_webui/usbpods_webui.py --list
-python3 user/tools/usbpods_webui/usbpods_webui.py --port /dev/ttyACM1
+python3 user/tools/usbpods_webui/usbpods_webui.py --port /dev/serial/by-id/usb-USBPods_USBPods_S31_*-if02
 ```
 
 Windows：
@@ -50,22 +50,23 @@ py user\tools\usbpods_webui\usbpods_webui.py --port COM5
 - **槽位**：4 个槽位选择、扫描、配对、连接、断开、一键重连、忘记、改名。
 - **编码**：SBC / AAC / AAC-ELD / LDAC / LHDC 开关；LDAC 330/660/990，
   LHDC 256/400/500/900/1000；采样率与位深（auto 或手动）。
-  LHDC 96k/192k 固定 24-bit，16-bit 只用于 44.1/48k；耳机只在高采样率
-  报 16-bit 时，固件会请求主机降采样到 48k/16（源侧重采样，固件不转换）。
+  LHDC 最高 96k/24，96k 固定 24-bit，16-bit 只用于 44.1/48k；耳机只在
+  高采样率报 16-bit 时，固件会请求主机改用 48k/16。主机仍发 16-bit 且采样率
+  一致时，固件对 24-bit 编码做 S16→S24 位深扩展兜底；采样率不一致则触发重配。
 - **TX 功率**：自动 / 4 / 8 / 12 / 14 / 18 dBm。
 - **音量**：0–100%，AVRCP 绝对音量，Linux 下与 PipeWire 主机音量同步。
 - **主机格式**：Linux 收到 `EVT USBREQ` 后自动调用 `pw-cli` /
-  `pw-metadata`；也可以手动点 48k/16、48k/24、96k/24、192k/24。
+  `pw-metadata`；也可以手动点 48k/16、48k/24、96k/24（主机 USB 最高 96k）。
 - **普通使用**：耳机槽位、音质预设、音量 0–100%（界面/AVRCP/主机三同步）、
   连接与设备信息；顶部和连接操作行都有断开/一键重连。
 - **详细参数**：
   - **概览**：信号链、CPU、编码耗时/超时、丢样、PCM 槽位、传输速率。
-  - **诊断**：SRAM/IRAM/PSRAM/NVS 和音频 trace；支持标记、暂停、导出、清空。
+  - **诊断**：SRAM/IRAM/PSRAM/NVS（含动态 PCM 槽位池大小）、固件诊断命令（tasks/stats/btinfo/codec/store/slots/status）、主机日志、音频 trace；支持标记、暂停、导出、清空。
   - **编码设置**：编码开关、LDAC/LHDC 码率与格式、TX 功率、主机格式、设备管理。
 - **实时指标**：USB 速率/位深/声道、编码格式、流 kbps 或 SBC bitpool、
   CPU0/CPU1、SRAM/IRAM/PSRAM/NVS、`tx_pkts` / `push_drops` / `send_fails`。
-- **诊断**：`tasks`（核心/优先级/CPU/栈）、`stats`、`store`、`btinfo`、
-  `rssi`、`codec`、`slots`、`metrics`、`rates`、`trace`。
+- **诊断**：诊断页按钮可直接读取 `tasks`（核心/优先级/CPU/栈）、`stats`、`store`、
+  `btinfo`、`codec`、`slots`、`status`；控制台还支持 `rssi`、`metrics`、`rates`、`trace`。
 - **事件 trace**：固件环形 64 条；覆盖 USB、AVDTP、PCM slot、编码超预算、
   静音、心跳和用户标记；WebUI 可在诊断页查看。
 - **界面**：深/浅色主题、窄屏自适应、1 秒自动刷新、操作提示。
@@ -74,12 +75,13 @@ py user\tools\usbpods_webui\usbpods_webui.py --port COM5
 
 - WebUI 用 SetupAPI 自动识别 `cafe:7015` 对应的 COM 口；如果系统里
   找不到，可以用 `--list` 查看或 `--port COM5` 手动指定。
-- Windows 没有 PipeWire：收到 `EVT USBREQ` 时 WebUI 会在日志里提示到
+- Windows 没有 PipeWire：收到 `EVT USBREQ` 时 WebUI 会在诊断页的“主机日志”里提示到
   “声音设置 → USBPods S31 → 高级”手动选择采样率/位深。
   - SBC / AAC / AAC-ELD：固件从 USB 收 48k/16，44.1k 由固件内部重采样，
     Windows 侧格式不匹配通常也能出声。
-  - LDAC / LHDC 24-bit：Windows 侧采样率必须与编码器一致，否则固件会
-    丢掉不匹配的 PCM 并触发重连。
+  - LDAC / LHDC 24-bit：Windows 侧采样率必须与编码器一致，否则采样率不匹配的
+    PCM 会被丢弃并触发重连；同采样率的 16-bit 主机 PCM 固件会做位深扩展兜底，
+    但建议在声音设置里选 24-bit 以获得完整质量。
 - 主机音量同步在 Windows 上不可用；页面的 `+/-` 仍通过 AVRCP 调耳机。
 
 ## 与 TUI 共存
@@ -92,10 +94,11 @@ TUI 仍保留 Linux 版本；Windows 推荐使用 WebUI。
 
 ## HTTP API
 
-页面只轮询 `GET /api/state`，动作走 `POST /api/action`。服务端启动时生成
-随机令牌并写进首页；API 请求必须带 `X-USBPods-Token` 头，默认只监听
-`127.0.0.1`。如果确实需要局域网访问，用 `--listen 0.0.0.0`，并自行承担
-访问控制风险（不要暴露到公网）。
+页面轮询 `GET /api/state`，动作走 `POST /api/action`。服务端启动时生成
+随机令牌并写进首页，`POST /api/action` 必须带 `X-USBPods-Token` 头；这用于
+防止跨站提交，不构成访问控制（`/` 和只读 GET API 不校验令牌）。默认只监听
+`127.0.0.1`；`--listen 0.0.0.0` 会让局域网内任何客户端都能打开页面并取得令牌，
+仅供可信网络临时使用，不要暴露到公网。
 
 动作示例：
 
@@ -131,8 +134,8 @@ index.html         单文件前端（CSS/JS 内联，无 CDN）
   Linux 调试口 `303a:1001` 不是产品控制台。
 - **Windows 打不开 COM 口**：确认设备管理器里 USB 复合设备正常；关闭其他
   占用该 COM 口的终端工具。
-- **没有声音**：查看顶部“USB → 编码”和“流”；LDAC/LHDC 24-bit 需要主机
-  采样率与编码器一致。Linux 可手动点主机格式按钮。
+- **没有声音**：查看顶部“USB → 编码”和“流”；LDAC/LHDC 需要主机采样率与编码器
+  一致（24-bit 编码同采样率 16-bit 会走位深扩展兜底）。Linux 可手动点主机格式按钮。
 - **`tasks` 很慢**：这是预期行为，固件会阻塞控制台约 1 秒采样各任务 CPU。
 - **诊断页没有 IRAM/MEM2 或事件**：说明当前固件是旧版；v1.0.5 及以上固件会提供
   MEM2/IRAM/PSRAM 和 64 条 trace。

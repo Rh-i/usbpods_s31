@@ -44,7 +44,7 @@ typedef struct __attribute__((packed))
     uint8_t ldac_hz;        /* 0=auto, 1=44100, 2=48000, 3=88200, 4=96000 */
     uint8_t ldac_bits;      /* 0=auto, 1=16, 2=24 */
     uint8_t lhdc_rate;      /* 0=auto, 1=256, 2=400, 3=500, 4=900, 5=1000 */
-    uint8_t lhdc_hz;        /* 0=auto, 1=44100, 2=48000, 3=96000, 4=192000 */
+    uint8_t lhdc_hz;        /* 0=auto, 1=44100, 2=48000, 3=96000, 4=retired 192000 (loads as 96000) */
     uint8_t lhdc_bits;      /* 0=auto, 1=16, 2=24 */
     uint8_t tx_mode;        /* 0=auto, 1=fixed */
     int8_t  tx_dbm;         /* fixed value */
@@ -73,6 +73,10 @@ void    pair_slots_caps_clear(uint8_t slot);
 bool pair_slots_audio_get(uint8_t slot, pair_slot_audio_t *out);
 bool pair_slots_audio_set(uint8_t slot, const pair_slot_audio_t *cfg);
 void pair_slots_audio_defaults(pair_slot_audio_t *out);
+
+/* 音频/能力表默认由 settings_task 300 ms 防抖提交；reboot 前调用 flush 立即落盘。 */
+void pair_slots_tick(void);
+void pair_slots_flush(void);
 
 #ifdef __cplusplus
 }

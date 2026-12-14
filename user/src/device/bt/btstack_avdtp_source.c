@@ -4,7 +4,7 @@
  *
  * 负责 PCM slot、发送泵、AVDTP 协商、codec registry、四槽位和 AVRCP。
  * Controller、BTstack 和全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC，含
- * LHDC 192k 所有码率）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。
+ * LHDC 96k 所有码率）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。
  */
 
 #include "btstack_config.h"
@@ -45,7 +45,6 @@
 #include "service/settings/settings.h"
 #include "service/settings/tx_power.h"
 #include "service/mode/bt_core_mode.h"
-#include "service/system/pico_compat.h"
 
 /* ==================== 全局状态（a2dp_engine.h 约定） ==================== */
 
@@ -58,23 +57,17 @@ a2dp_stream_context_t        sc;
 uint16_t media_codec_config_len;
 uint8_t  media_codec_config_data[AVDTP_MAX_MEDIA_CODEC_CONFIG_LEN];
 
-uint8_t  cur_codec;
+volatile uint8_t cur_codec;
 uint8_t  audio_timer_interval = 5;
 uint16_t acc_num_simples      = 128;
 uint16_t rtp_samples_per_frame = 128;
 
-bool    eld_resample;
-int16_t eld_rs_buf[960];
-
 uint32_t      src_tx_pkts;
 uint32_t      src_send_fails;
-uint32_t      src_splice_last_ms;
-volatile bool src_auto_kick_pending;
 bool          src_proto_log;
 
 uint32_t src_full_bitrate;
 uint8_t  src_vbr_mode;
-bool     src_relay_rate_low;
 bool     finish_setup_aac;
 uint8_t  aac_audio_timer_interval = 5;
 
@@ -84,13 +77,39 @@ uint32_t usbpods_enhanced_flush_done_count;
 #ifdef HAVE_AAC_FDK
 HANDLE_AACENCODER handleAAC;
 AACENC_InfoStruct aacinf;
+static SemaphoreHandle_t s_fdk_lock;
+
+void codec_fdk_lock_init(void)
+{
+    if (s_fdk_lock == NULL)
+    {
+        s_fdk_lock = xSemaphoreCreateMutex();
+    }
+}
+
+void codec_fdk_lock(void)
+{
+    if (s_fdk_lock != NULL)
+    {
+        (void)xSemaphoreTake(s_fdk_lock, portMAX_DELAY);
+    }
+}
+
+void codec_fdk_unlock(void)
+{
+    if (s_fdk_lock != NULL)
+    {
+        (void)xSemaphoreGive(s_fdk_lock);
+    }
+}
 #endif
 
 /* ==================== 本地状态 ==================== */
 
-static int               s_current_sample_rate = 48000;
+static volatile int      s_current_sample_rate = 48000;
 static volatile bool     s_usb_streaming;
-static volatile uint32_t s_last_usb_pcm_ms;
+static volatile uint32_t s_last_usb_pcm_ms;      /* 任意 USB PCM 活动（wake poll） */
+static volatile uint32_t s_last_usb_pcm_ok_ms;   /* 真正进入 slot 的 PCM（静音判定） */
 volatile bool            s_streaming;
 static volatile bool     s_connected;
 static volatile bool     s_avrcp_volume_changed;
@@ -126,12 +145,22 @@ static void apply_slot_audio_cfg(const uint8_t mac[6])
     {
         return;
     }
+    bool changed = false;
     settings_lock();
-    settings()->codec_dis    = cfg.codec_dis;
-    settings()->ldac_quality = cfg.ldac_quality;
-    settings()->lhdc_rate    = cfg.lhdc_rate;
+    if (settings()->codec_dis != cfg.codec_dis ||
+        settings()->ldac_quality != cfg.ldac_quality ||
+        settings()->lhdc_rate != cfg.lhdc_rate)
+    {
+        settings()->codec_dis    = cfg.codec_dis;
+        settings()->ldac_quality = cfg.ldac_quality;
+        settings()->lhdc_rate    = cfg.lhdc_rate;
+        changed = true;
+    }
     settings_unlock();
-    settings_mark_dirty();
+    if (changed)
+    {
+        settings_mark_dirty();
+    }
     if (cfg.tx_mode == 0U)
     {
         tx_power_set_auto();
@@ -188,6 +217,11 @@ static uint8_t                                s_sdp_retries;
 
 /* ---- 4 槽位配对/切换 ---- */
 static bool                   s_manual_scan;
+/* BTstack 配置为单 HCI 连接池（MAX_NR_HCI_CONNECTIONS=1）。HCI Create
+   Connection 已提交、尚未收到 Connection Complete 时，连接对象占用该池；
+   此时再发新的 Create Connection 对另一地址会返回 0x56
+   (BTSTACK_MEMORY_ALLOC_FAILED)。slot_connect_handler 等待该标志清除。 */
+static bool                   s_connect_pending;
 static uint8_t                s_pending_slot;          /* 1..4, 0 = none */
 static uint8_t                s_pair_slot;             /* 1..4, 0 = none */
 static uint8_t                s_pair_mac[6];
@@ -286,7 +320,7 @@ static void usb_rs_reset(uint32_t in_rate, uint32_t out_rate)
     s_rs_phase = 0U;
     s_rs_in_rate = in_rate;
     s_rs_out_rate = out_rate;
-    /* 64 位计算：192k 的 (rate << 16) 会超过 32 位。 */
+    /* 64 位计算：96k/88.2k 的 (rate << 16) 会超过 32 位。 */
     s_rs_step = (uint32_t)(((uint64_t)in_rate << 16) / out_rate);
     if (s_rs_step == 0U)
     {
@@ -308,7 +342,9 @@ static void usb_push_s16_resampled(const int16_t *pcm, size_t frames,
         usb_rs_reset(usb_rate, out_rate);
     }
 
-    int16_t out[256U * 2U];
+    /* 128 对（512 B）为一块，保持 USB ISR 栈占用较小；插值用 64 位
+       中间量，避免 |ul|*phase 在 32 位有符号运算中溢出。 */
+    int16_t out[128U * 2U];
     size_t pos = 0U;
     for (size_t i = 0U; i < frames; ++i)
     {
@@ -325,11 +361,15 @@ static void usb_push_s16_resampled(const int16_t *pcm, size_t frames,
         {
             const int32_t ul = (int32_t)cur_l - (int32_t)s_rs_prev[0];
             const int32_t ur = (int32_t)cur_r - (int32_t)s_rs_prev[1];
-            out[2U * pos]     = (int16_t)((int32_t)s_rs_prev[0] + ((ul * (int32_t)s_rs_phase) >> 16));
-            out[2U * pos + 1U] = (int16_t)((int32_t)s_rs_prev[1] + ((ur * (int32_t)s_rs_phase) >> 16));
+            const int64_t l = (int64_t)s_rs_prev[0] +
+                              (((int64_t)ul * (int64_t)s_rs_phase) >> 16);
+            const int64_t r = (int64_t)s_rs_prev[1] +
+                              (((int64_t)ur * (int64_t)s_rs_phase) >> 16);
+            out[2U * pos]     = (int16_t)l;
+            out[2U * pos + 1U] = (int16_t)r;
             ++pos;
             s_rs_phase += s_rs_step;
-            if (pos >= 256U)
+            if (pos >= 128U)
             {
                 audio_slot_push_samples(out, (uint16_t)pos);
                 pos = 0U;
@@ -345,9 +385,35 @@ static void usb_push_s16_resampled(const int16_t *pcm, size_t frames,
     }
 }
 
+/* 24-bit codec slot（LDAC/LHDC）遇到 16-bit USB alt：把 S16 左对齐扩展成
+   S24（低 8 位补 0），并逐块推入 24-bit slot。这样主机忽略 USBREQ 或
+   用户选错 alt 时也不会完全无声；采样率不一致仍由 format_changed 重连。 */
+static void usb_push_s16_to_s24_slots(const int16_t *pcm, size_t frames)
+{
+    uint8_t tmp[32U * 6U];
+    size_t i = 0U;
+    while (i < frames)
+    {
+        const size_t n = (frames - i < 32U) ? (frames - i) : 32U;
+        for (size_t k = 0U; k < n; ++k)
+        {
+            const int16_t l = pcm[2U * (i + k)];
+            const int16_t r = pcm[2U * (i + k) + 1U];
+            tmp[6U * k + 0U] = 0U;
+            tmp[6U * k + 1U] = (uint8_t)((uint16_t)l & 0xFFU);
+            tmp[6U * k + 2U] = (uint8_t)((uint16_t)l >> 8);
+            tmp[6U * k + 3U] = 0U;
+            tmp[6U * k + 4U] = (uint8_t)((uint16_t)r & 0xFFU);
+            tmp[6U * k + 5U] = (uint8_t)((uint16_t)r >> 8);
+        }
+        audio_slot_push_samples_s24(tmp, (uint16_t)n);
+        i += n;
+    }
+}
+
 uint32_t a2dp_source_usb_pcm_idle_ms(void)
 {
-    const uint32_t last = s_last_usb_pcm_ms;
+    const uint32_t last = s_last_usb_pcm_ok_ms;
     if (last == 0U)
     {
         return UINT32_MAX;
@@ -361,21 +427,46 @@ void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)
     {
         return;
     }
+    /* 先更新时间戳供 usb_wake_poll 判断“主机正在送 PCM”；A2DP 尚未
+       STREAMING（含 SUSPEND 期间）时不再向 slot 池生产数据，避免无意义
+       拷贝、丢样计数和编码任务唤醒。 */
+    const uint32_t now_ms = btstack_run_loop_get_time_ms();
+    s_last_usb_pcm_ms = now_ms;
+    if (!s_streaming)
+    {
+        return;
+    }
 
     uint32_t usb_rate = 0U;
     uint8_t  usb_bits = 0U;
     usb_audio_get_format(&usb_rate, &usb_bits, NULL);
-    if (usb_bits >= 24U || audio_slot_is_24bit())
+    if (usb_bits >= 24U)
     {
         return;   /* 24-bit 由 s24 回调处理 */
     }
-    s_last_usb_pcm_ms = btstack_run_loop_get_time_ms();
+    if (audio_slot_is_24bit())
+    {
+        if (usb_rate == (uint32_t)s_current_sample_rate)
+        {
+            usb_push_s16_to_s24_slots(pcm, frames);
+            s_last_usb_pcm_ok_ms = now_ms;
+        }
+        return;
+    }
     usb_push_s16_resampled(pcm, frames, usb_rate);
+    s_last_usb_pcm_ok_ms = now_ms;
 }
 
 void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
 {
     if (pcm == NULL || frames == 0U || cur_codec == CODEC_ID_NONE)
+    {
+        return;
+    }
+    /* 同 s16 路径：仅在 A2DP 真正 streaming 时生产 slot。 */
+    const uint32_t now_ms = btstack_run_loop_get_time_ms();
+    s_last_usb_pcm_ms = now_ms;
+    if (!s_streaming)
     {
         return;
     }
@@ -387,22 +478,22 @@ void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
     {
         return;
     }
-    s_last_usb_pcm_ms = btstack_run_loop_get_time_ms();
     if (audio_slot_is_24bit())
     {
         if (usb_rate == (uint32_t)s_current_sample_rate)
         {
             audio_slot_push_samples_s24(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
+            s_last_usb_pcm_ok_ms = now_ms;
         }
         return;
     }
 
     /* 16-bit codec：24-bit 截成 S16，再按 codec rate 重采样。 */
-    int16_t conv[128U * 2U];
+    int16_t conv[64U * 2U];
     size_t i = 0U;
     while (i < frames)
     {
-        const size_t n = (frames - i < 128U) ? (frames - i) : 128U;
+        const size_t n = (frames - i < 64U) ? (frames - i) : 64U;
         for (size_t k = 0U; k < n; ++k)
         {
             const uint8_t *q = &pcm[6U * (i + k)];
@@ -412,6 +503,7 @@ void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
         usb_push_s16_resampled(conv, n, usb_rate);
         i += n;
     }
+    s_last_usb_pcm_ok_ms = now_ms;
 }
 
 void a2dp_source_queue_jitter(uint8_t ms)
@@ -425,17 +517,22 @@ void a2dp_source_queue_jitter(uint8_t ms)
 
 void codec_fdk_release(void)
 {
+    codec_fdk_lock();
     if (handleAAC != NULL)
     {
         aacEncClose(&handleAAC);
         handleAAC = NULL;
     }
+    codec_fdk_unlock();
 }
 
 int codec_fdk_fill(a2dp_media_sending_context_t *context)
 {
-    if (handleAAC == NULL || aacinf.inputChannels == 0)
+    codec_fdk_lock();
+    if (handleAAC == NULL || aacinf.inputChannels == 0 ||
+        context->codec_ready_to_send != 0U)
     {
+        codec_fdk_unlock();
         return 0;
     }
 
@@ -444,16 +541,30 @@ int codec_fdk_fill(a2dp_media_sending_context_t *context)
 
     if (context->samples_ready < samples_per_au)
     {
+        codec_fdk_unlock();
         return 0;
     }
-    if ((context->max_media_payload_size - (int)context->codec_storage_count) <= 50)
+    const int max_payload =
+        (context->max_media_payload_size > 0 &&
+         context->max_media_payload_size <= (int)sizeof(context->codec_storage))
+            ? context->max_media_payload_size
+            : (int)sizeof(context->codec_storage);
+    const int storage_used = (int)context->codec_storage_count;
+    const int max_au = (aacinf.maxOutBufBytes > 0)
+                           ? (int)aacinf.maxOutBufBytes
+                           : (max_payload / 2);
+    /* 保守按编码器最大 AU 预留空间，避免把多个 AU 追加到超过媒体 payload。 */
+    if (max_au <= 0 || max_au > max_payload ||
+        storage_used < 0 || max_payload - storage_used < max_au)
     {
+        codec_fdk_unlock();
         return 0;
     }
 
     uint8_t slot_idx;
     if (!audio_slot_pop(&slot_idx))
     {
+        codec_fdk_unlock();
         return 0;
     }
 
@@ -466,7 +577,7 @@ int codec_fdk_fill(a2dp_media_sending_context_t *context)
     int    in_size        = (int)(required_samples * sizeof(int16_t));
     int    in_elem_size   = 2;
     int    out_identifier = OUT_BITSTREAM_DATA;
-    int    out_size       = (int)(sizeof(context->codec_storage) - context->codec_storage_count);
+    int    out_size       = max_payload - (int)context->codec_storage_count;
     int    out_elem_size  = 1;
     void  *in_ptr         = audio_slot_data(slot_idx);
     void  *out_ptr        = &context->codec_storage[context->codec_storage_count];
@@ -487,10 +598,13 @@ int codec_fdk_fill(a2dp_media_sending_context_t *context)
 
     const AACENC_ERROR err = aacEncEncode(handleAAC, &in_buf, &out_buf, &in_args, &out_args);
     audio_slot_release(slot_idx);
+    codec_fdk_unlock();
 
-    if (err != AACENC_OK)
+    if (err != AACENC_OK || out_args.numOutBytes <= 0 ||
+        out_args.numOutBytes > out_size)
     {
-        ULOG_LITE("AAC: aacEncEncode failed %d\n", (int)err);
+        ULOG_LITE("AAC: aacEncEncode failed %d / out %d\n",
+                  (int)err, (int)out_args.numOutBytes);
         return 0;
     }
 
@@ -720,6 +834,13 @@ void avdtp_source_establish_stream(void)
 void a2dp_source_connect_addr(const uint8_t mac[6])
 {
     if (!bt_on_main_thread()) { (void)bt_post_mac(BT_CMD_CONNECT_ADDR, mac); return; }
+    if (s_connect_pending)
+    {
+        /* 已有 Create Connection 在途：等 Connection Complete 释放
+           唯一连接池后再发，否则 BTstack 返回 0x56。 */
+        ULOG_LITE("create_connection already pending — defer\n");
+        return;
+    }
     memcpy(s_peer_addr, mac, sizeof(bd_addr_t));
     memcpy(s_scan_peer, mac, sizeof(bd_addr_t));
     s_scan_peer_valid = true;
@@ -730,7 +851,6 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
     s_auth_done                   = false;
     s_avdtp_retry_sent            = false;
     s_sdp_retries                 = 0U;
-    s_open_retries                = 0U;
     s_start_reject_retries        = 0U;
     media_tracker.avdtp_cid       = 0U;
     apply_slot_audio_cfg(s_peer_addr);
@@ -738,7 +858,11 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
        用较慢的轮询限制 5-slot ACL 发送。 */
     const int st = hci_send_cmd(&hci_create_connection, s_peer_addr,
                                 hci_usable_acl_packet_types(), 1, 0, 0, 0);
-    if (st != 0)
+    if (st == 0)
+    {
+        s_connect_pending = true;
+    }
+    else
     {
         if (s_boot_retry_active && s_boot_retries < 6U)
         {
@@ -810,7 +934,7 @@ bool a2dp_source_set_lhdc_bitrate(uint16_t kbps)
     uint8_t rate;
     switch (kbps)
     {
-        case 0:    rate = 0U; break; /* auto: 96/192k -> 900 */
+        case 0:    rate = 0U; break; /* auto -> 900 */
         case 256:  rate = 1U; break;
         case 400:  rate = 2U; break;
         case 500:  rate = 3U; break;
@@ -932,7 +1056,7 @@ static bool lhdc_use_3dh5(void)
     }
     /* 44.1k/1000 的单包约 684 B（LHDC 2B 头 + 682B 编码帧），超过
        2-DH5 的 679B ACL 上限；这一档必须用 0x1000（实际 3-DH5，
-       1021B 上限）。48k/192k/1000 仍走 2-DH5。 */
+       1021B 上限）。48k/96k/1000 仍走 2-DH5。 */
     if (kbps >= 1000 && get_current_sample_rate() <= 44100) {
         return false;
     }
@@ -1300,8 +1424,11 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 {
                     pair_slots_mark_used((uint8_t)slot);
                     settings_lock();
-                    settings()->cur_slot = (uint8_t)slot;
-                    settings_mark_dirty();
+                    if (settings()->cur_slot != (uint8_t)slot)
+                    {
+                        settings()->cur_slot = (uint8_t)slot;
+                        settings_mark_dirty();
+                    }
                     settings_unlock();
                 }
             }
@@ -1576,6 +1703,12 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             /* 媒体 MTU 已知：LDAC 重新计算打包预算。 */
             codec_ldac_on_media_open();
 #endif
+#ifdef HAVE_LHDC
+            if (cur_codec == CODEC_ID_LHDC)
+            {
+                codec_lhdc_on_media_open();
+            }
+#endif
 #ifdef HAVE_AAC_FDK
             if (cur_codec == CODEC_ID_AAC)
             {
@@ -1615,7 +1748,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #ifdef HAVE_AACELD
                 if (cur_codec == CODEC_ID_AACELD)
                 {
-                    /* 每次 START 都从新的毫秒时间线开始。 */
+                    /* 每次 START 都从新的毫秒时间线开始（AirPods 实测行为）。 */
                     codec_aaceld_reset_rtp_clock();
                 }
 #endif
@@ -1765,7 +1898,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #endif
                 }
 
-                /* LDAC 96k/990 / LHDC 192k：发送完成后立刻补编码下一包，
+                /* LDAC 96k/990 / LHDC 96k：发送完成后立刻补编码下一包，
                    避免只靠 1 ms 定时器、被 HCI 事件挤掉后周期性少发。 */
                 if ((cur_codec == CODEC_ID_LDAC || cur_codec == CODEC_ID_LHDC) &&
                     ops->fill != NULL &&
@@ -2035,8 +2168,16 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                    只有认证失败 0x05（耳机侧已删除）时才由
                    AUTHENTICATION_COMPLETE 分支删除并重走 SSP。 */
                 apply_slot_audio_cfg(s_peer_addr);
-                (void)hci_send_cmd(&hci_create_connection, s_peer_addr,
-                                   hci_usable_acl_packet_types(), 1, 0, 0, 0);
+                const int st = hci_send_cmd(&hci_create_connection, s_peer_addr,
+                                            hci_usable_acl_packet_types(), 1, 0, 0, 0);
+                if (st == 0)
+                {
+                    s_connect_pending = true;
+                }
+                else
+                {
+                    ULOG_LITE("inquiry create_connection rejected (%d)\n", st);
+                }
             }
             else
             {
@@ -2056,6 +2197,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
 
         case HCI_EVENT_CONNECTION_COMPLETE:
         {
+            s_connect_pending = false;
             const uint8_t status = hci_event_connection_complete_get_status(packet);
             if (status != 0U)
             {
@@ -2123,19 +2265,27 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 (s_pair_slot != 0U) && (memcmp(addr, s_pair_mac, 6U) == 0);
             const bool wanted =
                 pair_match ||
-                (s_pending_slot != 0U && new_slot == (int)s_pending_slot) ||
-                (s_con_handle == 0U && new_slot > 0) ||
-                (new_slot > 0 && new_slot == (int)pair_slots_cur());
+                (!s_user_disconnect &&
+                 (s_pending_slot != 0U
+                      ? (new_slot == (int)s_pending_slot)
+                      : (new_slot > 0 &&
+                         (s_con_handle == 0U ||
+                          new_slot == (int)pair_slots_cur()))));
 
-            /* 只允许当前目标耳机在线。其它耳机开盖主动连上来时，拒绝它，
-               避免它把正在播放的链路状态/槽位配置搅乱。 */
+            /* 只允许当前目标耳机在线。其它耳机开盖主动连上来、或旧目标
+               在用户切槽后才连上时，拒绝它，避免它把槽位配置搅乱。
+               拒绝后 DISCONNECTION_COMPLETE 会按 s_pending_slot 重拨。 */
             if (!wanted)
             {
                 ULOG_LITE("reject unsolicited ACL from %s (slot %d, cur %u)\n",
                        bd_addr_to_str(addr), new_slot, (unsigned)pair_slots_cur());
+                btstack_run_loop_remove_timer(&s_slot_timer);
                 gap_disconnect(new_handle);
                 break;
             }
+            /* 目标已连上：取消任何等待中的槽位定时器，避免它把刚建立
+               的连接当成“旧链路”断开。 */
+            btstack_run_loop_remove_timer(&s_slot_timer);
             if (s_con_handle != 0U && s_con_handle != new_handle)
             {
                 ULOG_LITE("ACL switch: drop old 0x%04x, accept 0x%04x\n",
@@ -2214,7 +2364,57 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
         case HCI_EVENT_COMMAND_STATUS:
         {
             const uint16_t opcode = hci_event_command_status_get_command_opcode(packet);
-            if (opcode == HCI_OPCODE_HCI_SET_CONNECTION_ENCRYPTION)
+            if (opcode == HCI_OPCODE_HCI_CREATE_CONNECTION)
+            {
+                /* 控制器可能用 Command Status error 直接拒绝 Create
+                   Connection；BTstack 的 hci_handle_connection_failed()
+                   只释放连接对象，不产生 Connection Complete，因此必须
+                   在这里清掉 s_connect_pending 并重试，否则单连接池守卫
+                   会永久卡住。 */
+                const uint8_t status = hci_event_command_status_get_status(packet);
+                if (status != 0U)
+                {
+                    s_connect_pending = false;
+                    ULOG_LITE("create_connection rejected by Command Status 0x%02x\n",
+                              status);
+                    if (s_boot_retry_active)
+                    {
+                        btstack_run_loop_remove_timer(&s_boot_timer);
+                        btstack_run_loop_set_timer_handler(&s_boot_timer, boot_connect_handler);
+                        btstack_run_loop_set_timer(&s_boot_timer, 1000);
+                        btstack_run_loop_add_timer(&s_boot_timer);
+                    }
+                    else if (s_pending_slot != 0U && s_slot_reconnect_attempts < 3U)
+                    {
+                        ++s_slot_reconnect_attempts;
+                        ULOG_LITE("slot %u connect failed 0x%02x, retry %u/3\n",
+                                  (unsigned)s_pending_slot, status,
+                                  (unsigned)s_slot_reconnect_attempts);
+                        btstack_run_loop_remove_timer(&s_slot_timer);
+                        btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
+                        btstack_run_loop_set_timer(&s_slot_timer, 1000);
+                        btstack_run_loop_add_timer(&s_slot_timer);
+                    }
+                    else if (s_pending_slot != 0U)
+                    {
+                        ULOG_LITE("slot connect failed, giving up\n");
+                        if (s_pair_slot != 0U)
+                        {
+                            emit_event("EVT PAIR %u err", (unsigned)s_pair_slot);
+                            s_pair_slot = 0U;
+                            btstack_run_loop_remove_timer(&s_pair_timer);
+                        }
+                        s_pending_slot = 0U;
+                        s_slot_reconnect_attempts = 0U;
+                        emit_state("idle");
+                    }
+                    else
+                    {
+                        emit_state("idle");
+                    }
+                }
+            }
+            else if (opcode == HCI_OPCODE_HCI_SET_CONNECTION_ENCRYPTION)
             {
                 const uint8_t status = hci_event_command_status_get_status(packet);
                 if (status == 0U)
@@ -2365,7 +2565,6 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             btstack_run_loop_remove_timer(&s_media_open_timer);
             s_media_open_pending = false;
             s_rejected_codec_mask  = 0U;
-            s_open_retries         = 0U;
             s_start_reject_retries = 0U;
             audio_pump_stop();
             {
@@ -2389,6 +2588,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             media_tracker.avdtp_cid = 0U;
             media_tracker.avrcp_cid = 0U;
             audio_slot_request_flush(false);
+            audio_slot_queue_release();
 
             if (s_bonding)
             {
@@ -2822,6 +3022,17 @@ static void slot_connect_handler(btstack_timer_source_t *ts)
     }
     s_slot_wait_retries = 0U;
 
+    if (s_connect_pending)
+    {
+        /* 旧目标的 HCI Create Connection 还在途（单连接池），等它的
+           Connection Complete 释放池后再按最新 s_pending_slot 重拨。 */
+        btstack_run_loop_remove_timer(&s_slot_timer);
+        btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
+        btstack_run_loop_set_timer(&s_slot_timer, 500);
+        btstack_run_loop_add_timer(&s_slot_timer);
+        return;
+    }
+
     pair_slot_t ps;
     if (!pair_slots_get(slot, &ps))
     {
@@ -2886,6 +3097,8 @@ void a2dp_source_connect_slot(uint8_t slot)
     s_pair_wait_disconnect    = false;
     s_slot_reconnect_attempts = 0U;
     s_slot_wait_retries       = 0U;
+    s_open_retries            = 0U;
+    s_media_open_failures     = 0U;
     s_pending_slot            = slot;
     s_boot_retry_active       = false;
     s_boot_retries            = 0U;
@@ -2903,6 +3116,13 @@ void a2dp_source_connect_slot(uint8_t slot)
     }
     else
     {
+        if (s_connect_pending)
+        {
+            /* 旧槽位的 HCI Create Connection 还在 page：请求控制器取消，
+               Connection Complete(error) 会释放单连接池并按最新的
+               s_pending_slot 重拨，避免等满 page timeout。 */
+            (void)hci_send_cmd(&hci_create_connection_cancel, s_peer_addr);
+        }
         emit_state("connecting");
         btstack_run_loop_remove_timer(&s_slot_timer);
         btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
@@ -2929,6 +3149,8 @@ void a2dp_source_pair_slot(uint8_t slot, const uint8_t mac[6])
     s_user_disconnect         = false;
     s_slot_reconnect_attempts = 0U;
     s_slot_wait_retries       = 0U;
+    s_open_retries            = 0U;
+    s_media_open_failures     = 0U;
     s_pair_wait_disconnect    = false;
     s_boot_retry_active       = false;
     s_boot_retries            = 0U;
@@ -3011,6 +3233,7 @@ static void usb_stream_stop_handler(btstack_timer_source_t *ts)
 {
     (void)ts;
     s_last_usb_pcm_ms      = 0U;
+    s_last_usb_pcm_ok_ms   = 0U;
     s_stream_start_pending = false;
     audio_slot_request_flush(false);
 
@@ -3087,6 +3310,10 @@ void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
     {
         return;
     }
+    if (rate == 0U)
+    {
+        return;
+    }
     if (rate == (uint32_t)s_current_sample_rate)
     {
         /* 主机先 SET_INTERFACE 后 SET_CUR：前一次 alt 回调可能已经
@@ -3095,23 +3322,9 @@ void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
         s_rate_resync_active = false;
         return;
     }
-    /* LDAC 只支持 44.1/48/88.2/96；LHDC 额外支持 192。 */
-    if (cur_codec == CODEC_ID_LDAC)
-    {
-        if (rate != 44100U && rate != 48000U && rate != 88200U &&
-            rate != 96000U)
-        {
-            return;
-        }
-    }
-    else
-    {
-        if (rate != 44100U && rate != 48000U &&
-            rate != 96000U && rate != 192000U)
-        {
-            return;
-        }
-    }
+    /* 24-bit 编码不做内部重采样：任何不匹配的 host rate（例如 LDAC 96k
+       遇到主机 48k）都先重拨并重新发 EVT USBREQ，让主机/UI 追平；期间
+       USB 回调不更新 ok_ms，泵继续发静音保活。 */
 
     s_rate_resync_active = true;
     btstack_run_loop_remove_timer(&s_rate_resync_timer);
@@ -3221,6 +3434,10 @@ void a2dp_source_user_disconnect(void)
     }
     else
     {
+        if (s_connect_pending)
+        {
+            (void)hci_send_cmd(&hci_create_connection_cancel, s_peer_addr);
+        }
         emit_state("idle");
     }
 }
@@ -3269,7 +3486,7 @@ int btstack_main(int argc, const char *argv[])
     hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
 
     /* 使用与耳机兼容的 CoD；但 **不要开 sniff**：
-       LHDC 192k/900 是 5 ms 一包（200 包/s），sniff 会把链路拉到
+       LHDC 96k/900 是 5 ms 一包（200 包/s），sniff 会把链路拉到
        ~8-10 ms 才放一个 ACL 包，实测吐量只有 ~120 包/s。S31 不做
        低功耗，必须保持 active mode。 */
     gap_set_class_of_device(0x200414);

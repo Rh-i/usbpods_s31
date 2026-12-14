@@ -12,6 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "esp_timer.h"
 
 #include "aacenc_lib.h"
 
@@ -96,6 +97,7 @@ static uint8_t  aac_sink_vbr;   /* sink's VBR capability (we send CBR anyway) */
 /* ---- CPU1 AAC-LC encoder task + packet queue ------------------------- */
 #define AAC_PKT_QUEUE 8
 #define AAC_PKT_MAX   1200
+#define AAC_SEND_RETRY_MAX 20U
 typedef struct
 {
     uint16_t len;
@@ -109,8 +111,11 @@ static volatile uint8_t  s_aac_tail;
 static volatile uint8_t  s_aac_count;
 static portMUX_TYPE      s_aac_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t      s_aac_task;
-static SemaphoreHandle_t s_aac_lock;
 static volatile bool     s_aac_active;
+/* 发送背压：ACL 忙时保留当前包，2 ms 后由 fill 重新请求 can-send-now。 */
+static volatile bool     s_aac_send_retry_pending;
+static volatile int64_t  s_aac_send_retry_at_us;
+static volatile uint8_t  s_aac_send_retries;
 
 static void aac_pkt_reset(void)
 {
@@ -142,17 +147,29 @@ static void aac_pkt_consume(void)
     taskEXIT_CRITICAL(&s_aac_mux);
 }
 
+/* 单生产者（AAC 编码任务）/单消费者（BTstack fill）环形队列。
+   payload 在 PSRAM 中，拷贝移到自旋锁外；调用方持有 codec_fdk_lock，
+   因此 flush/重配不会在写 payload 期间重置队列。自旋锁只用于发布
+   head/count，保证与 console/其他核读取一致。 */
 static bool aac_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
 {
+    if (data == NULL || len == 0U || len > AAC_PKT_MAX ||
+        s_aac_q == NULL || s_aac_count >= AAC_PKT_QUEUE)
+    {
+        return false;
+    }
+    const uint8_t head = s_aac_head;
+    aac_pkt_t *pkt = &s_aac_q[head];
+    pkt->len = len;
+    pkt->frames = frames;
+    memcpy(pkt->data, data, len);
+    __sync_synchronize();
+
     bool ok = false;
     taskENTER_CRITICAL(&s_aac_mux);
     if (s_aac_q != NULL && s_aac_count < AAC_PKT_QUEUE)
     {
-        aac_pkt_t *pkt = &s_aac_q[s_aac_head];
-        pkt->len = len;
-        pkt->frames = frames;
-        memcpy(pkt->data, data, len);
-        s_aac_head = (uint8_t)((s_aac_head + 1U) % AAC_PKT_QUEUE);
+        s_aac_head = (uint8_t)((head + 1U) % AAC_PKT_QUEUE);
         ++s_aac_count;
         ok = true;
     }
@@ -174,18 +191,20 @@ static void aac_encoder_task(void *arg)
             continue;
         }
 
-        uint8_t slot_idx;
-        if (!audio_slot_pop(&slot_idx))
+        /* 锁顺序：先取 FDK 锁，再 pop slot；任何退出路径都先归还 slot
+           再释放锁，避免 stop_task 删除任务时留下 LEASED slot。 */
+        codec_fdk_lock();
+        if (!s_aac_active || handleAAC == NULL || aacinf.inputChannels == 0)
         {
+            codec_fdk_unlock();
             vTaskDelay(1);
             continue;
         }
-
-        if (s_aac_lock != NULL) xSemaphoreTake(s_aac_lock, portMAX_DELAY);
-        if (!s_aac_active || handleAAC == NULL || aacinf.inputChannels == 0)
+        uint8_t slot_idx;
+        if (!audio_slot_pop(&slot_idx))
         {
-            if (s_aac_lock != NULL) xSemaphoreGive(s_aac_lock);
-            audio_slot_release(slot_idx);
+            codec_fdk_unlock();
+            vTaskDelay(1);
             continue;
         }
 
@@ -223,41 +242,51 @@ static void aac_encoder_task(void *arg)
         if (err != AACENC_OK || out_args.numOutBytes <= 0 ||
             out_args.numOutBytes > (int)sizeof(out))
         {
-            if (s_aac_lock != NULL) xSemaphoreGive(s_aac_lock);
+            codec_fdk_unlock();
             if (err != AACENC_OK)
             {
                 ULOG_ERR("AAC encode error %d\n", (int)err);
             }
             continue;
         }
-        if (!aac_pkt_push(out, (uint16_t)out_args.numOutBytes, 1U))
-        {
-            /* 队列满：丢这一帧，保持实时 */
-        }
-        if (s_aac_lock != NULL) xSemaphoreGive(s_aac_lock);
+        /* 在 FDK 锁内完成 PSRAM 包入队；payload 拷贝不在 s_aac_mux 里。 */
+        (void)aac_pkt_push(out, (uint16_t)out_args.numOutBytes, 1U);
+        codec_fdk_unlock();
     }
 }
 
 static void aac_stop_task(void)
 {
     s_aac_active = false;
-    if (s_aac_lock != NULL)
-    {
-        xSemaphoreTake(s_aac_lock, portMAX_DELAY);
-        xSemaphoreGive(s_aac_lock);
-    }
+    /* 持锁删除任务：编码任务只有在拿到 FDK 锁后才检查 s_aac_active，
+       这样不会把“正持有该互斥锁的任务”删掉导致锁永久丢失。 */
+    unsigned hwm = 0U;
+    codec_fdk_lock();
     if (s_aac_task != NULL)
     {
+        hwm = (unsigned)uxTaskGetStackHighWaterMark(s_aac_task);
         vTaskDelete(s_aac_task);
         s_aac_task = NULL;
     }
+    codec_fdk_unlock();
+    if (hwm != 0U)
+    {
+        ULOG_LITE("aac_enc stack HWM: %u\n", hwm);
+    }
+    s_aac_send_retry_pending = false;
+    s_aac_send_retries = 0U;
     aac_pkt_reset();
 }
 
 /* 流停止/重启：丢掉预编码 AU，避免 SUSPEND 后播出旧音频。 */
 static void aac_flush(void)
 {
+    /* 等编码任务离开 FDK 锁/完成当前入队，再重置共享包队列。 */
+    codec_fdk_lock();
     aac_pkt_reset();
+    codec_fdk_unlock();
+    s_aac_send_retry_pending = false;
+    s_aac_send_retries = 0U;
     media_tracker.codec_xfer_active   = 0U;
     media_tracker.codec_xfer_data     = NULL;
     media_tracker.codec_xfer_len      = 0U;
@@ -269,6 +298,17 @@ static void aac_flush(void)
 
 static int aac_fill(a2dp_media_sending_context_t *context)
 {
+    /* 上一次发送 ACL 忙：到重试时间后清 ready，让 pump 重新请求
+       can-send-now；期间保留当前包和 codec_storage。 */
+    if (s_aac_send_retry_pending)
+    {
+        if (esp_timer_get_time() >= s_aac_send_retry_at_us)
+        {
+            s_aac_send_retry_pending = false;
+            context->codec_ready_to_send = 0U;
+        }
+        return 0;
+    }
     if (s_aac_active)
     {
         if (context->codec_ready_to_send != 0U) return 0;
@@ -309,10 +349,27 @@ static void a2dp_demo_send_media_packet_aac(void) {
                              ? media_tracker.codec_xfer_len
                              : media_tracker.codec_storage_count;
 
-    src_tx_pkts++;
-    a2dp_source_stream_send_media_payload_rtp(media_tracker.avdtp_cid,
-        media_tracker.local_seid, 0, media_tracker.rtp_timestamp,
-        data, len);
+    const uint8_t rc = a2dp_source_stream_send_media_payload_rtp(
+        media_tracker.avdtp_cid, media_tracker.local_seid, 0,
+        media_tracker.rtp_timestamp, data, len);
+    a2dp_source_note_send(rc);
+    if (rc != 0U)
+    {
+        if (++s_aac_send_retries <= AAC_SEND_RETRY_MAX)
+        {
+            /* 保留包、时间戳和 ready，等待下一次 fill 重试。 */
+            s_aac_send_retry_pending = true;
+            s_aac_send_retry_at_us = esp_timer_get_time() + 2000;
+            return;
+        }
+        s_aac_send_retries = 0U;
+        s_aac_send_retry_pending = false;
+    }
+    else
+    {
+        s_aac_send_retries = 0U;
+        s_aac_send_retry_pending = false;
+    }
 
     media_tracker.rtp_timestamp += (uint32_t)frames * (uint32_t)rtp_samples_per_frame;
 
@@ -327,24 +384,6 @@ static void a2dp_demo_send_media_packet_aac(void) {
     media_tracker.codec_storage_count = 0;
     media_tracker.codec_ready_to_send = 0;
     media_tracker.codec_num_frames = 0;
-}
-
-/* ---- object-type helper ---- */
-static int convert_aac_object_type(int bitmap) {
-    switch (bitmap) {
-        case AVDTP_AAC_MPEG4_SCALABLE:
-    return AOT_AAC_SCAL;
-        case AVDTP_AAC_MPEG4_LTP:
-    return AOT_AAC_LTP;
-        case AVDTP_AAC_MPEG4_LC:
-    return AOT_AAC_LC;
-        case AVDTP_AAC_MPEG2_LC:
-    // https://lists.freedesktop.org/archives/gstreamer-commits/2016-September/096332.html
-    return AOT_AAC_LC;
-        default:
-    ULOG_LITE("invalid aac aot config %d\n", bitmap);
-    return 0;
-    }
 }
 
 /* ---- vbr helper ---- */
@@ -407,8 +446,6 @@ void codec_aac_on_configuration(const uint8_t *packet){
            (unsigned)aac_configuration.channels,
            (unsigned long)aac_configuration.bit_rate, (unsigned)aac_configuration.vbr);
 
-           int aot = convert_aac_object_type(aac_configuration.object_type);
-
            int vbr = convert_aac_vbr(aac_configuration.vbr);
 
            //aac_configuration.bit_rate = aac_bit_rate;
@@ -425,89 +462,97 @@ void codec_aac_on_configuration(const uint8_t *packet){
 
     //init encoder
     AACENC_ERROR err;
-    if (s_aac_lock == NULL)
-    {
-        s_aac_lock = xSemaphoreCreateMutex();
-    }
     aac_stop_task();
+    codec_fdk_lock();
     // Close any previous encoder (ELD from an AirPods session, or a
     // reconnect) — aacEncOpen on a live handle allocates a SECOND
     // instance and leaks the first (~100 KB) until the heap dies
-    // with AACENC_MEMORY_ERROR (33). The ELD path already did this.
+    // with AACENC_MEMORY_ERROR (33). The ELD path already does this.
     if (handleAAC != NULL) {
         aacEncClose(&handleAAC);
         handleAAC = NULL;
     }
-    if ((err = aacEncOpen(&handleAAC, 0x01, aac_configuration.channels)) != AACENC_OK) {
-        ULOG_LITE("Couldn't open AAC encoder: %d\n", err);
-        return;
-    }
-    if ((err = aacEncoder_SetParam(handleAAC, AACENC_AOT, 2)) != AACENC_OK) {
-        ULOG_LITE("Couldn't set audio object type: %d\n", err);
-        return;
-    }
-    src_full_bitrate = aac_configuration.bit_rate;   /* ladder restore point */
-    src_relay_rate_low = false;
-    if ((err = aacEncoder_SetParam(handleAAC, AACENC_BITRATE, aac_configuration.bit_rate)) != AACENC_OK) {
-        ULOG_LITE("Couldn't set bitrate: %d\n", err);
-        return;
-    }
-    if ((err = aacEncoder_SetParam(handleAAC, AACENC_SAMPLERATE, aac_configuration.sampling_frequency)) !=
-        AACENC_OK) {
-        ULOG_LITE("Couldn't set sampling rate: %d\n", err);
-        return;
-    }
-    if ((err = aacEncoder_SetParam(handleAAC, AACENC_CHANNELMODE, aac_configuration.channels)) != AACENC_OK) {
-        ULOG_LITE("Couldn't set channel mode: %d\n", err);
-        return;
-    }
-    if (aac_configuration.vbr) {
-        if ((err = aacEncoder_SetParam(handleAAC, AACENC_BITRATEMODE, vbr)) != AACENC_OK) {
-            ULOG_LITE("Couldn't set VBR bitrate mode %u: %d\n", aac_configuration.vbr, err);
-            return;
+    bool setup_ok = false;
+    do {
+        if ((err = aacEncOpen(&handleAAC, 0x01, aac_configuration.channels)) != AACENC_OK) {
+            ULOG_LITE("Couldn't open AAC encoder: %d\n", err);
+            break;
         }
-        src_vbr_mode = (uint8_t)vbr;    /* ladder restore point */
-    } else {
-        if ((err = aacEncoder_SetParam(handleAAC, AACENC_BITRATEMODE, 0)) != AACENC_OK) {
-            ULOG_LITE("Couldn't set CBR bitrate mode: %d\n", err);
-            return;
+        if ((err = aacEncoder_SetParam(handleAAC, AACENC_AOT, 2)) != AACENC_OK) {
+            ULOG_LITE("Couldn't set audio object type: %d\n", err);
+            break;
         }
-        src_vbr_mode = 0;
-    }
-    /* FRAME-SIZE CEILING. AACENC_PEAK_BITRATE is what gives FDK a
-       maxBitsPerFrame (aacenc_lib.cpp: the bit-reservoir switch uses
-       userPeakBitrate for CBR *and* VBR, and in VBR it also steps the mode
-       down when the peak is lower than the mode would need). Without it a
-       peak AU is unbounded and can exceed max_media_payload_size (656 B),
-       producing an oversized RTP payload that some sinks handle badly —
-       the AAC-ELD path has always set this; AAC-LC never did. */
-    if ((err = aacEncoder_SetParam(handleAAC, AACENC_PEAK_BITRATE,
-                                   aac_configuration.bit_rate)) != AACENC_OK) {
-        ULOG_LITE("Couldn't set AAC peak bitrate: %d\n", err);
-        return;
-    }
-    if ((err = aacEncoder_SetParam(handleAAC, AACENC_AFTERBURNER, false)) != AACENC_OK) {
-        ULOG_LITE("Couldn't enable afterburner: %d\n", err);
-        return;
-    }
-    if ((err = aacEncoder_SetParam(handleAAC, AACENC_TRANSMUX, TT_MP4_LATM_MCP1)) != AACENC_OK) {
-        ULOG_LITE("Couldn't enable LATM transport type: %d\n", err);
-        return;
-    }
-    if ((err = aacEncoder_SetParam(handleAAC, AACENC_HEADER_PERIOD, 1)) != AACENC_OK) {
-        ULOG_LITE("Couldn't set LATM header period: %d\n", err);
-        return;
-    }
-    if ((err = aacEncoder_SetParam(handleAAC, AACENC_AUDIOMUXVER, 1)) != AACENC_OK) {
-        ULOG_LITE("Couldn't set LATM version: %d\n", err);
-        return;
-    }
-    if ((err = aacEncEncode(handleAAC, NULL, NULL, NULL, NULL)) != AACENC_OK) {
-        ULOG_LITE("Couldn't initialize AAC encoder: %d\n", err);
-        return;
-    }
-    if ((err = aacEncInfo(handleAAC, &aacinf)) != AACENC_OK) {
-        ULOG_LITE("Couldn't get encoder info: %d\n", err);
+        src_full_bitrate = aac_configuration.bit_rate;   /* ladder restore point */
+        if ((err = aacEncoder_SetParam(handleAAC, AACENC_BITRATE, aac_configuration.bit_rate)) != AACENC_OK) {
+            ULOG_LITE("Couldn't set bitrate: %d\n", err);
+            break;
+        }
+        if ((err = aacEncoder_SetParam(handleAAC, AACENC_SAMPLERATE, aac_configuration.sampling_frequency)) !=
+            AACENC_OK) {
+            ULOG_LITE("Couldn't set sampling rate: %d\n", err);
+            break;
+        }
+        if ((err = aacEncoder_SetParam(handleAAC, AACENC_CHANNELMODE, aac_configuration.channels)) != AACENC_OK) {
+            ULOG_LITE("Couldn't set channel mode: %d\n", err);
+            break;
+        }
+        if (aac_configuration.vbr) {
+            if ((err = aacEncoder_SetParam(handleAAC, AACENC_BITRATEMODE, vbr)) != AACENC_OK) {
+                ULOG_LITE("Couldn't set VBR bitrate mode %u: %d\n", aac_configuration.vbr, err);
+                break;
+            }
+            src_vbr_mode = (uint8_t)vbr;    /* ladder restore point */
+        } else {
+            if ((err = aacEncoder_SetParam(handleAAC, AACENC_BITRATEMODE, 0)) != AACENC_OK) {
+                ULOG_LITE("Couldn't set CBR bitrate mode: %d\n", err);
+                break;
+            }
+            src_vbr_mode = 0;
+        }
+        /* FRAME-SIZE CEILING. AACENC_PEAK_BITRATE is what gives FDK a
+           maxBitsPerFrame (aacenc_lib.cpp: the bit-reservoir switch uses
+           userPeakBitrate for CBR *and* VBR, and in VBR it also steps the mode
+           down when the peak is lower than the mode would need). Without it a
+           peak AU is unbounded and can exceed max_media_payload_size (656 B),
+           producing an oversized RTP payload that some sinks handle badly —
+           the AAC-ELD path has always set this; AAC-LC never did. */
+        if ((err = aacEncoder_SetParam(handleAAC, AACENC_PEAK_BITRATE,
+                                       aac_configuration.bit_rate)) != AACENC_OK) {
+            ULOG_LITE("Couldn't set AAC peak bitrate: %d\n", err);
+            break;
+        }
+        if ((err = aacEncoder_SetParam(handleAAC, AACENC_AFTERBURNER, false)) != AACENC_OK) {
+            ULOG_LITE("Couldn't enable afterburner: %d\n", err);
+            break;
+        }
+        if ((err = aacEncoder_SetParam(handleAAC, AACENC_TRANSMUX, TT_MP4_LATM_MCP1)) != AACENC_OK) {
+            ULOG_LITE("Couldn't enable LATM transport type: %d\n", err);
+            break;
+        }
+        if ((err = aacEncoder_SetParam(handleAAC, AACENC_HEADER_PERIOD, 1)) != AACENC_OK) {
+            ULOG_LITE("Couldn't set LATM header period: %d\n", err);
+            break;
+        }
+        if ((err = aacEncoder_SetParam(handleAAC, AACENC_AUDIOMUXVER, 1)) != AACENC_OK) {
+            ULOG_LITE("Couldn't set LATM version: %d\n", err);
+            break;
+        }
+        if ((err = aacEncEncode(handleAAC, NULL, NULL, NULL, NULL)) != AACENC_OK) {
+            ULOG_LITE("Couldn't initialize AAC encoder: %d\n", err);
+            break;
+        }
+        if ((err = aacEncInfo(handleAAC, &aacinf)) != AACENC_OK) {
+            ULOG_LITE("Couldn't get encoder info: %d\n", err);
+            break;
+        }
+        setup_ok = true;
+    } while (0);
+    if (!setup_ok) {
+        if (handleAAC != NULL) {
+            aacEncClose(&handleAAC);
+            handleAAC = NULL;
+        }
+        codec_fdk_unlock();
         return;
     }
     /* RTP 初始时间戳不要用 0：规范建议随机值，部分 sink 把 0 当作
@@ -522,15 +567,20 @@ void codec_aac_on_configuration(const uint8_t *packet){
        否则时间戳慢 8 倍，AirPods 会丢弃媒体包。 */
     acc_num_simples       = (uint16_t)aacinf.frameLength;
     rtp_samples_per_frame = aacinf.frameLength;
-    eld_resample = false;
     ULOG_LITE("AAC setup complete: mode %s, %lu bps, peak cap %ld bps, max AU %u B\n",
            src_vbr_mode ? "VBR" : "CBR",
            (unsigned long) aacEncoder_GetParam(handleAAC, AACENC_BITRATE),
            (long)aac_configuration.bit_rate, (unsigned) aacinf.maxOutBufBytes);
+    codec_fdk_unlock();
 
     audio_timer_interval = aac_audio_timer_interval;
 
-    audio_slot_queue_configure_with_count(acc_num_simples, AUDIO_SLOT_COUNT_AAC);
+    if (!audio_slot_queue_configure_with_count(acc_num_simples, AUDIO_SLOT_COUNT_AAC))
+    {
+        ULOG_ERR("AAC: slot arena allocation failed — aborting setup\n");
+        codec_fdk_release();
+        return;
+    }
 
     s_aac_q = (aac_pkt_t *)codec_pkt_pool_acquire(
         CODEC_PKT_OWNER_AAC, sizeof(aac_pkt_t) * (size_t)AAC_PKT_QUEUE);
@@ -548,6 +598,9 @@ void codec_aac_on_configuration(const uint8_t *packet){
         ULOG_ERR("AAC: encoder task create failed — synchronous fallback\n");
         s_aac_active = false;
         s_aac_task = NULL;
+        /* 同步 fallback 不使用包队列；释放共享池，避免阻塞后续 codec。 */
+        codec_pkt_pool_release(CODEC_PKT_OWNER_AAC);
+        s_aac_q = NULL;
     }
 
     cur_codec = CODEC_ID_AAC;
@@ -675,9 +728,7 @@ static uint8_t aac_configure(void){
    can return garbage (HW: 35127 kbps on the ROSE at VBR/165k) — trust it only
    when plausible, else report the negotiated target from the sink caps. */
 int codec_aac_live_kbps(void){
-    if (s_aac_lock != NULL) {
-        xSemaphoreTake(s_aac_lock, portMAX_DELAY);
-    }
+    codec_fdk_lock();
     int result = aac_bit_rate / 1000;
     if (handleAAC != NULL) {
         const uint32_t kb =
@@ -686,9 +737,7 @@ int codec_aac_live_kbps(void){
             result = (int)kb;
         }
     }
-    if (s_aac_lock != NULL) {
-        xSemaphoreGive(s_aac_lock);
-    }
+    codec_fdk_unlock();
     return result;
 }
 
@@ -702,9 +751,18 @@ int codec_aac_live_kbps(void){
    the next aacEncEncode is free. */
 void codec_aac_on_media_open(void){
     if (cur_codec != CODEC_ID_AAC || handleAAC == NULL) return;
+    /* FDK handle 与 CPU1 编码任务共享：GetParam/SetParam 以及包队列
+       重置都必须和 aacEncEncode/入队互斥，避免改参数/清空时踩到在途帧。 */
+    codec_fdk_lock();
+    if (handleAAC == NULL) {
+        codec_fdk_unlock();
+        return;
+    }
     /* MTU 现在才真正可知：丢掉按保守 payload 预编码的 AU，避免第一包
        过大导致发送失败；编码任务随后按新预算继续。 */
     aac_pkt_reset();
+    s_aac_send_retry_pending = false;
+    s_aac_send_retries = 0U;
     media_tracker.codec_xfer_active   = 0U;
     media_tracker.codec_xfer_data     = NULL;
     media_tracker.codec_xfer_len      = 0U;
@@ -715,24 +773,18 @@ void codec_aac_on_media_open(void){
     int ceiling = aac_bitrate_ceiling(get_current_sample_rate());
     int want    = (aac_bit_rate > 0) ? aac_bit_rate : AAC_DEFAULT_BIT_RATE;
     if (want > ceiling) want = ceiling;
-    /* FDK handle 与 CPU1 编码任务共享：GetParam/SetParam 必须和
-       aacEncEncode 互斥，否则参数重配置会踩到正在编码的状态。 */
-    if (s_aac_lock != NULL) xSemaphoreTake(s_aac_lock, portMAX_DELAY);
     uint32_t now = aacEncoder_GetParam(handleAAC, AACENC_BITRATE);
     ULOG_LITE("AAC: media open — negotiated payload %d B, ceiling %d bps, sink wants %d bps\n",
            aac_payload_budget(), ceiling, aac_bit_rate);
-    if ((uint32_t) want == now)
-    {
-        if (s_aac_lock != NULL) xSemaphoreGive(s_aac_lock);
-        return;
+    if ((uint32_t) want != now) {
+        if (aacEncoder_SetParam(handleAAC, AACENC_BITRATE, want) == AACENC_OK &&
+            aacEncoder_SetParam(handleAAC, AACENC_PEAK_BITRATE, want) == AACENC_OK) {
+            src_full_bitrate = want;      /* AAC bitrate restore point */
+            ULOG_LITE("AAC: media MTU known (%d B payload) -> %d bps\n",
+                   aac_payload_budget(), want);
+        }
     }
-    if (aacEncoder_SetParam(handleAAC, AACENC_BITRATE, want) == AACENC_OK &&
-        aacEncoder_SetParam(handleAAC, AACENC_PEAK_BITRATE, want) == AACENC_OK) {
-        src_full_bitrate = want;      /* AAC bitrate restore point */
-        ULOG_LITE("AAC: media MTU known (%d B payload) -> %d bps\n",
-               aac_payload_budget(), want);
-    }
-    if (s_aac_lock != NULL) xSemaphoreGive(s_aac_lock);
+    codec_fdk_unlock();
 }
 
 /* ---- ops ---------------------------------------------------------------- */

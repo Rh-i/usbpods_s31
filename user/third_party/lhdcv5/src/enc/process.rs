@@ -691,8 +691,6 @@ fn calc_segment_value(khz: i32, ms: i32, bit_rate: i32, pixel_num: i32) -> i32 {
         };
     } else if khz == 96000_i32 && ms == 50 as core::ffi::c_int {
         sg_r = 960_i32;
-    } else if khz == 192000_i32 && ms == 50 as core::ffi::c_int {
-        sg_r = 1920_i32;
     } else {
         sg_r = pixel_num;
     }
@@ -1198,9 +1196,9 @@ pub fn lhdc_enc_top(
     data_r_out_size: &mut i32,
     ctx: &mut Context,
 ) {
-    let data_l_out = &mut ctx.encoded_data_ch0;
-    let data_r_out = &mut ctx.encoded_data_ch1;
-    let fdata_all_buffer = &mut ctx.ebuffer;
+    let data_l_out = &mut *ctx.encoded_data_ch0;
+    let data_r_out = &mut *ctx.encoded_data_ch1;
+    let fdata_all_buffer = &mut *ctx.ebuffer;
     let mut channel = 0_i32;
     let mut outs = [data_l_out, data_r_out];
     let mut sizes = [data_l_out_size, data_r_out_size];
@@ -1296,7 +1294,6 @@ pub fn lhdc_enc_init(
             && khz != 44100
             && khz != 48000
             && khz != 96000
-            && khz != 192000
         || ms != 50
         || (bitrate < 0 || bitrate > 1000000)
     {
@@ -1361,7 +1358,7 @@ pub fn lhdc_enc_encode(
     let mut input_buffer_size_ch0: i32 = 0;
     let mut input_buffer_size_ch1: i32 = 1;
     let mut density_size_workable: i32 = 0;
-    let mut fdata_all_buffer = &mut ctx.ebuffer;
+    let mut fdata_all_buffer = &mut *ctx.ebuffer;
     let header = &mut ctx.hdr_s;
     if fdata_all_buffer.frame_cnt < 960 {
         fdata_all_buffer.frame_cnt += 1;
@@ -1378,9 +1375,9 @@ pub fn lhdc_enc_encode(
         header.enc_frm_len_need_update = 0;
     }
     lhdc_enc_top(input_buffer_top, &mut input_buffer_size_ch0, &mut input_buffer_size_ch1, ctx);
-    let ch0 = &mut ctx.encoded_data_ch0;
-    let ch1 = &mut ctx.encoded_data_ch1;
-    fdata_all_buffer = &mut ctx.ebuffer;
+    let ch0 = &mut *ctx.encoded_data_ch0;
+    let ch1 = &mut *ctx.encoded_data_ch1;
+    fdata_all_buffer = &mut *ctx.ebuffer;
 
     encoded_data_encrypt(ch0);
     if fdata_all_buffer.ch_num >= 2_i32 {

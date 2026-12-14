@@ -21,6 +21,7 @@ void console_task(void *arg)
     console_init();
 
     char buf[64];
+    uint32_t burst = 0U;
 
     while (true)
     {
@@ -32,7 +33,19 @@ void console_task(void *arg)
 
         if (n == 0U)
         {
+            burst = 0U;
             vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        else
+        {
+            ++burst;
+            /* 主机连续灌输入（包括每次不足 64 B 的碎片）时让出 1 tick，
+               避免 CPU0 上低优先级的 settings/status_led 任务长期饥饿。 */
+            if (n >= sizeof(buf) || burst >= 16U)
+            {
+                burst = 0U;
+                vTaskDelay(1);
+            }
         }
     }
 }

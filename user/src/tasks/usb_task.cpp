@@ -30,7 +30,7 @@ extern "C" void usb_task(void *arg)
         tud_task_ext(1, false);
         usb_serial_task();
         usb_hid_media_task();
-        /* 不在这里周期性 printf：192k 播放时每秒一次 CDC 日志会抢占
+        /* 不在这里周期性 printf：高负载播放时每秒一次 CDC 日志会抢占
            core0 并阻塞 USB 任务；需要统计时由控制台 metrics 主动查询。 */
     }
 }

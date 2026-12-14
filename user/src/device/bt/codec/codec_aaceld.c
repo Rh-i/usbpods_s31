@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "esp_timer.h"
 
 #include "codec.h"
 #include "codec_fdk.h"
@@ -41,6 +42,7 @@ static uint32_t s_eld_dbg_count;
    单 AU/包符合 Apple “up to 3 frames per RTP”，100 AU/s 的包率可控。 */
 #define ELD_PKT_QUEUE 8
 #define ELD_PKT_MAX   1024
+#define ELD_SEND_RETRY_MAX 20U
 typedef struct
 {
     uint16_t len;
@@ -54,8 +56,11 @@ static volatile uint8_t s_eld_tail;
 static volatile uint8_t s_eld_count;
 static portMUX_TYPE     s_eld_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t     s_eld_task;
-static SemaphoreHandle_t s_eld_lock;
 static volatile bool    s_eld_active;
+/* 发送背压重试状态，语义同 LDAC/LHDC：保留当前 AU 包 2 ms 后重试。 */
+static volatile bool    s_eld_send_retry_pending;
+static volatile int64_t s_eld_send_retry_at_us;
+static volatile uint8_t s_eld_send_retries;
 
 static void eld_pkt_reset(void)
 {
@@ -89,16 +94,27 @@ static void eld_pkt_consume(void)
     taskEXIT_CRITICAL(&s_eld_mux);
 }
 
+/* 单生产者（ELD 编码任务）/单消费者（BTstack fill）环形队列。
+   payload 在 PSRAM 中，拷贝放在自旋锁外；调用方持有 codec_fdk_lock，
+   flush/重配拿同一把锁，避免边写 payload 边清队列。 */
 static void eld_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
 {
+    if (data == NULL || len == 0U || len > ELD_PKT_MAX ||
+        s_eld_pkts == NULL || s_eld_count >= ELD_PKT_QUEUE)
+    {
+        return;
+    }
+    const uint8_t head = s_eld_head;
+    eld_pkt_t *pkt = &s_eld_pkts[head];
+    pkt->len    = len;
+    pkt->frames = frames;
+    memcpy(pkt->data, data, len);
+    __sync_synchronize();
+
     taskENTER_CRITICAL(&s_eld_mux);
     if (s_eld_pkts != NULL && s_eld_count < ELD_PKT_QUEUE)
     {
-        eld_pkt_t *pkt = &s_eld_pkts[s_eld_head];
-        pkt->len    = len;
-        pkt->frames = frames;
-        memcpy(pkt->data, data, len);
-        s_eld_head = (uint8_t)((s_eld_head + 1U) % ELD_PKT_QUEUE);
+        s_eld_head = (uint8_t)((head + 1U) % ELD_PKT_QUEUE);
         ++s_eld_count;
     }
     taskEXIT_CRITICAL(&s_eld_mux);
@@ -106,6 +122,9 @@ static void eld_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
 
 void codec_aaceld_reset_rtp_clock(void)
 {
+    /* Apple AAC-ELD 的实测时间线是 1 kHz 毫秒时钟（参考工程对 macOS→AirPods
+       3732 个包的抓包结论），不是标准 AAC 的 48 kHz 采样计数；按采样时钟
+       累加会让 AirPods 数秒内静音。 */
     s_eld_rtp_base_ms = 0U;
     media_tracker.rtp_timestamp = 0U;
 }
@@ -118,7 +137,11 @@ static bool aaceld_available(void){ return have_aaceld; }
    避免第一包过大卡住发送队列。 */
 void codec_aaceld_on_media_open(void)
 {
+    codec_fdk_lock();
     eld_pkt_reset();
+    codec_fdk_unlock();
+    s_eld_send_retry_pending = false;
+    s_eld_send_retries = 0U;
     media_tracker.codec_xfer_active   = 0U;
     media_tracker.codec_xfer_data     = NULL;
     media_tracker.codec_xfer_len      = 0U;
@@ -226,6 +249,7 @@ static void aaceld_encoder_task(void *arg)
 {
     (void)arg;
     uint8_t out[ELD_PKT_MAX - 4];
+    uint32_t oversize_log_ms = 0U;
 
     for (;;)
     {
@@ -244,15 +268,27 @@ static void aaceld_encoder_task(void *arg)
         uint16_t len = 0U;
         uint8_t frames = 0U;
         const uint32_t batch_start = btstack_run_loop_get_time_ms();
-        const int max_payload = (media_tracker.max_media_payload_size > 0)
-                                    ? media_tracker.max_media_payload_size
-                                    : 1000;
+        int max_payload = (media_tracker.max_media_payload_size > 0)
+                              ? media_tracker.max_media_payload_size
+                              : 1000;
+        if (max_payload > ELD_PKT_MAX)
+        {
+            max_payload = ELD_PKT_MAX;
+        }
 
         while (frames < 3U)
         {
+            codec_fdk_lock();
+            if (!s_eld_active || handleAAC == NULL || aacinf.inputChannels == 0 ||
+                !check_is_streaming())
+            {
+                codec_fdk_unlock();
+                break;
+            }
             uint8_t slot_idx;
             if (!audio_slot_pop(&slot_idx))
             {
+                codec_fdk_unlock();
                 if (frames == 0U)
                 {
                     vTaskDelay(1);
@@ -264,14 +300,6 @@ static void aaceld_encoder_task(void *arg)
                 }
                 vTaskDelay(1);
                 continue;
-            }
-
-            if (s_eld_lock != NULL) xSemaphoreTake(s_eld_lock, portMAX_DELAY);
-            if (!s_eld_active || handleAAC == NULL || aacinf.inputChannels == 0)
-            {
-                if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
-                audio_slot_release(slot_idx);
-                break;
             }
 
             const unsigned samples = (aacinf.frameLength > 0)
@@ -305,24 +333,60 @@ static void aaceld_encoder_task(void *arg)
             const AACENC_ERROR err = aacEncEncode(handleAAC, &in_buf, &out_buf,
                                                   &in_args, &out_args);
             audio_slot_release(slot_idx);
+            codec_fdk_unlock();
             if (err != AACENC_OK || out_args.numOutBytes <= 0 ||
                 out_args.numOutBytes > (int)sizeof(out))
             {
-                if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
                 if (err != AACENC_OK)
                 {
                     ULOG_ERR("AAC-ELD encode error %d\n", (int)err);
                 }
-                if (frames > 0U) break;
+                if (frames > 0U)
+                {
+                    break;
+                }
                 continue;
             }
 
             const unsigned au = (unsigned)out_args.numOutBytes;
-            if (len + 4U + au > (uint16_t)max_payload ||
-                len + 4U + au > ELD_PKT_MAX)
+            const bool au_fits = (au + 4U <= (unsigned)max_payload);
+            if (!au_fits)
             {
-                if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
-                break;
+                /* 单个 AU 已超过协商的媒体 payload：无法组包，丢弃该 AU
+                   （限频报警）；不能每个 slot 都重试并永久吞掉所有 PCM。 */
+                if (frames > 0U)
+                {
+                    codec_fdk_lock();
+                    if (s_eld_active && check_is_streaming())
+                    {
+                        eld_pkt_push(pkt, len, frames);
+                    }
+                    codec_fdk_unlock();
+                    len = 0U;
+                    frames = 0U;
+                }
+                const uint32_t now_ms = btstack_run_loop_get_time_ms();
+                if (now_ms - oversize_log_ms >= 5000U)
+                {
+                    oversize_log_ms = now_ms;
+                    ULOG_ERR("AAC-ELD: AU %u B exceeds payload %d B, dropping\n",
+                             (unsigned)au, max_payload);
+                }
+                continue;
+            }
+            if (frames > 0U &&
+                (unsigned)len + 4U + au > (unsigned)max_payload)
+            {
+                /* 当前批已有完整 AU：先发布这一包，再把刚编码的 AU 放进新包，
+                   不要像以前一样 break 后把已编码 AU 静默丢掉。 */
+                codec_fdk_lock();
+                if (s_eld_active && check_is_streaming())
+                {
+                    eld_pkt_push(pkt, len, frames);
+                }
+                codec_fdk_unlock();
+                len = 0U;
+                frames = 0U;
             }
 
             const uint16_t seq = s_eld_seq & 0x0FFFU;
@@ -334,12 +398,17 @@ static void aaceld_encoder_task(void *arg)
             memcpy(&pkt[len + 4], out, au);
             len = (uint16_t)(len + 4U + au);
             ++frames;
-            if (s_eld_lock != NULL) xSemaphoreGive(s_eld_lock);
         }
 
-        if (frames > 0U && s_eld_active)
+        if (frames > 0U && s_eld_active && check_is_streaming())
         {
-            eld_pkt_push(pkt, len, frames);
+            /* 在 FDK 锁内完成 PSRAM 包入队，与 flush/重配互斥。 */
+            codec_fdk_lock();
+            if (s_eld_active && check_is_streaming())
+            {
+                eld_pkt_push(pkt, len, frames);
+            }
+            codec_fdk_unlock();
         }
     }
 }
@@ -347,24 +416,34 @@ static void aaceld_encoder_task(void *arg)
 static void aaceld_stop_task(void)
 {
     s_eld_active = false;
-    if (s_eld_lock != NULL)
-    {
-        /* 等正在编码的一帧退出，再删任务/关闭 handle。 */
-        xSemaphoreTake(s_eld_lock, portMAX_DELAY);
-        xSemaphoreGive(s_eld_lock);
-    }
+    /* 持锁删除任务（任务拿到 FDK 锁后才复查 active），避免删除持有
+       s_fdk_lock 的任务后锁永远无法释放。 */
+    unsigned hwm = 0U;
+    codec_fdk_lock();
     if (s_eld_task != NULL)
     {
+        hwm = (unsigned)uxTaskGetStackHighWaterMark(s_eld_task);
         vTaskDelete(s_eld_task);
         s_eld_task = NULL;
     }
+    codec_fdk_unlock();
+    if (hwm != 0U)
+    {
+        ULOG_LITE("eld_enc stack HWM: %u\n", hwm);
+    }
+    s_eld_send_retry_pending = false;
+    s_eld_send_retries = 0U;
     eld_pkt_reset();
 }
 
 /* 流停止/重启：丢掉预编码 AU 和暂存，避免旧音频跨过 SUSPEND。 */
 static void aaceld_flush(void)
 {
+    codec_fdk_lock();
     eld_pkt_reset();
+    codec_fdk_unlock();
+    s_eld_send_retry_pending = false;
+    s_eld_send_retries = 0U;
     media_tracker.codec_xfer_active   = 0U;
     media_tracker.codec_xfer_data     = NULL;
     media_tracker.codec_xfer_len      = 0U;
@@ -376,6 +455,15 @@ static void aaceld_flush(void)
 
 static int aaceld_fill(a2dp_media_sending_context_t *context)
 {
+    if (s_eld_send_retry_pending)
+    {
+        if (esp_timer_get_time() >= s_eld_send_retry_at_us)
+        {
+            s_eld_send_retry_pending = false;
+            context->codec_ready_to_send = 0U;
+        }
+        return 0;
+    }
     if (!s_eld_active || context->codec_ready_to_send != 0U) {
         return 0;
     }
@@ -415,8 +503,10 @@ static void aaceld_send(void)
                                 ? media_tracker.codec_xfer_frames
                                 : media_tracker.codec_num_frames;
     const uint16_t seq0 = (uint16_t)(((data[0] & 0x0FU) << 8) | data[1]);
-    /* 与 参考工程 一致：时间戳表示本包音频的起点，发送后再按墙钟推进；
-       不用 AU 数累加。 */
+    (void)seq0;
+    (void)frames;
+    /* 与参考工程/Apple 实测一致：时间戳以毫秒为步进（1 kHz 时钟），发送
+       后再按墙钟推进，不用 AU 采样数累加；发送失败重试期间保持不变。 */
     const uint8_t rc = a2dp_source_stream_send_media_payload_rtp(
         media_tracker.avdtp_cid, media_tracker.local_seid, 0,
         media_tracker.rtp_timestamp, (uint8_t *)data, len);
@@ -434,6 +524,23 @@ static void aaceld_send(void)
     }
     s_eld_dbg_count++;
     s_eld_dbg_last_ms = now_ms;
+
+    if (rc != 0U)
+    {
+        if (++s_eld_send_retries <= ELD_SEND_RETRY_MAX)
+        {
+            s_eld_send_retry_pending = true;
+            s_eld_send_retry_at_us = esp_timer_get_time() + 2000;
+            return;
+        }
+        s_eld_send_retries = 0U;
+        s_eld_send_retry_pending = false;
+    }
+    else
+    {
+        s_eld_send_retries = 0U;
+        s_eld_send_retry_pending = false;
+    }
 
     if (s_eld_rtp_base_ms == 0U) {
         s_eld_rtp_base_ms = now_ms ? now_ms : 1U;
@@ -463,10 +570,8 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
         return;
     }
 
-    if (s_eld_lock == NULL) {
-        s_eld_lock = xSemaphoreCreateMutex();
-    }
     aaceld_stop_task();
+    codec_fdk_lock();
     if (handleAAC != NULL) {
         aacEncClose(&handleAAC);
         handleAAC = NULL;
@@ -474,54 +579,55 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
     /* 只打开 AAC 核心模块（0x01）。AAC-ELD 在 48k/256k 下 SBR 关闭；
        打开 SBR 模块（0x03）会额外分配约 33 KB 内部工作区和 36 KB
        PSRAM 动态池，挤压 FDK 需要的内部连续块。 */
-    if (aacEncOpen(&handleAAC, 0x01, 2) != AACENC_OK) {
-        ULOG_ERR("AAC-ELD: aacEncOpen failed\n");
-        return;
-    }
-
-    AACENC_ERROR err;
-    /* core1 独立任务编码：VBR5 是 AirPods 能持续解码的关键；
-       SBR 关闭（48k 下 SBR 太贵，而 VBR 已是 Apple 配置要求的形态）。
-       core1 + 5 ms 泵实测 100 AU/s。 */
-    if ((err = aacEncoder_SetParam(handleAAC, AACENC_AOT, 39)) != AACENC_OK ||
-        (err = aacEncoder_SetParam(handleAAC, AACENC_BITRATE, ELD_DEFAULT_BITRATE)) != AACENC_OK ||
-        (err = aacEncoder_SetParam(handleAAC, AACENC_SAMPLERATE, 48000)) != AACENC_OK ||
-        (err = aacEncoder_SetParam(handleAAC, AACENC_CHANNELMODE, 2)) != AACENC_OK ||
-        (err = aacEncoder_SetParam(handleAAC, AACENC_GRANULE_LENGTH, ELD_GRANULE_SAMPLES)) != AACENC_OK ||
-        (err = aacEncoder_SetParam(handleAAC, AACENC_SBR_MODE, 0)) != AACENC_OK ||
-        (err = aacEncoder_SetParam(handleAAC, AACENC_BITRATEMODE, 5)) != AACENC_OK ||
-        (err = aacEncoder_SetParam(handleAAC, AACENC_PEAK_BITRATE, ELD_DEFAULT_BITRATE)) != AACENC_OK ||
-        (err = aacEncoder_SetParam(handleAAC, AACENC_AFTERBURNER, 0)) != AACENC_OK ||
-        (err = aacEncoder_SetParam(handleAAC, AACENC_TRANSMUX, TT_MP4_RAW)) != AACENC_OK) {
-        ULOG_ERR("AAC-ELD: encoder param failed %d\n", (int)err);
-        aacEncClose(&handleAAC);
-        handleAAC = NULL;
-        return;
-    }
-    if (aacEncEncode(handleAAC, NULL, NULL, NULL, NULL) != AACENC_OK ||
-        aacEncInfo(handleAAC, &aacinf) != AACENC_OK) {
-        ULOG_ERR("AAC-ELD: encoder init failed\n");
-        aacEncClose(&handleAAC);
-        handleAAC = NULL;
-        return;
-    }
-
-    /* aacEncOpen(0x01) 没有 SBR 模块，AACENC_SBR_MODE=0 的 setter 会
-       成为 no-op；48k/256k 的自动表仍会选 SBR off，但低码率下可能
-       自动打开 SBR。没有 hEnvEnc 时 SBR 编码路径会空指针解引用，
-       所以在 init 后读回实际模式，异常就 fail-fast。 */
-    const UINT sbr_active = aacEncoder_GetParam(handleAAC, AACENC_SBR_MODE);
-    if (sbr_active != 0U) {
-        ULOG_ERR("AAC-ELD: SBR unexpectedly active (%u)\n", (unsigned)sbr_active);
-        aacEncClose(&handleAAC);
-        handleAAC = NULL;
-        return;
-    }
-
-    if (aacinf.frameLength != (INT)ELD_GRANULE_SAMPLES) {
-        ULOG_ERR("AAC-ELD: unexpected frameLength %d (want 480)\n", (int)aacinf.frameLength);
-        aacEncClose(&handleAAC);
-        handleAAC = NULL;
+    bool setup_ok = false;
+    AACENC_ERROR err = AACENC_OK;
+    do {
+        if (aacEncOpen(&handleAAC, 0x01, 2) != AACENC_OK) {
+            ULOG_ERR("AAC-ELD: aacEncOpen failed\n");
+            break;
+        }
+        /* core1 独立任务编码：VBR5 是 AirPods 能持续解码的关键；
+           SBR 关闭（48k 下 SBR 太贵，而 VBR 已是 Apple 配置要求的形态）。
+           core1 + 5 ms 泵实测 100 AU/s。 */
+        if ((err = aacEncoder_SetParam(handleAAC, AACENC_AOT, 39)) != AACENC_OK ||
+            (err = aacEncoder_SetParam(handleAAC, AACENC_BITRATE, ELD_DEFAULT_BITRATE)) != AACENC_OK ||
+            (err = aacEncoder_SetParam(handleAAC, AACENC_SAMPLERATE, 48000)) != AACENC_OK ||
+            (err = aacEncoder_SetParam(handleAAC, AACENC_CHANNELMODE, 2)) != AACENC_OK ||
+            (err = aacEncoder_SetParam(handleAAC, AACENC_GRANULE_LENGTH, ELD_GRANULE_SAMPLES)) != AACENC_OK ||
+            (err = aacEncoder_SetParam(handleAAC, AACENC_SBR_MODE, 0)) != AACENC_OK ||
+            (err = aacEncoder_SetParam(handleAAC, AACENC_BITRATEMODE, 5)) != AACENC_OK ||
+            (err = aacEncoder_SetParam(handleAAC, AACENC_PEAK_BITRATE, ELD_DEFAULT_BITRATE)) != AACENC_OK ||
+            (err = aacEncoder_SetParam(handleAAC, AACENC_AFTERBURNER, 0)) != AACENC_OK ||
+            (err = aacEncoder_SetParam(handleAAC, AACENC_TRANSMUX, TT_MP4_RAW)) != AACENC_OK) {
+            ULOG_ERR("AAC-ELD: encoder param failed %d\n", (int)err);
+            break;
+        }
+        if (aacEncEncode(handleAAC, NULL, NULL, NULL, NULL) != AACENC_OK ||
+            aacEncInfo(handleAAC, &aacinf) != AACENC_OK) {
+            ULOG_ERR("AAC-ELD: encoder init failed\n");
+            break;
+        }
+        /* aacEncOpen(0x01) 没有 SBR 模块，AACENC_SBR_MODE=0 的 setter 会
+           成为 no-op；48k/256k 的自动表仍会选 SBR off，但低码率下可能
+           自动打开 SBR。没有 hEnvEnc 时 SBR 编码路径会空指针解引用，
+           所以在 init 后读回实际模式，异常就 fail-fast。 */
+        const UINT sbr_active = aacEncoder_GetParam(handleAAC, AACENC_SBR_MODE);
+        if (sbr_active != 0U) {
+            ULOG_ERR("AAC-ELD: SBR unexpectedly active (%u)\n", (unsigned)sbr_active);
+            break;
+        }
+        if (aacinf.frameLength != (INT)ELD_GRANULE_SAMPLES) {
+            ULOG_ERR("AAC-ELD: unexpected frameLength %d (want 480)\n", (int)aacinf.frameLength);
+            break;
+        }
+        setup_ok = true;
+    } while (0);
+    if (!setup_ok) {
+        if (handleAAC != NULL) {
+            aacEncClose(&handleAAC);
+            handleAAC = NULL;
+        }
+        codec_fdk_unlock();
         return;
     }
     acc_num_simples = (uint16_t)aacinf.frameLength;
@@ -529,15 +635,21 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
     s_eld_seq = 1;   /* Apple starts at 1 */
     s_eld_dbg_last_ms = 0U;
     s_eld_dbg_count = 0U;
-    codec_aaceld_reset_rtp_clock();
     set_current_sample_rate(48000);
     usb_audio_request_format(48000U, 16U);
+    codec_fdk_unlock();
+    codec_aaceld_reset_rtp_clock();
     /* 10 ms ELD 帧：泵 10 ms；1 ms 泵会在任何停滞后把 3 个 AU 一次性
        灌进 ACL，打乱 Apple 的发送节奏。 */
     /* core1 每 10 ms 产出一个 AU；发送泵必须留出调度余量。
        10 ms 泵实测只有约 83 包/s（120% 欠载），5 ms 泵可稳定 100 AU/s。 */
     audio_timer_interval = 5;
-    audio_slot_queue_configure_with_count((uint16_t)acc_num_simples, AUDIO_SLOT_COUNT_ELD);
+    if (!audio_slot_queue_configure_with_count((uint16_t)acc_num_simples, AUDIO_SLOT_COUNT_ELD)) {
+        ULOG_ERR("AAC-ELD: slot arena allocation failed — aborting setup\n");
+        s_eld_active = false;
+        codec_fdk_release();
+        return;
+    }
     s_eld_pkts = (eld_pkt_t *)codec_pkt_pool_acquire(
         CODEC_PKT_OWNER_AACELD, sizeof(eld_pkt_t) * (size_t)ELD_PKT_QUEUE);
     if (s_eld_pkts == NULL) {
@@ -551,9 +663,14 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
     const uint8_t eld_core = bt_core_mode_eld_core(bt_core_mode_load());
     if (xTaskCreatePinnedToCore(aaceld_encoder_task, "eld_enc", 16384, NULL, 6,
                                 &s_eld_task, eld_core) != pdPASS) {
-        ULOG_ERR("AAC-ELD: encoder task create failed\n");
+        ULOG_ERR("AAC-ELD: encoder task create failed — aborting setup\n");
         s_eld_active = false;
         s_eld_task = NULL;
+        codec_pkt_pool_release(CODEC_PKT_OWNER_AACELD);
+        s_eld_pkts = NULL;
+        codec_fdk_release();
+        cur_codec = CODEC_ID_NONE;
+        return;
     }
     cur_codec = CODEC_ID_AACELD;
 
@@ -575,7 +692,11 @@ static void aaceld_release(void)
 
 int codec_aaceld_live_kbps(void)
 {
-    return (handleAAC != NULL) ? (int)(ELD_DEFAULT_BITRATE / 1000U) : 0;
+    codec_fdk_lock();
+    const int kbps = (handleAAC != NULL)
+                         ? (int)(ELD_DEFAULT_BITRATE / 1000U) : 0;
+    codec_fdk_unlock();
+    return kbps;
 }
 
 const codec_ops_t codec_aaceld_ops = {

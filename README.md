@@ -2,8 +2,10 @@
 
 ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通过 A2DP Source 把音频送到一副耳机。
 
-当前发布：**v1.0.6**。
+当前发布：**v1.0.7**（2026-12-15；移除 LHDC 192k/24 与 USB 176.4/192k、内部 RAM 优化、2026-12-14 代码审查修复与 AirPods 回归；详见 [user/docs/review.md](user/docs/review.md) 和 [user/docs/testing/headsets.md](user/docs/testing/headsets.md)）。
 
+> v1.0.7：移除 LHDC 192k/24 与 USB 176.4/192k 主机能力（LHDC 最高 96k/24），回收 Rust workspace/动态 slot 池并保持 44.1/48/96k 与全部码率；静态 DRAM 降至 66.6 KiB，LHDC 96k/24 活跃 slot arena 46,080 B；修复 FDK/LHDC/LDAC 互斥锁与任务生命周期、HCI 连接池切换竞态、PCM slot 状态机/flush、USB 16/24-bit 互通与重采样、AAC/AAC-ELD 发送重试、NVS 防抖、控制台参数解析及 WebUI/TUI 多项问题；AirPods Pro 完成 AAC-ELD/AAC-LC/SBC 轮换、16/24-bit 与 44.1k 主机切换、10 s 暂停恢复回归，LDAC/XM4 历史矩阵与 LHDC 回归项见测试记录。
+>
 > v1.0.6：内部 RAM 进一步收紧，给 LVGL/小屏留余量。编码包队列合并为一个 11.4 KB 共享池；AAC-ELD 关闭未使用的 SBR 模块并读回校验；btstack/ELD/LDAC/status_led 栈按实测高水位缩减；CDC TX/RX 环移到 PSRAM；BTstack 按单耳机连接配置；LHDC 只把冷 helper 移出 IRAM，保留 5 个热函数。WebUI 内存页同步新布局，并修复设备重新枚举后串口失联的问题。AAC-ELD、SBC、AAC、LDAC 990/96/24 已实测；LHDC 未做耳机硬件测试，只跑了 96k/24 编码 bench。
 >
 > v1.0.5：WebUI 重做为居中、中英双语的普通/详细参数双视图；详细参数合并为「概览 / 诊断 / 编码设置」三页。新增串口选择、一键重连、断开、MEM2/IRAM/PSRAM 内存遥测和 64 条音频事件 trace。音频热路径恢复为 v1.0.4 的实时布局，并保留 PCM credit 余数、USB resume 与 LHDC 时间线修复；AAC-ELD 重新可用。
@@ -20,20 +22,21 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - ESP32-S31-WROOM-3（N16R32），双核 RISC-V，USB High Speed，16 MB Flash，32 MB PSRAM
 - BTstack A2DP Source，BR/EDR
 - SBC、AAC-LC、Apple AAC-ELD、LDAC 330/660/990
-- LHDC V5：256/400/500/900/1000 kbps；192k/24 支持 900/1000（全部编码在 CPU1，高负载）
-- LDAC 可选 48/96k 和 16/24-bit；LHDC 44.1/48k 可选 16/24-bit，96/192k 固定 24-bit
+- LHDC V5：256/400/500/900/1000 kbps；最高 96k/24（192k/24 已移除；全部编码在 CPU1）
+- LDAC 可选 44.1/48/88.2/96k 和 16/24-bit；LHDC 44.1/48k 可选 16/24-bit，96k 固定 24-bit
 - SBC/AAC-LC/AAC-ELD 从 USB 固定收 48k/16-bit；耳机需要 44.1k 时固件内部重采样
 - 格式选择只显示耳机实际支持的编码，不显示无关配置
 - 4 个配对槽位，同一时间只连接一副耳机
 - 每个槽位独立保存编码开关、LDAC 档位/格式、LHDC 码率/格式、TX 功率
 - Linux / Windows 零依赖 WebUI，中英双语；普通使用与详细参数双视图，支持串口选择、扫描、配对、切槽、编码、格式、TX、音量和一键重连/断开
-- 详细参数合并为概览、诊断、编码设置三页；诊断页提供 MEM2/IRAM/PSRAM/NVS 和 64 条音频事件 trace
+- 详细参数合并为概览、诊断、编码设置三页；诊断页提供 MEM2/IRAM/PSRAM/NVS、动态 PCM 槽位池、固件诊断命令输出、主机日志和 64 条音频事件 trace
 - 音频事件 trace 固定 64 条，避免挤占 FDK/AAC-ELD 的内部工作区；串口控制台支持 `trace` / `trace 48` / `mark` / `trace clear`
 - Linux curses TUI（Windows 也可运行，但推荐 WebUI），与 WebUI 功能一致
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
-- 16-bit 编码内部做 48k↔44.1k 线性重采样；24-bit 主机 PCM 先截成 16-bit
+- 16-bit 编码内部做 48k↔44.1k 线性重采样（64 位插值防溢出）；24-bit 主机 PCM 先截成 16-bit；24-bit 编码遇同采样率 16-bit 主机 PCM 时做 S16→S24 位深扩展兜底
 - 统一双核布局：Controller、BTstack 与全部编码器（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0
-- LHDC 192k/24 支持 900/1000 kbps；192k 与 96k/48k 的全部 LHDC 编码都在 CPU1，192k/1000 稳态 CPU1 约 76–83%
+- LHDC 最高 96k/24 支持 900/1000 kbps；全部 LHDC 编码都在 CPU1；Rust workspace 上限收敛到 96k（编码器堆占用约从 111.5 KiB 降到 58.6 KiB，详见 review.md），大块上下文已 Box 到堆，btstack 保持 16 KiB 栈（句柄初始化主构造链栈帧约 6.6 KiB）；96k/24 全码率实测 CPU1 约 60–69%
+- 内部 RAM 优化：PCM 槽位池由 64 KiB 静态数组改为按 codec 从内部 heap 动态分配（AAC-ELD 约 11.5 KiB、LHDC 最大 46,080 B，上限 64 KiB 仍归 AAC-LC），ACL 断开即释放；Rust LHDC workspace 以 96k/24 为上限后 heap 显著下降；静态 DRAM 66.6 KiB（减少约 64 KiB），USB ISR 访问缓冲仍是内部 SRAM、拷贝路径和实时性能不变
 - 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
 - 诊断页的 trace 覆盖 USB、AVDTP、PCM slot、编码超预算、静音和心跳事件；WebUI 可标记、暂停、导出和清空
 
@@ -60,7 +63,9 @@ rustup target add riscv32imafc-unknown-none-elf
 cp user/tools/env/env_idf.example.sh user/tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
 . user/tools/env/env_idf.sh
 idf.py build
-idf.py -p /dev/ttyACM0 flash monitor
+# 烧录/监视请用 Espressif USB Serial/JTAG 调试口，而不是产品 CDC 口。
+# Linux 可用 by-id 路径（ACM 编号会随枚举变化）；Windows 用调试口 COMx。
+idf.py -p /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*-if00 flash monitor
 ```
 
 仓库根目录就是 ESP-IDF 工程根，VS Code 的 ESP-IDF 扩展直接打开仓库根（不需要进入子目录）。`user/tools/env/env_idf.example.sh` 是可移植的环境脚本模板；本机的 `user/tools/env/env_idf.sh` 已被 `.gitignore` 忽略。
@@ -135,10 +140,10 @@ LICENSES/                                                    许可文本和第�
 
 ## 当前限制
 
-- LHDC 192k/24 900/1000 的编码器与 Controller、BTstack 同在 CPU1；稳态 CPU1 约 76–83%（事件唤醒后约 77%），属于高负载但可用的组合
+- LHDC 最高 96k/24；900/1000 为 200 包/s，编码器与 Controller、BTstack 同在 CPU1；实测 96k/24 全码率 CPU1 约 60–69%（音乐类信号），属于高负载但可用的组合
 - LDAC/LHDC 的手动格式不会超过编解码器理论上限，不做主机源流自动检测
-- LHDC 96k/192k 只保留 24-bit（编码器的 16-bit 量化表只调到 48k）；16-bit 仅用于 44.1/48k。耳机只在高采样率报 16-bit 时，固件按 LHDC 48k/16 连接，由主机源侧重采样到 48k；固件不做 16↔24 转换
-- LHDC 192k/24 的 900/1000 kbps 是 200 包/s（每 5 ms 一包），连接/切格式后前 2–4 秒为启动排空，排空后稳态 0 丢样；若排空后仍持续丢音，再检查 RF/距离/耳机，500 kbps 余量更大
+- LHDC 96k 协商只保留 24-bit（编码器的 16-bit 量化表只调到 48k）；16-bit 仅用于 44.1/48k。耳机只在高采样率报 16-bit 时，固件按 LHDC 48k/16 连接，由主机源侧重采样到 48k；24-bit 编码遇到同采样率 16-bit 主机 PCM 时固件做 S16→S24 位深扩展兜底，但音质仍以主机提供 24-bit 为准
+- LHDC 96k/24 的 900/1000 kbps 是 200 包/s（每 5 ms 一包），连接/切格式后前 2–4 秒为启动排空，排空后稳态 0 丢样；若排空后仍持续丢音，再检查 RF/距离/耳机，500 kbps 余量更大
 - I2S + UART 模式只有模式选择和 NVS 持久化，I2S/UART 驱动和 P4 格式协商尚未实现
 - 显示屏尚未实现
 - USB 复合模式与 I2S+UART 模式互斥
@@ -154,9 +159,9 @@ LICENSES/                                                    许可文本和第�
 | LDAC 660 | 5 m  |
 | LDAC 990 | 3 m  |
 
-AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 也未做距离标定。
+AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 未做距离标定；192k/24 已移除，当前最高 96k/24，耳机回归按 [user/docs/testing/headsets.md](user/docs/testing/headsets.md) 执行。
 
-统一双核布局下，Controller、BTstack 与全部编码任务（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。LHDC 192k/24 支持 900/1000，编码器与 Controller/BTstack 同核，192k/24/1000 稳态 CPU1 约 76–83%（事件唤醒后约 77%）；连接/切格式后前 2–4 秒为启动排空。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
+统一双核布局下，Controller、BTstack 与全部编码任务（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。LHDC 最高 96k/24，支持 900/1000，编码器与 Controller/BTstack 同核，96k/24 全码率实测 CPU1 约 60–69%；连接/切格式后前 2–4 秒为启动排空。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
 
 ## 路线图
 
@@ -178,8 +183,9 @@ USBPods S31 is an ESP32-S31 USB Bluetooth audio adapter. It exposes a USB
 UAC2 sound card and streams A2DP to one headset at a time. Supported codecs:
 SBC, AAC-LC, Apple AAC-ELD, LDAC 330/660/990 and LHDC V5 at
 256/400/500/900/1000 kbps. Controller, BTstack and every encoder, including
-LHDC, run on CPU1; USB, console and settings run on CPU0. LHDC at 192 kHz
-supports 900/1000 kbps on CPU1 as a high-load configuration.
+LHDC, run on CPU1; USB, console and settings run on CPU0. LHDC is capped at
+96 kHz/24-bit (192 kHz/24 has been removed) and supports 900/1000 kbps on
+CPU1 as a high-load configuration.
 The TUI reports the
 active PipeWire LHDC/LDAC accept per-slot manual sample rate and bit depth.
 SBC/AAC/AAC-ELD take 48 kHz/16-bit from USB and resample internally when the

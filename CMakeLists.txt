@@ -161,13 +161,14 @@ set(SDKCONFIG_DEFAULTS
     "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults"
     "${_usbpods_hw_defaults}")
 
-# 可选：本地非关键覆盖，文件被 gitignore。
+# 可选：本地非关键覆盖，文件被 gitignore。始终把路径加入 configure
+# 依赖（含不存在时），这样首次创建该文件也能触发 CMake 重新配置。
 set(_usbpods_local_defaults "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults.local")
 if(EXISTS "${_usbpods_local_defaults}")
     list(APPEND SDKCONFIG_DEFAULTS "${_usbpods_local_defaults}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-                 "${_usbpods_local_defaults}")
 endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${_usbpods_local_defaults}")
 
 # ==============================================================================
 # 3) 让 defaults 真正成为权威：输入变化时丢弃旧 sdkconfig
@@ -247,6 +248,8 @@ if(USBPODS_QUIET_IDF_CMAKE)
     endif()
 endif()
 
+set(USBPODS_HW_PROFILE_SELECTED "${USBPODS_HW_PROFILE}" CACHE INTERNAL
+    "Selected hardware profile (auto or explicit override)")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/verify_locked_config.cmake")
 
 add_custom_target(usbpods_config_guard ALL
@@ -254,6 +257,7 @@ add_custom_target(usbpods_config_guard ALL
             "-DUSBPODS_SDKCONFIG_JSON=${CMAKE_BINARY_DIR}/config/sdkconfig.json"
             "-DUSBPODS_HW_FLASH_MB=${USBPODS_HW_FLASH_MB}"
             "-DUSBPODS_HW_JSON=${_usbpods_hw_json}"
+            "-DUSBPODS_HW_PROFILE_SELECTED=${USBPODS_HW_PROFILE_SELECTED}"
             -P "${CMAKE_CURRENT_LIST_DIR}/cmake/verify_locked_config.cmake"
     VERBATIM)
 

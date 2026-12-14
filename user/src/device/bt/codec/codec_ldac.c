@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "esp_timer.h"
 
 #include "codec.h"
 #include "codec_pkt_pool.h"
@@ -46,6 +47,7 @@ static uint32_t s_abr_next_ms;
 /* ---- core1 独立编码任务 + 已编码包队列 -------------------------------- */
 #define LDAC_PKT_QUEUE  4
 #define LDAC_PKT_MAX    900
+#define LDAC_SEND_RETRY_MAX 20U
 
 typedef struct {
     uint16_t len;
@@ -62,6 +64,14 @@ static portMUX_TYPE    s_pkt_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static TaskHandle_t      s_enc_task;
 static SemaphoreHandle_t s_ldac_lock;
+
+void codec_ldac_lock_init(void)
+{
+    if (s_ldac_lock == NULL)
+    {
+        s_ldac_lock = xSemaphoreCreateMutex();
+    }
+}
 static volatile bool     s_enc_active;
 static uint32_t          s_enc_ts;
 static uint8_t           s_build[LDAC_PKT_MAX];
@@ -69,9 +79,13 @@ static uint16_t          s_build_len;
 static uint16_t          s_build_frames;
 static uint32_t          s_build_ts;
 static uint8_t           s_enc_idle;
+static volatile uint8_t  s_send_retries;
+static volatile bool     s_send_retry_pending;
+static volatile int64_t  s_send_retry_at_us;
 
 static int ldac_rtp_samples_per_frame(void);
 static void ldac_encoder_task(void *arg);
+static void ldac_release(void);
 
 /* libldac 的定点输出按 32-bit 字打包；RISC-V 不允许非对齐访问。
    codec_storage 前面要留 1 字节帧数头，不能直接让编码器写 +1 地址。
@@ -265,8 +279,9 @@ int codec_ldac_quality_kbps(void){
 static const int ldac_eqmid_kbps[] = { 990, 660, 330, 492, 396 };  /* by EQMID */
 
 int codec_ldac_live_kbps(void){
-    if (s_ldac_lock != NULL) {
-        xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
+    SemaphoreHandle_t lock = s_ldac_lock;
+    if (lock != NULL) {
+        xSemaphoreTake(lock, portMAX_DELAY);
     }
     int kbps = 0;
     if (s_enc_active && handleLDAC != NULL) {
@@ -275,8 +290,8 @@ int codec_ldac_live_kbps(void){
             kbps = ldac_eqmid_kbps[e];
         }
     }
-    if (s_ldac_lock != NULL) {
-        xSemaphoreGive(s_ldac_lock);
+    if (lock != NULL) {
+        xSemaphoreGive(lock);
     }
     return kbps;
 }
@@ -427,13 +442,6 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     const uint8_t *codec_info =
         a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information(packet);
 
-    s_pktq = (ldac_pkt_t *)codec_pkt_pool_acquire(
-        CODEC_PKT_OWNER_LDAC, sizeof(ldac_pkt_t) * (size_t)LDAC_PKT_QUEUE);
-    if (s_pktq == NULL) {
-        ULOG_ERR("LDAC: packet pool busy — aborting setup\n");
-        return;
-    }
-
     ldac_configuration.reconfigure = a2dp_subevent_signaling_media_codec_other_configuration_get_reconfigure(packet);
     ldac_configuration.sampling_frequency = convert_ldac_sampling_frequency(codec_info[6]);
     ldac_configuration.channel_mode = codec_info[7];
@@ -446,62 +454,34 @@ void codec_ldac_on_configuration(const uint8_t *packet){
             ldac_configuration.channel_mode, ldac_configuration.num_channels);
 
     s_enc_active = false;
-    vTaskDelay(pdMS_TO_TICKS(5));
+    codec_ldac_lock_init();
+    SemaphoreHandle_t lock = s_ldac_lock;
+    if (lock != NULL) {
+        xSemaphoreTake(lock, portMAX_DELAY);
+    }
 
-    if (s_ldac_lock == NULL) {
-        s_ldac_lock = xSemaphoreCreateMutex();
-    }
-    if (s_ldac_lock != NULL) {
-        xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
-    }
-    if (handleLDAC != NULL) {          /* reconnect: don't leak the old instance */
+    /* 已经拿到 s_ldac_lock：旧 encoder task 不可能还在 encode/pop，
+       因此可以安全地切换 handle 和格式。 */
+    if (handleLDAC != NULL) {
         ldacBT_free_handle(handleLDAC);
         handleLDAC = NULL;
     }
     handleLDAC = ldacBT_get_handle();
-    if (s_ldac_lock != NULL) {
-        xSemaphoreGive(s_ldac_lock);
-    }
     if (handleLDAC == NULL) {
         ULOG_LITE("Failed to get LDAC handle\n");
+        if (s_ldac_lock != NULL) xSemaphoreGive(s_ldac_lock);
         return;
     }
 
-    if (s_enc_task == NULL) {
-        /* LDAC 编码任务固定在 CPU1，与 Controller、BTstack 同核；
-           LDAC 990@96 由独立任务编码，BTstack 只从包队列取包发送。 */
-        if (xTaskCreatePinnedToCore(ldac_encoder_task, "ldac_enc", 4096, NULL, 6,
-                                    &s_enc_task, 1) != pdPASS) {
-            s_enc_task = NULL;
-            ULOG_ERR("LDAC: encoder task create failed\n");
-            return;
-        }
-    }
-    taskENTER_CRITICAL(&s_pkt_mux);
-    s_pkt_head = 0;
-    s_pkt_tail = 0;
-    s_pkt_count = 0;
-    taskEXIT_CRITICAL(&s_pkt_mux);
-    s_build_len = 0;
-    s_build_frames = 0;
-    s_enc_ts = 0;
-    s_enc_idle = 0;
-
-    // init ldac encoder
-    /* MTU handed to libldac. It packs whole LDAC frames up to
-         tx_size = min(LDACBT_MTU_REQUIRED - LDACBT_TX_HEADER_SIZE, mtu - 18)
-       = 661 by default, so our 1-byte frame-count header makes a 662-byte
-       payload and a 674-byte L2CAP packet — 2 bytes OVER the default 672-byte
-       MTU, at every LDAC rate. BTstack then refuses the send with
-       MEMORY_CAPACITY_EXCEEDED and the packet is silently dropped. The media
-       channel is not open yet here, so start from the conservative budget and
-       re-derive it in codec_ldac_on_media_open(). */
     int mtu = ldac_mtu_for_payload(LDAC_FALLBACK_PAYLOAD);
     const LDACBT_SMPL_FMT_T ldac_fmt =
         (ldac_configuration.pcm_bytes == 3U) ? LDACBT_SMPL_FMT_S24 : LDACBT_SMPL_FMT_S16;
     if (ldacBT_init_handle_encode(handleLDAC, mtu, ldac_eqmid(), ldac_configuration.channel_mode,
                 ldac_fmt, ldac_configuration.sampling_frequency) == -1) {
         ULOG_LITE("Couldn't initialize LDAC encoder: %d\n", ldacBT_get_error_code(handleLDAC));
+        ldacBT_free_handle(handleLDAC);
+        handleLDAC = NULL;
+        if (s_ldac_lock != NULL) xSemaphoreGive(s_ldac_lock);
         return;
     }
     if (handleABR == NULL) {
@@ -512,9 +492,44 @@ void codec_ldac_on_configuration(const uint8_t *packet){
         s_abr_next_ms = 0U;
     }
 
-    // HQ -> audio_timer_interval = 1
-    // SQ -> audio_timer_interval <= 5
-    // MQ -> audio_timer_interval <= 10
+    s_pktq = (ldac_pkt_t *)codec_pkt_pool_acquire(
+        CODEC_PKT_OWNER_LDAC, sizeof(ldac_pkt_t) * (size_t)LDAC_PKT_QUEUE);
+    if (s_pktq == NULL) {
+        ULOG_ERR("LDAC: packet pool busy — aborting setup\n");
+        ldacBT_free_handle(handleLDAC);
+        handleLDAC = NULL;
+        if (s_ldac_lock != NULL) xSemaphoreGive(s_ldac_lock);
+        return;
+    }
+    taskENTER_CRITICAL(&s_pkt_mux);
+    s_pkt_head = 0;
+    s_pkt_tail = 0;
+    s_pkt_count = 0;
+    taskEXIT_CRITICAL(&s_pkt_mux);
+    s_build_len = 0U;
+    s_build_frames = 0U;
+    s_enc_ts = 0U;
+    s_enc_idle = 0U;
+    s_send_retries = 0U;
+    s_send_retry_pending = false;
+
+    if (s_enc_task == NULL) {
+        if (xTaskCreatePinnedToCore(ldac_encoder_task, "ldac_enc", 4096, NULL, 6,
+                                    &s_enc_task, 1) != pdPASS) {
+            s_enc_task = NULL;
+            ULOG_ERR("LDAC: encoder task create failed\n");
+            codec_pkt_pool_release(CODEC_PKT_OWNER_LDAC);
+            s_pktq = NULL;
+            ldacBT_free_handle(handleLDAC);
+            handleLDAC = NULL;
+            if (s_ldac_lock != NULL) xSemaphoreGive(s_ldac_lock);
+            return;
+        }
+    }
+    if (s_ldac_lock != NULL) {
+        xSemaphoreGive(s_ldac_lock);
+    }
+
     audio_timer_interval = 1;
     set_current_sample_rate(ldac_configuration.sampling_frequency);
     usb_audio_request_format((uint32_t)ldac_configuration.sampling_frequency,
@@ -522,8 +537,12 @@ void codec_ldac_on_configuration(const uint8_t *packet){
     ULOG_LITE("current LDAC sampling rate is %d \n", get_current_sample_rate());
 
     /* 每 slot 128 sample/ch；位深跟随 USB 16/24-bit。 */
-    audio_slot_queue_configure_bytes(LDACBT_ENC_LSU, AUDIO_SLOT_COUNT_LDAC,
-                                     ldac_configuration.pcm_bytes);
+    if (!audio_slot_queue_configure_bytes(LDACBT_ENC_LSU, AUDIO_SLOT_COUNT_LDAC,
+                                          ldac_configuration.pcm_bytes)) {
+        ULOG_ERR("LDAC: slot arena allocation failed — aborting setup\n");
+        ldac_release();
+        return;
+    }
 
     cur_codec = CODEC_ID_LDAC;
 
@@ -534,14 +553,15 @@ void codec_ldac_on_configuration(const uint8_t *packet){
 
 static void ldac_release(void){
     s_enc_active = false;
-    vTaskDelay(pdMS_TO_TICKS(5));
     if (s_ldac_lock != NULL) {
         xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
     }
-    /* 先删除编码任务，再释放句柄。只置 inactive 时任务仍可能留在
-       xSemaphoreTake/encode 路径上，释放 handle 后触发 btstack 任务崩溃。 */
+    /* 先删除编码任务，再释放句柄；任务在锁内完成 encode/release，
+       不会带着 LEASED slot 被删除。 */
     if (s_enc_task != NULL)
     {
+        ULOG_LITE("ldac_enc stack HWM: %u\n",
+                  (unsigned)uxTaskGetStackHighWaterMark(s_enc_task));
         vTaskDelete(s_enc_task);
         s_enc_task = NULL;
     }
@@ -563,24 +583,35 @@ static void ldac_release(void){
     taskEXIT_CRITICAL(&s_pkt_mux);
     s_build_len = 0;
     s_build_frames = 0;
+    s_send_retries = 0U;
+    s_send_retry_pending = false;
     codec_pkt_pool_release(CODEC_PKT_OWNER_LDAC);
     s_pktq = NULL;
 }
 
 /* ---- 已编码包队列 + core1 编码任务 ------------------------------------- */
 
-static bool ldac_pkt_pop(ldac_pkt_t *out)
+/* 调用方（BTstack fill）只读取队首指针，拷贝 payload 在自旋锁外完成；
+   producer 只在 count < QUEUE 时写 head，因此 tail 槽在 consume 前不会被覆盖。 */
+static ldac_pkt_t *ldac_pkt_peek(void)
 {
-    bool ok = false;
+    ldac_pkt_t *pkt = NULL;
     taskENTER_CRITICAL(&s_pkt_mux);
     if (s_pktq != NULL && s_pkt_count > 0U) {
-        *out = s_pktq[s_pkt_tail];
-        s_pkt_tail = (uint8_t)((s_pkt_tail + 1U) % LDAC_PKT_QUEUE);
-        --s_pkt_count;
-        ok = true;
+        pkt = &s_pktq[s_pkt_tail];
     }
     taskEXIT_CRITICAL(&s_pkt_mux);
-    return ok;
+    return pkt;
+}
+
+static void ldac_pkt_consume(void)
+{
+    taskENTER_CRITICAL(&s_pkt_mux);
+    if (s_pkt_count > 0U) {
+        s_pkt_tail = (uint8_t)((s_pkt_tail + 1U) % LDAC_PKT_QUEUE);
+        --s_pkt_count;
+    }
+    taskEXIT_CRITICAL(&s_pkt_mux);
 }
 
 static void ldac_flush_build(void)
@@ -593,17 +624,24 @@ static void ldac_flush_build(void)
 
     s_build[0] = (uint8_t)s_build_frames;
 
-    taskENTER_CRITICAL(&s_pkt_mux);
+    /* 单生产者/单消费者 PSRAM 队列：payload/metadata 先在锁外写入 head 槽，
+       再用自旋锁发布 head/count。编码任务持有 s_ldac_lock，flush/config
+       持同一把锁，因此 reset 不会与 payload 写入并发。 */
     if (s_pktq != NULL && s_pkt_count < LDAC_PKT_QUEUE) {
-        ldac_pkt_t *pkt = &s_pktq[s_pkt_head];
+        const uint8_t head = s_pkt_head;
+        ldac_pkt_t *pkt = &s_pktq[head];
         pkt->len = s_build_len;
         pkt->frames = s_build_frames;
         pkt->ts = s_build_ts;
         memcpy(pkt->data, s_build, s_build_len);
-        s_pkt_head = (uint8_t)((s_pkt_head + 1U) % LDAC_PKT_QUEUE);
-        ++s_pkt_count;
+        __sync_synchronize();
+        taskENTER_CRITICAL(&s_pkt_mux);
+        if (s_pktq != NULL && s_pkt_count < LDAC_PKT_QUEUE) {
+            s_pkt_head = (uint8_t)((head + 1U) % LDAC_PKT_QUEUE);
+            ++s_pkt_count;
+        }
+        taskEXIT_CRITICAL(&s_pkt_mux);
     }
-    taskEXIT_CRITICAL(&s_pkt_mux);
 
     s_enc_ts += (uint32_t)s_build_frames * (uint32_t)ldac_rtp_samples_per_frame();
     s_build_len = 0U;
@@ -615,7 +653,7 @@ static void ldac_encoder_task(void *arg)
     (void)arg;
 
     for (;;) {
-        if (!s_enc_active || handleLDAC == NULL) {
+        if (!s_enc_active || handleLDAC == NULL || !check_is_streaming()) {
             vTaskDelay(pdMS_TO_TICKS(5));
             continue;
         }
@@ -625,17 +663,17 @@ static void ldac_encoder_task(void *arg)
             continue;
         }
 
-        /* 质量切换 / ABR 只在拥有编码器的任务里做。 */
         if (s_ldac_lock != NULL) {
             xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
         }
-        if (!s_enc_active || handleLDAC == NULL) {
+        if (!s_enc_active || handleLDAC == NULL || !check_is_streaming()) {
             if (s_ldac_lock != NULL) {
                 xSemaphoreGive(s_ldac_lock);
             }
             vTaskDelay(1);
             continue;
         }
+
         uint8_t q = ldac_pending_quality;
         if (q != 0U) {
             ldac_pending_quality = 0U;
@@ -674,37 +712,35 @@ static void ldac_encoder_task(void *arg)
         int frames = 0;
         const int rc = ldacBT_encode(handleLDAC, audio_slot_data_bytes(slot_idx),
                                      &consumed, s_ldac_out, &encoded, &frames);
-        if (s_ldac_lock != NULL) {
-            xSemaphoreGive(s_ldac_lock);
-        }
         audio_slot_release(slot_idx);
 
-        if (rc != 0 || encoded <= 0) {
-            continue;
-        }
+        if (rc == 0 && encoded > 0) {
+            const int max_payload =
+                (media_tracker.max_media_payload_size > 0 && media_tracker.max_media_payload_size <= 1024)
+                    ? media_tracker.max_media_payload_size : 883;
 
-        const int max_payload =
-            (media_tracker.max_media_payload_size > 0 && media_tracker.max_media_payload_size <= 1024)
-                ? media_tracker.max_media_payload_size : 883;
+            if (s_build_len == 0U) {
+                s_build_len = 1U;
+                s_build_frames = 0U;
+                s_build_ts = s_enc_ts;
+            }
+            if ((int)s_build_len + encoded > max_payload ||
+                (uint32_t)s_build_len + (uint32_t)encoded > sizeof(s_build)) {
+                ldac_flush_build();
+                s_build_len = 1U;
+                s_build_frames = 0U;
+                s_build_ts = s_enc_ts;
+            }
+            memcpy(&s_build[s_build_len], s_ldac_out, (size_t)encoded);
+            s_build_len = (uint16_t)(s_build_len + encoded);
+            s_build_frames = (uint16_t)(s_build_frames + frames);
 
-        if (s_build_len == 0U) {
-            s_build_len = 1U;
-            s_build_frames = 0U;
-            s_build_ts = s_enc_ts;
+            if ((int)s_build_len + 1 + encoded > max_payload) {
+                ldac_flush_build();
+            }
         }
-        if ((int)s_build_len + encoded > max_payload ||
-            (uint32_t)s_build_len + (uint32_t)encoded > sizeof(s_build)) {
-            ldac_flush_build();
-            s_build_len = 1U;
-            s_build_frames = 0U;
-            s_build_ts = s_enc_ts;
-        }
-        memcpy(&s_build[s_build_len], s_ldac_out, (size_t)encoded);
-        s_build_len = (uint16_t)(s_build_len + encoded);
-        s_build_frames = (uint16_t)(s_build_frames + frames);
-
-        if ((int)s_build_len + 1 + encoded > max_payload) {
-            ldac_flush_build();
+        if (s_ldac_lock != NULL) {
+            xSemaphoreGive(s_ldac_lock);
         }
     }
 }
@@ -712,6 +748,13 @@ static void ldac_encoder_task(void *arg)
 /* ---- streaming ---------------------------------------------------------- */
 
 static int ldac_fill(a2dp_media_sending_context_t *context) {
+    if (s_send_retry_pending) {
+        if (esp_timer_get_time() >= s_send_retry_at_us) {
+            s_send_retry_pending = false;
+            context->codec_ready_to_send = 0U;
+        }
+        return 0;
+    }
     int          total_samples_read                = 0;
     unsigned int num_audio_samples_per_ldac_buffer = LDACBT_ENC_LSU;
     int          consumed;
@@ -726,17 +769,24 @@ static int ldac_fill(a2dp_media_sending_context_t *context) {
         if (context->codec_ready_to_send != 0U) {
             return 0;
         }
-        ldac_pkt_t pkt;
-        if (!ldac_pkt_pop(&pkt)) {
+        ldac_pkt_t *pkt = ldac_pkt_peek();
+        if (pkt == NULL) {
             return 0;
         }
-        if (pkt.len == 0U || pkt.len > sizeof(context->codec_storage)) {
+        const uint16_t len = pkt->len;
+        if (len == 0U || len > sizeof(context->codec_storage)) {
+            ldac_pkt_consume();
             return 0;
         }
-        memcpy(context->codec_storage, pkt.data, pkt.len);
-        context->codec_storage_count = pkt.len;
-        context->codec_num_frames = pkt.frames;
-        context->rtp_timestamp = pkt.ts;
+        /* payload 拷贝在自旋锁外做：LHDC 风格零拷贝队列的 tail 槽在
+           consume 前不会被生产者覆盖。 */
+        const uint16_t frames = pkt->frames;
+        const uint32_t ts = pkt->ts;
+        memcpy(context->codec_storage, pkt->data, len);
+        ldac_pkt_consume();
+        context->codec_storage_count = len;
+        context->codec_num_frames = frames;
+        context->rtp_timestamp = ts;
         return 0;
     }
 
@@ -842,11 +892,53 @@ static void ldac_send(void) {
         }
     }
 
+    if (rc != 0) {
+        if (++s_send_retries <= LDAC_SEND_RETRY_MAX) {
+            /* ACL 忙：保留已编码包和 RTP 时间戳，2 ms 后 fill 重新
+               请求 can-send-now 重试，不再静默丢整包。 */
+            s_send_retry_pending = true;
+            s_send_retry_at_us = esp_timer_get_time() + 2000;
+            return;
+        }
+        s_send_retries = 0U;
+        s_send_retry_pending = false;
+    } else {
+        s_send_retries = 0U;
+        s_send_retry_pending = false;
+    }
+
     media_tracker.rtp_timestamp += num_frames * ldac_rtp_samples_per_frame();
 
     media_tracker.codec_storage_count = 0;
     media_tracker.codec_ready_to_send = 0;
     media_tracker.codec_num_frames = 0;
+}
+
+static void ldac_flush(void)
+{
+    if (s_ldac_lock != NULL) {
+        xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
+    }
+    taskENTER_CRITICAL(&s_pkt_mux);
+    s_pkt_head = 0;
+    s_pkt_tail = 0;
+    s_pkt_count = 0;
+    taskEXIT_CRITICAL(&s_pkt_mux);
+    s_build_len = 0U;
+    s_build_frames = 0U;
+    s_enc_idle = 0U;
+    s_send_retries = 0U;
+    s_send_retry_pending = false;
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_ready_to_send = 0U;
+    if (s_ldac_lock != NULL) {
+        xSemaphoreGive(s_ldac_lock);
+    }
 }
 
 /* The media MTU only exists once the media channel is open, and the encoder
@@ -856,14 +948,17 @@ void codec_ldac_on_media_open(void){
     if (cur_codec != CODEC_ID_LDAC || handleLDAC == NULL) return;
 
     s_enc_active = false;
-    vTaskDelay(pdMS_TO_TICKS(5));
+    if (s_ldac_lock != NULL) {
+        xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
+    }
+    if (handleLDAC == NULL) {
+        if (s_ldac_lock != NULL) xSemaphoreGive(s_ldac_lock);
+        return;
+    }
 
     int payload = avdtp_max_media_payload_size(media_tracker.avdtp_cid, media_tracker.local_seid);
     if (payload < 160 || payload > 1024) payload = LDAC_FALLBACK_PAYLOAD;
 
-    if (s_ldac_lock != NULL) {
-        xSemaphoreTake(s_ldac_lock, portMAX_DELAY);
-    }
     if (payload != LDAC_FALLBACK_PAYLOAD) {
         const LDACBT_SMPL_FMT_T fmt =
             (ldac_configuration.pcm_bytes == 3U) ? LDACBT_SMPL_FMT_S24 : LDACBT_SMPL_FMT_S16;
@@ -876,9 +971,6 @@ void codec_ldac_on_media_open(void){
             ULOG_LITE("LDAC: media MTU known — packing for %d B payload\n", payload);
         }
     }
-    if (s_ldac_lock != NULL) {
-        xSemaphoreGive(s_ldac_lock);
-    }
 
     taskENTER_CRITICAL(&s_pkt_mux);
     s_pkt_head = 0;
@@ -889,9 +981,21 @@ void codec_ldac_on_media_open(void){
     s_build_frames = 0;
     s_enc_ts = 0;
     s_enc_idle = 0;
+    s_send_retries = 0U;
+    s_send_retry_pending = false;
+    media_tracker.codec_xfer_active   = 0U;
+    media_tracker.codec_xfer_data     = NULL;
+    media_tracker.codec_xfer_len      = 0U;
+    media_tracker.codec_xfer_frames   = 0U;
+    media_tracker.codec_storage_count = 0U;
+    media_tracker.codec_num_frames    = 0U;
+    media_tracker.codec_ready_to_send = 0U;
     s_enc_active = (s_enc_task != NULL && handleLDAC != NULL);
     if (!s_enc_active) {
         ULOG_ERR("LDAC: encoder unavailable after media open\n");
+    }
+    if (s_ldac_lock != NULL) {
+        xSemaphoreGive(s_ldac_lock);
     }
 }
 
@@ -905,4 +1009,5 @@ const codec_ops_t codec_ldac_ops = {
     .release   = ldac_release,
     .fill      = ldac_fill,
     .send      = ldac_send,
+    .flush     = ldac_flush,
 };

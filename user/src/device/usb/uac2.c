@@ -21,6 +21,7 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
 #include "service/system/audio_trace.h"
 #include "esp_private/usb_phy.h"
 #include "device/usb/usb_serial.h"
@@ -43,7 +44,7 @@ static int32_t spk_buf[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX / 4];
 static int8_t  mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
 static int16_t volume[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
 
-uint32_t current_sample_rate = 48000U;
+volatile uint32_t current_sample_rate = 48000U;
 static volatile uint8_t current_bits = 24U;
 static volatile uint8_t current_bytes_per_sample = 3U;
 
@@ -53,7 +54,7 @@ static volatile uint8_t current_bytes_per_sample = 3U;
 static volatile uint32_t s_req_rate;
 static volatile uint8_t  s_req_bits;
 
-static const uint32_t s_supported_rates[] = {16000U, 32000U, 44100U, 48000U, 88200U, 96000U, 176400U, 192000U};
+static const uint32_t s_supported_rates[] = {16000U, 32000U, 44100U, 48000U, 88200U, 96000U};
 #define N_SUPPORTED_RATES (sizeof(s_supported_rates) / sizeof(s_supported_rates[0]))
 
 /* ------------------------------------------------------------------ */
@@ -216,8 +217,7 @@ bool usb_audio_request_format(uint32_t rate, uint8_t bits)
             break;
         }
     }
-    if (!rate_ok || (bits != 16U && bits != 24U) ||
-        (tud_speed_get() == TUSB_SPEED_FULL && (rate == 192000U || rate == 176400U)))
+    if (!rate_ok || (bits != 16U && bits != 24U))
     {
         /* 无效/当前 USB 速度承载不了的请求：清掉旧请求，避免 TUI 继续
            把主机锁在一个 codec 根本收不到的格式上。 */
@@ -307,16 +307,14 @@ static bool clock_get_request(uint8_t rhport, audio_control_request_t const *req
                     (uint16_t)(2U + sizeof(rangef.subrange[0])));
             }
 
-            static const uint32_t defaults[] = {44100U, 48000U, 96000U, 192000U};
+            static const uint32_t defaults[] = {
+                44100U, 48000U, 88200U, 96000U
+            };
             audio_control_range_4_n_t(4) rangef;
-            const bool fs = (tud_speed_get() == TUSB_SPEED_FULL);
             uint8_t count = 0U;
-            for (uint8_t i = 0U; i < 4U; ++i)
+            for (uint8_t i = 0U;
+                 i < (uint8_t)(sizeof(defaults) / sizeof(defaults[0])); ++i)
             {
-                if (fs && defaults[i] == 192000U)
-                {
-                    continue;
-                }
                 rangef.subrange[count].bMin = (int32_t)defaults[i];
                 rangef.subrange[count].bMax = (int32_t)defaults[i];
                 rangef.subrange[count].bRes = 0;
@@ -360,11 +358,6 @@ static bool clock_set_request(uint8_t rhport, audio_control_request_t const *req
                 supported = true;
                 break;
             }
-        }
-        if (supported && tud_speed_get() == TUSB_SPEED_FULL &&
-            (requested == 192000U || requested == 176400U))
-        {
-            supported = false;
         }
         /* 不再拒绝“与 codec 请求不同”的 rate。主机侧 PipeWire 可能
            被 TUI 强制到一个旧采样率（例如 AirPods 留下的 44.1k）；
@@ -518,8 +511,9 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
             return true;
         }
         /* alt1 = 24-bit，alt2 = 16-bit。主机选哪个就按哪个解析；格式请求
-           由主机侧 TUI 通过 PipeWire 完成，固件不拒绝 alt（拒绝会让
-           TinyUSB/CDC 在 S31 上卡死），也不做位深转换。 */
+           由主机侧 TUI/WebUI 通过 PipeWire（或 Windows 声音设置）完成。
+           固件不拒绝 alt（拒绝会让 TinyUSB/CDC 在 S31 上卡死）；同采样率
+           16-bit 主机输入会在 A2DP PCM 回调中扩展为 S24 兜底。 */
         const uint8_t alt_bits = (alt == 2U) ? 16U : 24U;
         current_bits = alt_bits;
         current_bytes_per_sample = (current_bits == 24U) ? 3U : 2U;
@@ -593,6 +587,7 @@ bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received,
 static volatile uint16_t s_hid_pending_usage;
 static volatile bool     s_hid_key_down;
 static bool              s_hid_release_sent;
+static portMUX_TYPE      s_hid_mux = portMUX_INITIALIZER_UNLOCKED;
 
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type,
                                uint8_t *buffer, uint16_t reqlen)
@@ -619,7 +614,9 @@ void usb_hid_consumer(uint16_t usage)
 {
     /* 不在这里清 s_hid_key_down：如果上一键还没 release，直接清标志会
        丢掉 release 报告，主机会把 Next/PlayPause 当成“按住”而自动重复。 */
+    taskENTER_CRITICAL(&s_hid_mux);
     s_hid_pending_usage = usage;
+    taskEXIT_CRITICAL(&s_hid_mux);
     char line[40];
     const int n = snprintf(line, sizeof(line), "EVT HID use %04x\r\n",
                            (unsigned)usage);
@@ -636,48 +633,68 @@ void usb_hid_media_task(void)
         return;
     }
 
+    bool release_sent;
+    bool key_down;
+    uint16_t pending;
+    taskENTER_CRITICAL(&s_hid_mux);
+    release_sent = s_hid_release_sent;
+    key_down = s_hid_key_down;
+    pending = s_hid_pending_usage;
+    taskEXIT_CRITICAL(&s_hid_mux);
+
     /* 第一次 HID ready 时强制发一次全 0 release。旧固件可能丢过
        key-up，主机输入层会一直 key-repeat（表现为自动切歌/暂停）。 */
-    if (!s_hid_release_sent)
+    if (!release_sent)
     {
         uint8_t release[2] = {0, 0};
         if (tud_hid_report(1, release, sizeof(release)))
         {
+            taskENTER_CRITICAL(&s_hid_mux);
             s_hid_release_sent = true;
+            taskEXIT_CRITICAL(&s_hid_mux);
             usb_serial_write("EVT HID bootrel\r\n", sizeof("EVT HID bootrel\r\n") - 1U);
         }
         return;
     }
 
     /* 先释放上一键，再发新键；保证 Next/PlayPause 是干净的单击。 */
-    if (s_hid_key_down)
+    if (key_down)
     {
         uint8_t release[2] = {0, 0};
         if (tud_hid_report(1, release, sizeof(release)))
         {
+            taskENTER_CRITICAL(&s_hid_mux);
             s_hid_key_down = false;
+            taskEXIT_CRITICAL(&s_hid_mux);
             usb_serial_write("EVT HID rel\r\n", sizeof("EVT HID rel\r\n") - 1U);
         }
         return;
     }
 
-    if (s_hid_pending_usage != 0U)
+    if (pending != 0U)
     {
         uint8_t report[2] = {
-            (uint8_t)(s_hid_pending_usage & 0xFFU),
-            (uint8_t)((s_hid_pending_usage >> 8) & 0xFFU),
+            (uint8_t)(pending & 0xFFU),
+            (uint8_t)((pending >> 8) & 0xFFU),
         };
         if (tud_hid_report(1, report, sizeof(report)))
         {
+            taskENTER_CRITICAL(&s_hid_mux);
+            /* BTstack 任务可能在报告发送期间写入新的按键；只在值未被
+               替换时清掉，避免吞掉下一次按键。 */
+            if (s_hid_pending_usage == pending)
+            {
+                s_hid_pending_usage = 0U;
+            }
+            s_hid_key_down = true;
+            taskEXIT_CRITICAL(&s_hid_mux);
             char line[40];
             const int n = snprintf(line, sizeof(line), "EVT HID press %04x\r\n",
-                                   (unsigned)s_hid_pending_usage);
+                                   (unsigned)pending);
             if (n > 0)
             {
                 usb_serial_write(line, (size_t)n);
             }
-            s_hid_key_down      = true;
-            s_hid_pending_usage = 0U;
         }
     }
 }

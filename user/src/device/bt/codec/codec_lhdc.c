@@ -3,14 +3,14 @@
  *
  * Encoder: the Rust lhdcv5 crate (user/third_party/lhdcv5, no_std port, staticlib)
  * behind its C wrapper lhdcv5BT_enc.c.  One encode call consumes exactly one
- * 5 ms frame (240/480/960 samples at 48/96/192 k); the wrapper's internal
+ * 5 ms frame (240 samples at 44.1/48 k, 480 samples at 96 k); the wrapper's internal
  * circular buffer flushes a complete multi-frame payload when enough frames
  * have accumulated.  We prepend the 2-byte LHDC media header
  * [frames<<2|latency][seq] and ship it as one RTP payload.
  *
  * Capability layout (11-byte media_codec_information, after NON_A2DP):
  *   [0..3] vendor 3A 05 00 00   [4..5] codec 35 4C
- *   [6] rates: 0x20=44.1k 0x10=48k 0x04=96k 0x01=192k
+ *   [6] rates: 0x20=44.1k 0x10=48k 0x04=96k
  *   [7] bit fmt 0x04=16/0x02=24/0x01=32 | max-BR bits(0x30) | min-BR (0xC0)
  *   [8] version 0x01 = V1 | 0x10 = 5 ms frame
  *   [9] features (JAS/AR/META/LL/LLESS*) — none supported here
@@ -49,7 +49,7 @@
 #define LHDC_CODEC_ID   0x4C35
 
 #define LHDC_DEFAULT_FRAME_SAMPLES 240   /* 5 ms at 48/44.1 k */
-#define LHDC_MAX_FRAME_SAMPLES     960   /* 5 ms at 192 k     */
+#define LHDC_MAX_FRAME_SAMPLES     480   /* 5 ms at 96 k       */
 
 /* payload prefix: [hdr][seq] — hdr = frame_count << 2 | latency(2 bits) */
 #define LHDC_HDR_BYTES     2
@@ -71,11 +71,54 @@ static uint32_t lhdc_frame_samples = LHDC_DEFAULT_FRAME_SAMPLES;
 static uint32_t lhdc_rate_hz       = 48000U;
 static uint8_t  lhdc_slot_bytes    = 2U;   /* 2 = S16, 3 = S24 */
 
+/* Supported LHDC V5 sample-rate profiles (max 96k/24). */
+typedef struct {
+    uint32_t hz;
+    uint8_t  pref_code;      /* persisted pair_slots lhdc_hz code */
+    uint8_t  cap_bit;        /* capability rate bit */
+    uint16_t frame_samples;  /* 5 ms frame */
+} lhdc_rate_desc_t;
+
+static const lhdc_rate_desc_t s_lhdc_rates[] = {
+    {44100U, 1U, 0x20U, 240U},
+    {48000U, 2U, 0x10U, 240U},
+    {96000U, 3U, 0x04U, 480U},
+};
+#define LHDC_RATE_COUNT (sizeof(s_lhdc_rates) / sizeof(s_lhdc_rates[0]))
+
+static const lhdc_rate_desc_t *lhdc_rate_by_hz(uint32_t hz)
+{
+    for (size_t i = 0U; i < LHDC_RATE_COUNT; ++i)
+    {
+        if (s_lhdc_rates[i].hz == hz) return &s_lhdc_rates[i];
+    }
+    return NULL;
+}
+
+static const lhdc_rate_desc_t *lhdc_rate_by_code(uint8_t code)
+{
+    for (size_t i = 0U; i < LHDC_RATE_COUNT; ++i)
+    {
+        if (s_lhdc_rates[i].pref_code == code) return &s_lhdc_rates[i];
+    }
+    return NULL;
+}
+
+static uint8_t lhdc_normalize_hz_code(uint8_t code)
+{
+    if (code <= 3U) return code;
+    if (code == 4U) return 3U; /* retired 192k setting -> 96k */
+    return 0U;
+}
+
 static uint8_t lhdc_pref_hz_code(void)
 {
     pair_slot_audio_t cfg;
     const uint8_t slot = pair_slots_cur();
-    if (slot != 0U && pair_slots_audio_get(slot, &cfg)) return cfg.lhdc_hz;
+    if (slot != 0U && pair_slots_audio_get(slot, &cfg))
+    {
+        return lhdc_normalize_hz_code(cfg.lhdc_hz);
+    }
     return 0U;
 }
 
@@ -89,14 +132,8 @@ static uint8_t lhdc_pref_bits_code(void)
 
 static uint32_t lhdc_hz_code_to_hz(uint8_t code)
 {
-    switch (code)
-    {
-        case 1: return 44100U;
-        case 2: return 48000U;
-        case 3: return 96000U;
-        case 4: return 192000U;
-        default: return 0U;
-    }
+    const lhdc_rate_desc_t *r = lhdc_rate_by_code(lhdc_normalize_hz_code(code));
+    return (r != NULL) ? r->hz : 0U;
 }
 
 static uint8_t lhdc_bits_code_to_bits(uint8_t code)
@@ -111,15 +148,14 @@ static uint8_t lhdc_bits_code_to_bits(uint8_t code)
 
 static void lhdc_host_cap(uint32_t *rate, uint8_t *bits)
 {
-    /* 不做主机源流自适应：LHDC 理论上限 192k/24。 */
-    *rate = 192000U;
+    /* 不做主机源流自适应：LHDC 上限 96k/24。 */
+    *rate = 96000U;
     *bits = 24U;
 }
 
 static uint32_t lhdc_highest_rate_le(uint32_t cap)
 {
-    if (cap == 0U || cap >= 192000U) return 192000U;
-    if (cap >= 96000U) return 96000U;
+    if (cap == 0U || cap >= 96000U) return 96000U;
     if (cap >= 48000U) return 48000U;
     if (cap >= 44100U) return 44100U;
     return 0U;
@@ -132,12 +168,12 @@ static uint8_t lhdc_highest_bits_le(uint8_t cap)
 
 /* ---- 独立编码任务 + 已编码包队列 --------------------------------------
  * LHDC 编码不放在 BTstack 任务里：码率控制/FFT 会饿死 HCI，USB slot
- * 随之溢出。全部 LHDC 编码任务（含 192k 所有码率）统一放 CPU1，与
+ * 随之溢出。全部 LHDC 编码任务（全部支持的采样率/码率）统一放 CPU1，与
  * Controller、BTstack 同核；CPU0 留给 USB/控制台。
  * BTstack 只从包队列取包发送。 */
 /* 16 包约 80 ms 的发送侧余量：吸收 START/AVRCP/包型切换和 VHCI
    同步发送造成的短时 ACL 停顿，避免编码任务被 8 包队列卡住后让
-   PCM slot 池溢出。支持档位单包最大约 658 B（LHDC 头 + 48k/192k
+   PCM slot 池溢出。支持档位单包最大约 658 B（LHDC 头 + 48k/96k
    1000 的编码帧）；704 B 留了余量，但 44.1k/1000 的 684 B 帧会
    超过 sink 的 656 B 媒体预算，已在 bitrate 选择处降为 900 kbps。 */
 #define LHDC_PKT_QUEUE  16
@@ -170,7 +206,16 @@ static TaskHandle_t      s_enc_task;
 static portMUX_TYPE      s_enc_task_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool     s_enc_waiting_space;
 static SemaphoreHandle_t s_lhdc_lock;
+
+void codec_lhdc_lock_init(void)
+{
+    if (s_lhdc_lock == NULL)
+    {
+        s_lhdc_lock = xSemaphoreCreateMutex();
+    }
+}
 static volatile bool     s_enc_active;
+static volatile bool     s_bench_active;
 static uint8_t           s_enc_core = 1U;   /* 当前任务所在核心（1=与 BTstack 同核） */
 static uint32_t          s_enc_ts;
 static uint8_t           s_tx_seq;
@@ -181,6 +226,7 @@ static volatile uint32_t s_enc_over_4500;
 static volatile uint32_t s_enc_over_5000;
 
 static void lhdc_pkt_reset(bool reset_timeline);
+static void lhdc_release(void);
 static void lhdc_encoder_task(void *arg);
 static void lhdc_move_encoder_task(uint8_t core, UBaseType_t prio);
 
@@ -298,8 +344,8 @@ int codec_lhdc_setting_mode_kbps(void){
 }
 
 void codec_lhdc_tick(void){
-    /* LHDC 全部编码任务都在 CPU1（与 Controller/BTstack 同核）。
-       这里只处理旧固件遗留的“任务仍在 CPU0”的兜底迁移。 */
+    /* LHDC 编码任务固定在 CPU1（与 Controller/BTstack 同核）。
+       这里保留旧状态兜底迁移：若发现任务在其它核心，重建到 CPU1。 */
     if (s_enc_task != NULL && s_enc_core != 1U) {
         lhdc_move_encoder_task(1U, 6U);
     }
@@ -309,10 +355,10 @@ void codec_lhdc_tick(void){
     uint8_t r = lhdc_pending_rate;
     if (r == 0) return;
     lhdc_pending_rate = 0;
-    if (handleLHDC == NULL) return;      /* not streaming: init reads the setting */
     const uint8_t rate_idx = lhdc_bitrate_index_for(lhdc_rate_hz);
     if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
-    const bool ok = lhdcv5BT_set_bitrate(handleLHDC, rate_idx) == LHDC_FRET_SUCCESS;
+    const bool ok = (handleLHDC != NULL) &&
+                    (lhdcv5BT_set_bitrate(handleLHDC, rate_idx) == LHDC_FRET_SUCCESS);
     if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
     if (ok) {
         /* 包型必须随码率/采样率一起切换（44.1k/1000 例外走 3-DH5）。 */
@@ -335,7 +381,7 @@ void lhdcv5_rust_panic(void) {
 static uint8_t media_lhdc_codec_capabilities[] = {
     0x3A, 0x05, 0x00, 0x00,           /* vendor LE */
     0x35, 0x4C,                       /* codec  LE */
-    0x35,                             /* rates: 44.1 + 48 + 96 + 192 k */
+    0x34,                             /* rates: 44.1 + 48 + 96 k */
     0x06,                             /* 16-bit | 24-bit, default BR range */
     0x11,                             /* version 1 | 5 ms frames */
     0x00,                             /* no JAS/AR/META/LL features */
@@ -373,21 +419,16 @@ static bool lhdc_available(void){ return have_lhdc && bt_core_mode_lhdc_enabled(
 /* ---- negotiation -------------------------------------------------------- */
 
 static uint32_t lhdc_rate_bit_to_hz(uint8_t b){
-    if (b & 0x20U) return 44100U;
-    if (b & 0x10U) return 48000U;
-    if (b & 0x04U) return 96000U;
-    if (b & 0x01U) return 192000U;
+    for (size_t i = 0U; i < LHDC_RATE_COUNT; ++i)
+    {
+        if ((b & s_lhdc_rates[i].cap_bit) != 0U) return s_lhdc_rates[i].hz;
+    }
     return 0U;
 }
 
 static uint8_t lhdc_hz_to_rate_bit(uint32_t hz){
-    switch (hz){
-        case 44100: return 0x20;
-        case 48000: return 0x10;
-        case 96000: return 0x04;
-        case 192000:return 0x01;
-        default:    return 0;
-    }
+    const lhdc_rate_desc_t *r = lhdc_rate_by_hz(hz);
+    return (r != NULL) ? r->cap_bit : 0U;
 }
 
 /* 能力公告按槽位设置和主机实际上限生成：没有显式选择时公告所有
@@ -400,19 +441,26 @@ static void lhdc_update_capabilities(void)
 
     const uint8_t pref_hz   = lhdc_pref_hz_code();
     const uint8_t pref_bits = lhdc_pref_bits_code();
+    uint32_t pref_hz_hz = 0U;
     uint8_t rate_byte = 0U;
     if (pref_hz != 0U)
     {
-        uint32_t hz = lhdc_hz_code_to_hz(pref_hz);
-        if (hz > cap_rate) hz = lhdc_highest_rate_le(cap_rate);
-        rate_byte = lhdc_hz_to_rate_bit(hz);
+        pref_hz_hz = lhdc_hz_code_to_hz(pref_hz);
+        if (pref_hz_hz == 0U || pref_hz_hz > cap_rate)
+        {
+            pref_hz_hz = lhdc_highest_rate_le(cap_rate);
+        }
+        rate_byte = lhdc_hz_to_rate_bit(pref_hz_hz);
     }
     else
     {
-        if (cap_rate >= 44100U) rate_byte |= 0x20U;
-        if (cap_rate >= 48000U) rate_byte |= 0x10U;
-        if (cap_rate >= 96000U) rate_byte |= 0x04U;
-        if (cap_rate >= 192000U) rate_byte |= 0x01U;
+        for (size_t i = 0U; i < LHDC_RATE_COUNT; ++i)
+        {
+            if (s_lhdc_rates[i].hz <= cap_rate)
+            {
+                rate_byte |= s_lhdc_rates[i].cap_bit;
+            }
+        }
     }
 
     uint8_t fmt_byte = 0U;
@@ -421,11 +469,10 @@ static void lhdc_update_capabilities(void)
         uint8_t bits = lhdc_bits_code_to_bits(pref_bits);
         if (bits > cap_bits) bits = lhdc_highest_bits_le(cap_bits);
         fmt_byte = (bits == 24U) ? 0x02U : 0x04U;
-        /* 96k/192k 的 16-bit 不在调校 profile 内：同时公告 24-bit，
+        /* 96k 的 16-bit 不在调校 profile 内：同时公告 24-bit，
            configure 优先选 24-bit；若耳机只有 16-bit，则降级到 48k/16。
            不能只公告 24-bit，否则 16-bit-only 耳机连不上、无法回退。 */
-        if (lhdc_hz_code_to_hz(pref_hz) >= 96000U &&
-            bits == 16U && cap_bits >= 24U)
+        if (pref_hz_hz >= 96000U && bits == 16U && cap_bits >= 24U)
         {
             fmt_byte |= 0x02U;
         }
@@ -440,8 +487,7 @@ static void lhdc_update_capabilities(void)
 }
 
 /* 选择采样率：用户显式选择作为“上限”，实际取 sink 支持且不超过上限的
-   最高值。统一模式后不再要求 192k；只支持 96/48/44.1 的 LHDC 耳机
-   也能正常连接。 */
+   最高值。只支持 96/48/44.1 的 LHDC 耳机能正常连接。 */
 static uint32_t lhdc_choose_rate(uint8_t sink_rates)
 {
     uint32_t cap_rate;
@@ -454,20 +500,24 @@ static uint32_t lhdc_choose_rate(uint8_t sink_rates)
         const uint32_t pref_hz = lhdc_hz_code_to_hz(pref);
         if (pref_hz != 0U && pref_hz < max_hz) max_hz = pref_hz;
     }
-
-    if (max_hz >= 192000U && (sink_rates & 0x01U)) return 192000U;
-    if (max_hz >= 96000U && (sink_rates & 0x04U)) return 96000U;
-    if (max_hz >= 48000U && (sink_rates & 0x10U)) return 48000U;
-    if (max_hz >= 44100U && (sink_rates & 0x20U)) return 44100U;
+    for (size_t i = LHDC_RATE_COUNT; i > 0U; --i)
+    {
+        const lhdc_rate_desc_t *r = &s_lhdc_rates[i - 1U];
+        if (r->hz <= max_hz && (sink_rates & r->cap_bit) != 0U)
+        {
+            return r->hz;
+        }
+    }
     return 0U;
 }
 
 static uint8_t lhdc_choose_bits(uint32_t rate, uint8_t sink_fmt)
 {
     /* LHDC 的 16-bit 量化表只调到 48k（AOSP Rust 与 Savitech C 一致）。
-       96k/192k 的 profile 是 24-bit：耳机支持 24-bit 就用 24-bit；只报
+       96k 的 profile 是 24-bit：耳机支持 24-bit 就用 24-bit；只报
        16-bit 时返回 16，让 lhdc_configure() 把源降到 48k/16（主机负责
-       重采样，固件不做位深转换）。 */
+       重采样；主机若仍以同采样率 16-bit 送 PCM，USB 回调会做 S16→S24
+       位深扩展兜底，但编码协商本身不为高采样率启用 16-bit 表）。 */
     if (rate >= 96000U)
     {
         if ((sink_fmt & 0x02U) != 0U) return 24U;
@@ -533,7 +583,8 @@ static uint8_t lhdc_configure(void){
     }
     /* 耳机只在高采样率报 16-bit、且不支持 24-bit：按 LHDC 48k/16
        profile 连接，源侧由主机重采样到 48k（EVT USBREQ 48k/16）。
-       固件不做 16↔24 转换，也不在固件里重采样。 */
+       固件不在 LHDC 编码器内重采样；同采样率 16-bit 主机输入仅在 USB
+       回调层做 S16→S24 扩展兜底。 */
     if (rate >= 96000U && bits == 16U) {
         if ((remote_caps[6] & 0x10U) != 0U) {
             rate = 48000U;
@@ -547,10 +598,10 @@ static uint8_t lhdc_configure(void){
                   (unsigned long)rate);
     }
 
+    const lhdc_rate_desc_t *rd = lhdc_rate_by_hz(rate);
     lhdc_rate_hz       = rate;
     lhdc_slot_bytes    = (bits == 24U) ? 3U : 2U;
-    lhdc_frame_samples = (rate >= 192000U) ? 960U :
-                         (rate >= 96000U)  ? 480U : 240U;
+    lhdc_frame_samples = (rd != NULL) ? rd->frame_samples : LHDC_DEFAULT_FRAME_SAMPLES;
 
     ULOG_LITE("found LHDC V5!!! seid %u: %lu Hz / %u-bit (PC will resample)\n",
            lhdc_remote_seid, (unsigned long)rate, (unsigned)bits);
@@ -603,6 +654,8 @@ static void lhdc_clear_xfer(void)
    packets but keep the timeline continuous. The BTstack RTP sequence keeps
    running across SUSPEND/START, so resetting only our timestamp here makes
    the sink see a huge backward jump. */
+/* 调用方必须确保编码任务不会再写包队列：持有 s_lhdc_lock、已退休任务，
+   或任务尚未创建。 */
 static void lhdc_pkt_reset(bool reset_timeline)
 {
     taskENTER_CRITICAL(&s_pkt_mux);
@@ -661,6 +714,57 @@ uint8_t codec_lhdc_pktq_depth(void)
     return n;
 }
 
+/* 媒体 L2CAP 建立后 MTU 才可知：默认把 LHDC wrapper 的打包预算设为 656 B
+   （加 2 B LHDC 媒体头后适配常见 660 B payload）。若 sink 协商的 payload
+   更小，就按 payload - LHDC_HDR_BYTES 重配，避免每一包都超过 L2CAP MTU。 */
+void codec_lhdc_on_media_open(void)
+{
+    if (cur_codec != CODEC_ID_LHDC) {
+        return;
+    }
+    if (s_lhdc_lock != NULL) {
+        xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
+    }
+    if (handleLHDC != NULL) {
+        int payload = avdtp_max_media_payload_size(media_tracker.avdtp_cid,
+                                                   media_tracker.local_seid);
+        if (payload < 64 || payload > 1024) {
+            payload = 660;
+        }
+        uint32_t mtu = LHDC_MTU_FOR_PACKING;
+        if ((uint32_t)payload < mtu + LHDC_HDR_BYTES) {
+            if (payload > LHDC_HDR_BYTES && (uint32_t)(payload - LHDC_HDR_BYTES) >= 300U) {
+                mtu = (uint32_t)(payload - LHDC_HDR_BYTES);
+            } else {
+                ULOG_ERR("LHDC: negotiated payload %d B too small for encoder MTU\n", payload);
+            }
+        }
+        if (mtu != LHDC_MTU_FOR_PACKING) {
+            const int32_t rc = lhdcv5BT_init_encoder(
+                handleLHDC, lhdc_rate_hz,
+                (lhdc_slot_bytes == 3U) ? LHDCBT_SMPL_FMT_S24 : LHDCBT_SMPL_FMT_S16,
+                lhdc_bitrate_index_for(lhdc_rate_hz), mtu,
+                LHDC_ENC_INTERVAL_10MS, 0);
+            if (rc == LHDC_FRET_SUCCESS) {
+                ULOG_LITE("LHDC: media MTU known — packing for %d B payload (encoder mtu %lu)\n",
+                          payload, (unsigned long)mtu);
+            } else {
+                ULOG_ERR("LHDC: MTU re-init failed (%ld)\n", (long)rc);
+            }
+        }
+        uint32_t block = 0U;
+        if (lhdcv5BT_get_block_Size(handleLHDC, &block) == LHDC_FRET_SUCCESS &&
+            block >= 64U && block <= LHDC_MAX_FRAME_SAMPLES) {
+            lhdc_frame_samples = block;
+        }
+        lhdc_pkt_reset(true);
+        s_enc_waiting_space = false;
+    }
+    if (s_lhdc_lock != NULL) {
+        xSemaphoreGive(s_lhdc_lock);
+    }
+}
+
 static void lhdc_encoder_task(void *arg)
 {
     (void)arg;
@@ -684,40 +788,48 @@ static void lhdc_encoder_task(void *arg)
             continue;
         }
 
+        uint32_t out_bytes = 0U, out_frames = 0U;
+        int32_t rc = LHDC_FRET_ERROR;
+        uint32_t enc_us = 0U;
+        int64_t enc_t0 = 0;
+        bool apply_pkt_type = false;
+        /* 配置/释放路径持有 s_lhdc_lock 后再退休任务：任务在锁内完成
+           pop -> encode -> release，绝不带着 LEASED slot 被 vTaskDelete。 */
+        if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
+        if (!s_enc_active || handleLHDC == NULL || !check_is_streaming()) {
+            if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
+            continue;
+        }
         /* 运行中改码率：只有拥有 handle 的任务可以动 encoder。 */
         if (lhdc_pending_rate != 0U) {
             lhdc_pending_rate = 0U;
             const uint8_t rate_idx = lhdc_bitrate_index_for(lhdc_rate_hz);
-            int32_t rc;
-            if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
             rc = lhdcv5BT_set_bitrate(handleLHDC, rate_idx);
-            if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
             if (rc == LHDC_FRET_SUCCESS) {
-                /* 包型随码率/采样率切换，和 START 时的选择保持一致。 */
-                a2dp_source_force_lhdc_packet_type();
+                /* 包型随码率/采样率切换；必须在释放锁后调用，避免
+                   a2dp_source_force_lhdc_packet_type() 再取同一把锁死锁。 */
+                apply_pkt_type = true;
             }
         }
 
         uint8_t slot_idx;
         if (!audio_slot_pop(&slot_idx)) {
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
-            continue;
-        }
-
-        uint32_t out_bytes = 0U, out_frames = 0U;
-        if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
-        if (!s_enc_active || handleLHDC == NULL) {
             if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
-            audio_slot_release(slot_idx);
+            if (apply_pkt_type) {
+                a2dp_source_force_lhdc_packet_type();
+            }
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
             continue;
         }
         /* Use the handle/format protected by the same lock as configuration. */
         const uint32_t pcm_bytes = lhdc_frame_samples * 2U * lhdc_slot_bytes;
-        const int64_t enc_t0 = esp_timer_get_time();
-        const int32_t rc = lhdcv5BT_encode(handleLHDC,
+        enc_t0 = esp_timer_get_time();
+        rc = lhdcv5BT_encode(handleLHDC,
                 audio_slot_data_bytes(slot_idx), pcm_bytes,
                 s_enc_out, sizeof(s_enc_out), &out_bytes, &out_frames);
-        const uint32_t enc_us = (uint32_t)(esp_timer_get_time() - enc_t0);
+        enc_us = (uint32_t)(esp_timer_get_time() - enc_t0);
+        audio_slot_release(slot_idx);
         ++s_enc_calls;
         s_enc_us_sum += enc_us;
         if (enc_us > s_enc_us_max) {
@@ -739,11 +851,42 @@ static void lhdc_encoder_task(void *arg)
                                 enc_us, out_bytes);
             }
         }
+        const bool out_valid =
+            (rc == LHDC_FRET_SUCCESS && out_bytes > 0U && out_frames > 0U &&
+             out_bytes + LHDC_HDR_BYTES <= LHDC_PKT_DATA && out_frames <= 63U);
+
+        /* PSRAM 包队列写入放在自旋锁外，但仍持有 s_lhdc_lock：flush/
+           resync/config 也拿这把锁，因此不会在写 payload 时重置队列。
+           自旋锁只用于发布 head/count/时间线，保持与 console 读取一致。 */
+        if (out_valid && s_pktq != NULL && s_pkt_count < LHDC_PKT_QUEUE) {
+            const uint8_t head = s_pkt_head;
+            const uint8_t seq = s_tx_seq;
+            const uint32_t ts = s_enc_ts;
+            lhdc_pkt_t *pkt = &s_pktq[head];
+            pkt->data[0] = (uint8_t)((out_frames << 2) | LHDC_LATENCY_BITS);
+            pkt->data[1] = seq;
+            memcpy(&pkt->data[LHDC_HDR_BYTES], s_enc_out, out_bytes);
+            pkt->len    = (uint16_t)(out_bytes + LHDC_HDR_BYTES);
+            pkt->frames = (uint16_t)out_frames;
+            pkt->ts     = ts;
+            __sync_synchronize();
+            taskENTER_CRITICAL(&s_pkt_mux);
+            if (s_pktq != NULL && s_pkt_count < LHDC_PKT_QUEUE) {
+                s_pkt_head = (uint8_t)((head + 1U) % LHDC_PKT_QUEUE);
+                s_tx_seq   = (uint8_t)(seq + 1U);
+                s_enc_ts   = ts + out_frames * lhdc_frame_samples;
+                ++s_pkt_count;
+            }
+            taskEXIT_CRITICAL(&s_pkt_mux);
+        }
+
         if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
-        audio_slot_release(slot_idx);
+        if (apply_pkt_type) {
+            a2dp_source_force_lhdc_packet_type();
+        }
 
         if (rc != LHDC_FRET_SUCCESS) {
-            /* 编码失败时立即 continue 会在 192k 下把 CPU1 打满并饿死
+            /* 编码失败时立即 continue 会在高负载下把 CPU1 打满并饿死
                HCI/BTstack。限速记录并让出 1 tick。 */
             static uint32_t s_encode_errors;
             if ((s_encode_errors++ & 0x3FU) == 0U) {
@@ -762,21 +905,6 @@ static void lhdc_encoder_task(void *arg)
                    (unsigned long)out_bytes, (unsigned long)out_frames);
             continue;
         }
-
-        taskENTER_CRITICAL(&s_pkt_mux);
-        if (s_pktq != NULL && s_pkt_count < LHDC_PKT_QUEUE) {
-            lhdc_pkt_t *pkt = &s_pktq[s_pkt_head];
-            pkt->data[0] = (uint8_t)((out_frames << 2) | LHDC_LATENCY_BITS);
-            pkt->data[1] = s_tx_seq++;
-            memcpy(&pkt->data[LHDC_HDR_BYTES], s_enc_out, out_bytes);
-            pkt->len    = (uint16_t)(out_bytes + LHDC_HDR_BYTES);
-            pkt->frames = (uint16_t)out_frames;
-            pkt->ts     = s_enc_ts;
-            s_enc_ts   += out_frames * lhdc_frame_samples;
-            s_pkt_head  = (uint8_t)((s_pkt_head + 1U) % LHDC_PKT_QUEUE);
-            ++s_pkt_count;
-        }
-        taskEXIT_CRITICAL(&s_pkt_mux);
     }
 }
 
@@ -795,30 +923,38 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
     uint32_t rate = lhdc_rate_bit_to_hz(codec_info[6]);
     uint8_t  bits = (codec_info[7] & 0x02U) ? 24U : 16U;
     if (rate == 0U) {
-        ULOG_LITE("LHDC: configuration has no usable rate (0x%02x) — ignoring\n", codec_info[6]);
+        if ((codec_info[6] & 0x01U) != 0U) {
+            ULOG_ERR("LHDC: 192k configuration is not supported (max 96k/24) — ignoring\n");
+        } else {
+            ULOG_LITE("LHDC: configuration has no usable rate (0x%02x) — ignoring\n", codec_info[6]);
+        }
         return;
     }
-    if (rate >= 192000U && bits == 16U) {
-        /* 兜底：即使对端返回了 192k/16，也不进入未调校的量化表路径。 */
-        ULOG_ERR("LHDC: refusing untuned 192k/16 configuration\n");
+    if (rate >= 96000U && bits == 16U) {
+        /* 兜底：即使对端返回了 96k/16，也不进入未调校的量化表路径。 */
+        ULOG_ERR("LHDC: refusing untuned 96k/16 configuration\n");
         return;
     }
     /* 以对端最终接受的配置为准：configure 可能已经按 sink 能力向下
-       回退到 96k/16，不能再拿槽位里的 192k/24 首选项做严格比较。 */
+       回退到 48k/16，不能再拿槽位里的 96k/24 首选项做严格比较。 */
     ULOG_LITE("A2DP Source: Received LHDC V5 configuration! rate 0x%02x fmt 0x%02x ver 0x%02x\n",
            codec_info[6], codec_info[7], codec_info[8]);
 
-    /* Stop the old encoder task before touching the handle. The mutex makes
-       the free wait for an encode already in flight. */
+    /* 配置切换：先停旧任务，再在锁内完成句柄/格式切换。任务在锁内
+       pop/encode/release，因此拿到 s_lhdc_lock 后旧任务不可能还持有
+       slot，退休是安全的；不能再用固定 vTaskDelay(5) 碰运气。 */
     s_enc_active = false;
-    vTaskDelay(pdMS_TO_TICKS(5));
-    if (s_lhdc_lock == NULL) {
-        s_lhdc_lock = xSemaphoreCreateMutex();
+    codec_lhdc_lock_init();
+    SemaphoreHandle_t lock = s_lhdc_lock;
+    if (lock != NULL) {
+        xSemaphoreTake(lock, portMAX_DELAY);
     }
-    if (s_lhdc_lock != NULL) {
-        xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
+    if (s_bench_active) {
+        ULOG_ERR("LHDC: bench active — rejecting configuration\n");
+        if (lock != NULL) xSemaphoreGive(lock);
+        return;
     }
-    /* 任务已停且持有锁，才允许切换帧长/位深；避免旧 slot 用新参数编码。 */
+    lhdc_enc_task_retire();
     lhdc_rate_hz    = rate;
     lhdc_slot_bytes = (bits == 24U) ? 3U : 2U;
     if (handleLHDC != NULL) {          /* reconnect: no stale instance */
@@ -850,12 +986,12 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
         return;
     }
     lhdc_frame_samples = block;
+    uint32_t kbps = 0;
+    (void)lhdcv5BT_get_bitrate(handleLHDC, &kbps);
     if (s_lhdc_lock != NULL) {
         xSemaphoreGive(s_lhdc_lock);
     }
 
-    uint32_t kbps = 0;
-    lhdcv5BT_get_bitrate(handleLHDC, &kbps);
     ULOG_LITE("LHDC V5 setup complete! rate=%lu, %u-bit, block=%lu, bitrate index %u (%lu kbps), 5 ms frames\n",
            (unsigned long)rate, (unsigned)bits, (unsigned long)block,
            (unsigned)lhdc_bitrate_index_for(rate), (unsigned long)kbps);
@@ -866,39 +1002,22 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
         CODEC_PKT_OWNER_LHDC, sizeof(lhdc_pkt_t) * (size_t)LHDC_PKT_QUEUE);
     if (s_pktq == NULL) {
         ULOG_ERR("LHDC: packet pool busy — aborting setup\n");
-        lhdcv5BT_free_handle(handleLHDC);
-        handleLHDC = NULL;
+        if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
+        if (handleLHDC != NULL) {
+            lhdcv5BT_free_handle(handleLHDC);
+            handleLHDC = NULL;
+        }
+        if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
         return;
     }
     lhdc_pkt_reset(true);
+    s_enc_waiting_space = false;
 
-    /* 全部 LHDC 编码任务（含 192k/24 900/1000）与 Controller、BTstack
+    /* 全部 LHDC 编码任务（含 96k/24 900/1000）与 Controller、BTstack
        同在 CPU1（优先级 6）；CPU0 只留给 USB/控制台，减少跨核抢占。 */
     const uint8_t want_core = 1U;
     const UBaseType_t want_prio = 6U;
-
-    if (s_enc_task != NULL && s_enc_core != want_core) {
-        s_enc_active = false;
-        vTaskDelay(pdMS_TO_TICKS(5));
-        if (s_lhdc_lock != NULL) {
-            xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
-        }
-        lhdc_enc_task_retire();
-        if (s_lhdc_lock != NULL) {
-            xSemaphoreGive(s_lhdc_lock);
-        }
-    }
-    if (s_enc_task == NULL) {
-        if (!lhdc_enc_task_start(want_prio, want_core)) {
-            s_enc_task = NULL;
-        } else {
-            ULOG_LITE("LHDC: encoder task on CPU%u prio %u (shared group)\n",
-                   (unsigned)want_core, (unsigned)want_prio);
-        }
-    }
-    if (s_enc_task == NULL) {
-        /* 不能退回 BTstack 同步编码：192k 的编码会把 CPU1 打满并饿死 HCI。
-           释放句柄，直接返回；engine 的 media-open 看门狗会断开重拨。 */
+    if (!lhdc_enc_task_start(want_prio, want_core)) {
         ULOG_ERR("LHDC: encoder task create failed — aborting setup\n");
         if (s_lhdc_lock != NULL)
         {
@@ -918,15 +1037,21 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
         s_pktq = NULL;
         return;
     }
+    ULOG_LITE("LHDC: encoder task on CPU%u prio %u (shared group)\n",
+           (unsigned)want_core, (unsigned)want_prio);
 
     set_current_sample_rate((int)rate);
-    /* LHDC 帧长固定 5 ms（44.1/48/96/192 都是），2 ms 泵足够覆盖
+    /* LHDC 帧长固定 5 ms（44.1/48/96 都是），2 ms 泵足够覆盖
        200 包/s；1 ms 泵只会让 BTstack 在 CPU1 上多做无用的定时器
        唤醒。can-send-now 里已有发完立刻补包的快路径。 */
     audio_timer_interval = 2;
-    /* 96k/192k slots are large; the arena clamps this to what fits (48 KB). */
-    audio_slot_queue_configure_bytes((uint16_t)block, (rate >= 96000U) ? 16U : 32U,
-                                     lhdc_slot_bytes);
+    /* 96k/24 slot 16 个约 46,080 B；arena 按 64 KiB 上限自动裁剪。 */
+    if (!audio_slot_queue_configure_bytes((uint16_t)block, (rate >= 96000U) ? 16U : 32U,
+                                          lhdc_slot_bytes)) {
+        ULOG_ERR("LHDC: slot arena allocation failed — aborting setup\n");
+        lhdc_release();
+        return;
+    }
     usb_audio_request_format(rate, bits);
     if (s_enc_task != NULL) {
         s_enc_active = true;
@@ -946,7 +1071,6 @@ static void lhdc_move_encoder_task(uint8_t core, UBaseType_t prio)
     }
     const bool was_active = s_enc_active;
     s_enc_active = false;
-    vTaskDelay(pdMS_TO_TICKS(5));
     if (s_lhdc_lock != NULL)
     {
         xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
@@ -972,9 +1096,12 @@ static void lhdc_move_encoder_task(uint8_t core, UBaseType_t prio)
 
 static void lhdc_release(void){
     s_enc_active = false;
-    vTaskDelay(pdMS_TO_TICKS(5));
     if (s_lhdc_lock != NULL) {
         xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
+    }
+    if (s_enc_task != NULL) {
+        ULOG_LITE("lhdc_enc stack HWM: %u\n",
+                  (unsigned)uxTaskGetStackHighWaterMark(s_enc_task));
     }
     lhdc_enc_task_retire();
     if (handleLHDC != NULL) {
@@ -985,6 +1112,7 @@ static void lhdc_release(void){
         xSemaphoreGive(s_lhdc_lock);
     }
     lhdc_pkt_reset(true);
+    s_enc_waiting_space = false;
     codec_pkt_pool_release(CODEC_PKT_OWNER_LHDC);
     s_pktq = NULL;
 }
@@ -1002,13 +1130,18 @@ void codec_lhdc_get_encode_stats(uint32_t *calls, uint32_t *avg_us,
 }
 
 int codec_lhdc_live_kbps(void){
-    if (handleLHDC == NULL) return 0;
-    uint32_t kbps = 0;
-    if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
-    const int32_t rc = lhdcv5BT_get_bitrate(handleLHDC, &kbps);
-    if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
-    if (rc != LHDC_FRET_SUCCESS) return 0;
-    return (int) kbps;
+    SemaphoreHandle_t lock = s_lhdc_lock;
+    if (lock != NULL) xSemaphoreTake(lock, portMAX_DELAY);
+    int result = 0;
+    if (handleLHDC != NULL) {
+        uint32_t kbps = 0;
+        const int32_t rc = lhdcv5BT_get_bitrate(handleLHDC, &kbps);
+        if (rc == LHDC_FRET_SUCCESS) {
+            result = (int)kbps;
+        }
+    }
+    if (lock != NULL) xSemaphoreGive(lock);
+    return result;
 }
 
 /* ---- streaming ---------------------------------------------------------- */
@@ -1064,6 +1197,9 @@ static volatile bool s_rtp_marker_pending;
    下一包带 RTP marker，听感是一次有界跳变，而不是持续断音。 */
 void codec_lhdc_resync_now(void)
 {
+    /* 编码任务持有 s_lhdc_lock 完成 PSRAM 包构建/发布；这里先拿同一把锁，
+       再清空队列和暂存，避免 producer 在锁外写 payload 时被重置。 */
+    if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
     taskENTER_CRITICAL(&s_pkt_mux);
     s_pkt_head  = 0U;
     s_pkt_tail  = 0U;
@@ -1086,15 +1222,17 @@ void codec_lhdc_resync_now(void)
     {
         audio_slot_release(idx);
     }
+    if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
     ULOG_LITE("LHDC startup resync: pending packets/PCM dropped\n");
 }
 
 static void lhdc_flush(void)
 {
+    /* 与 encoder 的 PSRAM 包写入共用 s_lhdc_lock；保持同一 AVDTP 流的
+       RTP 时间线/媒体序号连续，下一包打 RTP marker。 */
+    if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
     s_send_retries = 0U;
     s_send_retry_pending = false;
-    /* Same AVDTP stream: keep RTP timestamp/media sequence continuous.
-       The first packet after the gap carries an RTP marker. */
     s_rtp_marker_pending = true;
     lhdc_pkt_reset(false);
     media_tracker.codec_xfer_active   = 0U;
@@ -1104,6 +1242,7 @@ static void lhdc_flush(void)
     media_tracker.codec_storage_count = 0U;
     media_tracker.codec_num_frames    = 0U;
     media_tracker.codec_ready_to_send = 0U;
+    if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
 }
 
 static void lhdc_send(void) {
@@ -1174,6 +1313,7 @@ static void lhdc_bench_task(void *arg)
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     if (lhdcv5BT_get_handle(LHDC_VERSION_1, &h) != LHDC_FRET_SUCCESS || h == NULL) {
         ULOG_LITE("LHDC bench: get_handle failed\n");
+        s_bench_active = false;
         vTaskDelete(NULL);
         return;
     }
@@ -1185,6 +1325,7 @@ static void lhdc_bench_task(void *arg)
         LHDC_FRET_SUCCESS) {
         ULOG_LITE("LHDC bench: init failed\n");
         lhdcv5BT_free_handle(h);
+        s_bench_active = false;
         vTaskDelete(NULL);
         return;
     }
@@ -1194,6 +1335,7 @@ static void lhdc_bench_task(void *arg)
         block == 0U || block > LHDC_MAX_FRAME_SAMPLES) {
         ULOG_LITE("LHDC bench: bad block\n");
         lhdcv5BT_free_handle(h);
+        s_bench_active = false;
         vTaskDelete(NULL);
         return;
     }
@@ -1204,6 +1346,7 @@ static void lhdc_bench_task(void *arg)
     if (pcm == NULL) {
         ULOG_LITE("LHDC bench: pcm malloc failed\n");
         lhdcv5BT_free_handle(h);
+        s_bench_active = false;
         vTaskDelete(NULL);
         return;
     }
@@ -1259,35 +1402,57 @@ static void lhdc_bench_task(void *arg)
 
     free(pcm);
     lhdcv5BT_free_handle(h);
+    s_bench_active = false;
     vTaskDelete(NULL);
 }
 
-void codec_lhdc_bench(uint32_t rate, uint8_t bits, uint8_t bitrate_inx)
+bool codec_lhdc_bench(uint32_t rate, uint8_t bits, uint8_t bitrate_inx)
 {
-    if (handleLHDC != NULL || s_enc_active) {
-        ULOG_LITE("LHDC bench: stream active — disconnect first\n");
-        return;
-    }
-    if (rate != 44100U && rate != 48000U && rate != 96000U && rate != 192000U) {
-        ULOG_LITE("LHDC bench: rate must be 44100/48000/96000/192000\n");
-        return;
+    if (rate != 44100U && rate != 48000U && rate != 96000U) {
+        ULOG_LITE("LHDC bench: rate must be 44100/48000/96000\n");
+        return false;
     }
     if (bits != 16U && bits != 24U) {
         ULOG_LITE("LHDC bench: bits must be 16/24\n");
-        return;
+        return false;
+    }
+    if (bitrate_inx > 8U) {
+        ULOG_LITE("LHDC bench: bitrate index 0..8\n");
+        return false;
+    }
+    SemaphoreHandle_t lock = s_lhdc_lock;
+    if (lock != NULL) xSemaphoreTake(lock, portMAX_DELAY);
+    const bool busy = (handleLHDC != NULL || s_enc_active || s_bench_active ||
+                       cur_codec != CODEC_ID_NONE || check_is_streaming());
+    if (!busy)
+    {
+        s_bench_active = true;
+    }
+    if (lock != NULL) xSemaphoreGive(lock);
+    if (busy) {
+        ULOG_LITE("LHDC bench: stream/bench active — disconnect first\n");
+        return false;
     }
     lhdc_bench_args_t *a = (lhdc_bench_args_t *)malloc(sizeof(*a));
     if (a == NULL) {
         ULOG_LITE("LHDC bench: args malloc failed\n");
-        return;
+        if (lock != NULL) xSemaphoreTake(lock, portMAX_DELAY);
+        s_bench_active = false;
+        if (lock != NULL) xSemaphoreGive(lock);
+        return false;
     }
     a->rate = rate;
     a->bits = bits;
-    a->bitrate_inx = (bitrate_inx <= 8U) ? bitrate_inx : 5U;
+    a->bitrate_inx = bitrate_inx;
     if (xTaskCreatePinnedToCore(lhdc_bench_task, "lhdc_bench", 32768, a, 5, NULL, 1) != pdPASS) {
         ULOG_LITE("LHDC bench: task create failed\n");
         free(a);
+        if (lock != NULL) xSemaphoreTake(lock, portMAX_DELAY);
+        s_bench_active = false;
+        if (lock != NULL) xSemaphoreGive(lock);
+        return false;
     }
+    return true;
 }
 
 /* ---- ops ---------------------------------------------------------------- */

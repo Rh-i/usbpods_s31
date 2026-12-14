@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use alloc::boxed::Box;
+
 use crate::arith;
 use crate::lhdc_api::lhdc_api_internal::LHDC_ENC_MODE_OPTION_0;
 use crate::lhdc_enc::lhdc_enc_header::{Header, VERSION_INDEX};
@@ -25,10 +27,15 @@ pub struct Context {
     pub max_lossy_umem8_len: usize,
     pub max_frequency_repeating: usize,
     pub hdr_s: Header,
-    pub ebuffer: fdata_all_buffer_struct,
+    /* 大数组放到堆上，避免 Context/Parameters 按值构造时在任务栈上
+       产生 11 KiB 级临时拷贝。注意 Box::new(fdata_all_buffer_struct::new())
+       与 Box::new([0; 171]) 仍会先构造临时对象（Context::new 栈帧约 4 KiB）；
+       句柄初始化链总计约 6.6 KiB，配合 16 KiB btstack 栈仍需上板看 HWM，
+       不要把这些字段移回内联（会回到 23 KiB 以上）。 */
+    pub ebuffer: Box<fdata_all_buffer_struct>,
     pub enc_arith_s: arith::EncoderBase,
-    pub encoded_data_ch0: [u32; 171],
-    pub encoded_data_ch1: [u32; 171],
+    pub encoded_data_ch0: Box<[u32; 171]>,
+    pub encoded_data_ch1: Box<[u32; 171]>,
 }
 
 #[derive(Error, Debug)]
@@ -61,13 +68,13 @@ impl Context {
         &mut self.hdr_s
     }
     pub fn ebuffer(&mut self) -> &mut fdata_all_buffer_struct {
-        &mut self.ebuffer
+        &mut *self.ebuffer
     }
     pub fn encoded_data_ch0(&mut self) -> &mut [u32; 171] {
-        &mut self.encoded_data_ch0
+        &mut *self.encoded_data_ch0
     }
     pub fn encoded_data_ch1(&mut self) -> &mut [u32; 171] {
-        &mut self.encoded_data_ch1
+        &mut *self.encoded_data_ch1
     }
     pub fn new(ch: usize, mut khz_max: usize, ms_max: usize, mode: u32) -> Result<Self> {
         if !(1..=8).contains(&ch)
@@ -78,7 +85,6 @@ impl Context {
                 && khz_max != 44100
                 && khz_max != 48000
                 && khz_max != 96000
-                && khz_max != 192000
             || ms_max != 50
             || (mode != LHDC_ENC_MODE_OPTION_0)
         {
@@ -106,16 +112,16 @@ impl Context {
             max_lossy_umem8_len,
             max_frequency_repeating,
             hdr_s: Default::default(),
-            ebuffer: fdata_all_buffer_struct::new(
+            ebuffer: Box::new(fdata_all_buffer_struct::new(
                 khz_max as i32,
                 ms_max as i32,
                 max_frame_size as i32,
                 max_lossy_umem8_len as i32,
                 max_frequency_repeating as i32,
-            ),
+            )),
             enc_arith_s: arith::EncoderBase::default(),
-            encoded_data_ch0: [0; 171],
-            encoded_data_ch1: [0; 171],
+            encoded_data_ch0: Box::new([0; 171]),
+            encoded_data_ch1: Box::new([0; 171]),
         })
     }
     pub fn set_version(&mut self, version: usize) -> Result<()> {
@@ -125,5 +131,16 @@ impl Context {
             self.hdr_s().set_info(VERSION_INDEX, version as i32);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_cap_is_96k() {
+        assert!(Context::new(2, 96000, 50, LHDC_ENC_MODE_OPTION_0).is_ok());
+        assert!(Context::new(2, 192000, 50, LHDC_ENC_MODE_OPTION_0).is_err());
     }
 }

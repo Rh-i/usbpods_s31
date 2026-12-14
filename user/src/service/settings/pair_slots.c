@@ -10,6 +10,7 @@
 #include "settings.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -105,6 +106,12 @@ static pair_audio_table_t s_audio;
 static nvs_handle_t      s_nvs;
 static bool              s_ready;
 static SemaphoreHandle_t s_mutex;
+/* 音频配置/能力表采用 300 ms 防抖写 NVS，避免在播放或 UI 连续操作时
+   于 BTstack/console 上下文触发多次 flash commit。 */
+static volatile bool     s_audio_dirty;
+static volatile bool     s_caps_dirty;
+static volatile int64_t  s_dirty_us;
+#define PAIR_SLOTS_SAVE_DEBOUNCE_US (300LL * 1000LL)
 
 static void pair_lock(void)
 {
@@ -220,7 +227,7 @@ void pair_slots_audio_defaults(pair_slot_audio_t *out)
     }
     memset(out, 0, sizeof(*out));
     out->ldac_quality = 2U;   /* 660 kbps */
-    out->lhdc_rate    = 0U;   /* auto: normal 500, lhdc-high 900 */
+    out->lhdc_rate    = 0U;   /* auto: 900 kbps（统一布局） */
     out->tx_mode      = 1U;   /* fixed */
     out->tx_dbm       = 18;
 }
@@ -249,6 +256,29 @@ static bool save_audio(void)
     return nvs_commit(s_nvs) == ESP_OK;
 }
 
+/* Legacy slot code 4 was 192000; LHDC now caps at 96k. Keep 4 reserved
+   and interpret persisted old data as 96000 in memory (no boot write). */
+static uint8_t lhdc_hz_normalize(uint8_t code)
+{
+    if (code <= 3U)
+    {
+        return code;
+    }
+    if (code == 4U)
+    {
+        return 3U;
+    }
+    return 0U;
+}
+
+static void sanitize_audio_lhdc_hz(void)
+{
+    for (uint8_t i = 0U; i < PAIR_SLOT_COUNT; ++i)
+    {
+        s_audio.slot[i].lhdc_hz = lhdc_hz_normalize(s_audio.slot[i].lhdc_hz);
+    }
+}
+
 static void load_audio(void)
 {
     size_t len = sizeof(s_audio);
@@ -257,6 +287,7 @@ static void load_audio(void)
         s_audio.magic == PAIR_AUDIO_MAGIC &&
         s_audio.version == PAIR_AUDIO_VERSION)
     {
+        sanitize_audio_lhdc_hz();
         return;
     }
 
@@ -282,6 +313,7 @@ static void load_audio(void)
             s_audio.slot[i].tx_mode      = v3.slot[i].tx_mode;
             s_audio.slot[i].tx_dbm       = v3.slot[i].tx_dbm;
         }
+        sanitize_audio_lhdc_hz();
         (void)save_audio();
         return;
     }
@@ -306,6 +338,7 @@ static void load_audio(void)
             s_audio.slot[i].tx_mode      = v2.slot[i].tx_mode;
             s_audio.slot[i].tx_dbm       = v2.slot[i].tx_dbm;
         }
+        sanitize_audio_lhdc_hz();
         (void)save_audio();
         return;
     }
@@ -328,6 +361,7 @@ static void load_audio(void)
             s_audio.slot[i].tx_mode      = v1.slot[i].tx_mode;
             s_audio.slot[i].tx_dbm       = v1.slot[i].tx_dbm;
         }
+        sanitize_audio_lhdc_hz();
         (void)save_audio();
         return;
     }
@@ -402,6 +436,9 @@ void pair_slots_init(void)
     }
 
     s_ready = true;
+    s_audio_dirty = false;
+    s_caps_dirty = false;
+    s_dirty_us = 0;
     if (s_mutex == NULL) s_mutex = xSemaphoreCreateMutex();
 
     if (!load_from_nvs())
@@ -478,11 +515,24 @@ bool pair_slots_set(uint8_t slot, const uint8_t mac[6], const char *name)
     const pair_slot_audio_t keep_audio =
         same_mac ? s_audio.slot[slot - 1U] : moved_audio;
     const bool keep_audio_valid = same_mac || moved;
+    /* 同 MAC 重配时如果新名字为空（manual pair/scan 拿不到名字），保留
+       原槽位名字；只有跨槽搬移才使用 old_name。 */
+    char keep_name[PAIR_SLOT_NAME_LEN] = {0};
+    if (same_mac)
+    {
+        memcpy(keep_name, dst->name, sizeof(keep_name));
+        keep_name[sizeof(keep_name) - 1U] = '\0';
+    }
+    else
+    {
+        memcpy(keep_name, old_name, sizeof(keep_name));
+        keep_name[sizeof(keep_name) - 1U] = '\0';
+    }
 
     memset(dst, 0, sizeof(*dst));
     memcpy(dst->mac, mac, 6U);
     copy_name(dst->name, sizeof(dst->name),
-              (name != NULL && name[0] != '\0') ? name : old_name);
+              (name != NULL && name[0] != '\0') ? name : keep_name);
     dst->used = 1U;
 
     /* 同 MAC 重配/槽位搬移保留已有的编码能力与每槽配置；只有真正换成
@@ -496,13 +546,17 @@ bool pair_slots_set(uint8_t slot, const uint8_t mac[6], const char *name)
     {
         pair_slots_audio_defaults(&s_audio.slot[slot - 1U]);
     }
-    (void)save_caps();
-    (void)save_audio();
+    const bool caps_ok = save_caps();
+    if (caps_ok) s_caps_dirty = false;
+    else { s_caps_dirty = true; s_dirty_us = esp_timer_get_time(); }
+    const bool audio_ok = save_audio();
+    if (audio_ok) s_audio_dirty = false;
+    else { s_audio_dirty = true; s_dirty_us = esp_timer_get_time(); }
 
     (void)recount();
-    const bool ok = save_to_nvs();
+    const bool table_ok = save_to_nvs();
     pair_unlock();
-    return ok;
+    return table_ok && caps_ok && audio_ok;
 }
 
 bool pair_slots_clear(uint8_t slot)
@@ -516,16 +570,20 @@ bool pair_slots_clear(uint8_t slot)
     memset(&s_table.slot[slot - 1U], 0, sizeof(s_table.slot[0]));
     s_caps[slot - 1U] = 0U;
     pair_slots_audio_defaults(&s_audio.slot[slot - 1U]);
-    (void)save_caps();
-    (void)save_audio();
+    const bool caps_ok = save_caps();
+    if (caps_ok) s_caps_dirty = false;
+    else { s_caps_dirty = true; s_dirty_us = esp_timer_get_time(); }
+    const bool audio_ok = save_audio();
+    if (audio_ok) s_audio_dirty = false;
+    else { s_audio_dirty = true; s_dirty_us = esp_timer_get_time(); }
     if (s_table.cur == slot)
     {
         s_table.cur = 0U;
     }
     (void)recount();
-    const bool ok = save_to_nvs();
+    const bool table_ok = save_to_nvs();
     pair_unlock();
-    return ok;
+    return table_ok && caps_ok && audio_ok;
 }
 
 bool pair_slots_rename(uint8_t slot, const char *name)
@@ -535,12 +593,13 @@ bool pair_slots_rename(uint8_t slot, const char *name)
         return false;
     }
 
+    pair_lock();
     pair_slot_t *dst = &s_table.slot[slot - 1U];
     if (dst->used == 0U)
     {
+        pair_unlock();
         return false;
     }
-    pair_lock();
     copy_name(dst->name, sizeof(dst->name), name);
     const bool ok = save_to_nvs();
     pair_unlock();
@@ -549,11 +608,16 @@ bool pair_slots_rename(uint8_t slot, const char *name)
 
 void pair_slots_mark_used(uint8_t slot)
 {
-    if (!slot_valid(slot) || s_table.slot[slot - 1U].used == 0U)
+    if (!slot_valid(slot))
     {
         return;
     }
     pair_lock();
+    if (s_table.slot[slot - 1U].used == 0U)
+    {
+        pair_unlock();
+        return;
+    }
     if (s_table.cur != slot)
     {
         s_table.cur = slot;
@@ -594,15 +658,21 @@ uint8_t pair_slots_caps_get(uint8_t slot)
 
 void pair_slots_caps_set(uint8_t slot, uint8_t caps)
 {
-    if (!slot_valid(slot) || s_table.slot[slot - 1U].used == 0U)
+    if (!slot_valid(slot))
     {
         return;
     }
     pair_lock();
+    if (s_table.slot[slot - 1U].used == 0U)
+    {
+        pair_unlock();
+        return;
+    }
     if (s_caps[slot - 1U] != caps)
     {
         s_caps[slot - 1U] = caps;
-        (void)save_caps();
+        s_caps_dirty = true;
+        s_dirty_us = esp_timer_get_time();
     }
     pair_unlock();
 }
@@ -617,22 +687,29 @@ bool pair_slots_audio_get(uint8_t slot, pair_slot_audio_t *out)
     if (!slot_valid(slot) || out == NULL) return false;
     pair_lock();
     *out = s_audio.slot[slot - 1U];
+    out->lhdc_hz = lhdc_hz_normalize(out->lhdc_hz);
     pair_unlock();
     return true;
 }
 
 bool pair_slots_audio_set(uint8_t slot, const pair_slot_audio_t *cfg)
 {
-    if (!slot_valid(slot) || cfg == NULL ||
-        s_table.slot[slot - 1U].used == 0U)
+    if (!slot_valid(slot) || cfg == NULL)
     {
         return false;
     }
     pair_lock();
+    if (s_table.slot[slot - 1U].used == 0U)
+    {
+        pair_unlock();
+        return false;
+    }
     s_audio.slot[slot - 1U] = *cfg;
-    const bool ok = save_audio();
+    s_audio.slot[slot - 1U].lhdc_hz = lhdc_hz_normalize(cfg->lhdc_hz);
+    s_audio_dirty = true;
+    s_dirty_us = esp_timer_get_time();
     pair_unlock();
-    return ok;
+    return true;
 }
 
 uint8_t pair_slots_count(void)
@@ -641,6 +718,46 @@ uint8_t pair_slots_count(void)
     const uint8_t n = recount();
     pair_unlock();
     return n;
+}
+
+void pair_slots_tick(void)
+{
+    if (!s_ready)
+    {
+        return;
+    }
+    pair_lock();
+    if ((s_audio_dirty || s_caps_dirty) &&
+        (esp_timer_get_time() - s_dirty_us) >= PAIR_SLOTS_SAVE_DEBOUNCE_US)
+    {
+        if (s_audio_dirty && save_audio())
+        {
+            s_audio_dirty = false;
+        }
+        if (s_caps_dirty && save_caps())
+        {
+            s_caps_dirty = false;
+        }
+    }
+    pair_unlock();
+}
+
+void pair_slots_flush(void)
+{
+    if (!s_ready)
+    {
+        return;
+    }
+    pair_lock();
+    if (s_audio_dirty && save_audio())
+    {
+        s_audio_dirty = false;
+    }
+    if (s_caps_dirty && save_caps())
+    {
+        s_caps_dirty = false;
+    }
+    pair_unlock();
 }
 
 uint32_t pair_slots_blob_size(void)

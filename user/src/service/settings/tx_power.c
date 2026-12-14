@@ -10,6 +10,8 @@
 
 #include "esp_bt.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "nvs.h"
 
 #define TX_POWER_NAMESPACE "usbpods"
@@ -32,6 +34,18 @@ static const char *TAG = "tx_power";
 static tx_power_cfg_t s_cfg;
 static nvs_handle_t   s_nvs;
 static bool           s_ready;
+static SemaphoreHandle_t s_lock;
+static volatile uint32_t s_apply_gen;
+
+static void tx_lock(void)
+{
+    if (s_lock != NULL) (void)xSemaphoreTake(s_lock, portMAX_DELAY);
+}
+
+static void tx_unlock(void)
+{
+    if (s_lock != NULL) (void)xSemaphoreGive(s_lock);
+}
 
 static void set_defaults(void)
 {
@@ -42,7 +56,7 @@ static void set_defaults(void)
     s_cfg.dbm     = TX_POWER_DEFAULT_DBM;
 }
 
-static bool save(void)
+static bool save_locked(void)
 {
     if (!s_ready)
     {
@@ -63,6 +77,10 @@ static bool save(void)
 
 void tx_power_init(void)
 {
+    if (s_lock == NULL)
+    {
+        s_lock = xSemaphoreCreateMutex();
+    }
     set_defaults();
 
     esp_err_t err = nvs_open(TX_POWER_NAMESPACE, NVS_READWRITE, &s_nvs);
@@ -80,7 +98,9 @@ void tx_power_init(void)
         s_cfg.magic != TX_POWER_MAGIC || s_cfg.version != TX_POWER_VERSION)
     {
         set_defaults();
-        (void)save();
+        tx_lock();
+        (void)save_locked();
+        tx_unlock();
     }
 
     ESP_LOGI(TAG, "tx power: %s%s", (s_cfg.mode == TX_POWER_MODE_AUTO) ? "auto" : "fixed",
@@ -89,40 +109,72 @@ void tx_power_init(void)
 
 void tx_power_apply(void)
 {
-    int8_t chip_min = 0;
-    int8_t chip_max = 0;
-    if (esp_bredr_tx_power_range_get(&chip_min, &chip_max) != ESP_OK)
+    /* 控制器 API 在锁外调用：BTstack 的 HCI_WORKING 回调和 CPU0 的
+       console 命令都可能走到这里，持锁调用可能形成跨任务等待。用 generation
+       重试保证并发修改时最终应用的是最新配置。 */
+    for (int attempt = 0; attempt < 4; ++attempt)
     {
-        ULOG_LITE("TX power: chip range query failed\n");
-        return;
+        tx_lock();
+        const uint8_t mode = s_cfg.mode;
+        const int8_t dbm_cfg = s_cfg.dbm;
+        const uint32_t gen = s_apply_gen;
+        tx_unlock();
+
+        int8_t chip_min = 0;
+        int8_t chip_max = 0;
+        if (esp_bredr_tx_power_range_get(&chip_min, &chip_max) != ESP_OK)
+        {
+            ULOG_LITE("TX power: chip range query failed\n");
+            return;
+        }
+        int8_t dbm = dbm_cfg;
+        if (dbm < chip_min) dbm = chip_min;
+        if (dbm > chip_max) dbm = chip_max;
+        const int8_t min = (mode == TX_POWER_MODE_AUTO) ? chip_min : dbm;
+        const int8_t max = (mode == TX_POWER_MODE_AUTO) ? chip_max : dbm;
+        const esp_err_t err = esp_bredr_acl_dft_tx_power_range_set(min, max);
+        ULOG_LITE("TX power: %s %d..%d dBm (%s)\n",
+               (mode == TX_POWER_MODE_AUTO) ? "AUTO" : "FIXED",
+               min, max, esp_err_to_name(err));
+
+        tx_lock();
+        const bool unchanged = (s_apply_gen == gen);
+        tx_unlock();
+        if (unchanged)
+        {
+            break;
+        }
     }
-
-    int8_t dbm = s_cfg.dbm;
-    if (dbm < chip_min) dbm = chip_min;
-    if (dbm > chip_max) dbm = chip_max;
-
-    const int8_t min = (s_cfg.mode == TX_POWER_MODE_AUTO) ? chip_min : dbm;
-    const int8_t max = (s_cfg.mode == TX_POWER_MODE_AUTO) ? chip_max : dbm;
-    const esp_err_t err = esp_bredr_acl_dft_tx_power_range_set(min, max);
-    ULOG_LITE("TX power: %s %d..%d dBm (%s)\n",
-           (s_cfg.mode == TX_POWER_MODE_AUTO) ? "AUTO" : "FIXED",
-           min, max, esp_err_to_name(err));
 }
 
 bool tx_power_is_auto(void)
 {
-    return s_cfg.mode == TX_POWER_MODE_AUTO;
+    tx_lock();
+    const bool auto_mode = (s_cfg.mode == TX_POWER_MODE_AUTO);
+    tx_unlock();
+    return auto_mode;
 }
 
 int8_t tx_power_dbm(void)
 {
-    return s_cfg.dbm;
+    tx_lock();
+    const int8_t dbm = s_cfg.dbm;
+    tx_unlock();
+    return dbm;
 }
 
 void tx_power_set_auto(void)
 {
-    s_cfg.mode = TX_POWER_MODE_AUTO;
-    (void)save();
+    /* apply_slot_audio_cfg() 每次 ACL 连接都会调用这里；值没变就不要
+       同步写 NVS（flash cache stall 会卡住音频 slot/编码路径）。 */
+    tx_lock();
+    if (s_cfg.mode != TX_POWER_MODE_AUTO)
+    {
+        s_cfg.mode = TX_POWER_MODE_AUTO;
+        ++s_apply_gen;
+        (void)save_locked();
+    }
+    tx_unlock();
     tx_power_apply();
 }
 
@@ -132,9 +184,15 @@ bool tx_power_set_dbm(int8_t dbm)
     {
         return false;
     }
-    s_cfg.mode = TX_POWER_MODE_FIX;
-    s_cfg.dbm  = dbm;
-    (void)save();
+    tx_lock();
+    if (s_cfg.mode != TX_POWER_MODE_FIX || s_cfg.dbm != dbm)
+    {
+        s_cfg.mode = TX_POWER_MODE_FIX;
+        s_cfg.dbm  = dbm;
+        ++s_apply_gen;
+        (void)save_locked();
+    }
+    tx_unlock();
     tx_power_apply();
     return true;
 }

@@ -75,7 +75,7 @@ extern uint16_t media_codec_config_len;
 extern uint8_t  media_codec_config_data[AVDTP_MAX_MEDIA_CODEC_CONFIG_LEN];
 
 /* ---- codec selection state --------------------------------------------- */
-extern uint8_t cur_codec;              /* CODEC_ID_*; 0 = none negotiated */
+extern volatile uint8_t cur_codec;     /* CODEC_ID_*; 0 = none negotiated（ISR/console 也读取） */
 
 /* LHDC 启动期一次性排空：只丢已编码包/PCM slot，保持 RTP 时间戳/序号。 */
 void codec_lhdc_resync_now(void);
@@ -89,12 +89,15 @@ void     a2dp_slot_committed_hook(void);
 int16_t *audio_slot_data(uint8_t slot_idx);
 void    *audio_slot_data_bytes(uint8_t slot_idx);   /* 16/24-bit sample buffer */
 uint8_t  audio_slot_ready_count(void);   /* queued PCM slots, for LDAC ABR */
+uint32_t audio_slot_arena_bytes(void);   /* 当前动态 PCM 池容量（内部 heap） */
 bool     audio_slot_is_24bit(void);
-void     audio_slot_queue_configure_with_count(uint16_t samples_per_slot,
+bool     audio_slot_queue_configure_with_count(uint16_t samples_per_slot,
                                                uint8_t slot_count);
-void     audio_slot_queue_configure_bytes(uint16_t samples_per_slot,
+bool     audio_slot_queue_configure_bytes(uint16_t samples_per_slot,
                                           uint8_t slot_count,
                                           uint8_t bytes_per_sample);
+/* 释放 PCM slot 缓冲区（ACL 断开后调用，空闲时不再常驻 64 KiB 内部 RAM）。 */
+void     audio_slot_queue_release(void);
 void     audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count);
 void     audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count);
 
@@ -106,14 +109,8 @@ void configure_sample_rate(int sampling_frequency);
 int  get_current_sample_rate(void);
 void set_current_sample_rate(int hz);
 
-/* Legacy 44.1→48 ELD bridge (resamp44 is not compiled; ELD is fixed 48k). */
-extern bool    eld_resample;             /* legacy, never read              */
-extern int16_t eld_rs_buf[480 * 2];      /* legacy, unused                  */
-
 /* ---- transport telemetry + recovery hooks (written by send paths) ------- */
 extern uint32_t src_tx_pkts;             /* every media packet sent          */
-extern uint32_t src_splice_last_ms;      /* damage signal timestamp          */
-extern volatile bool src_auto_kick_pending; /* arms the recovery kick        */
 
 /* protocol-log gate ('C'/debug mode): capability + config chatter */
 extern bool src_proto_log;
@@ -122,7 +119,6 @@ extern bool src_proto_log;
 /* ---- AAC bitrate restore points + AAC setup gate ------------------------ */
 extern uint32_t src_full_bitrate;      /* set at each encoder init            */
 extern uint8_t  src_vbr_mode;          /* BITRATEMODE applied at init (0=CBR) */
-extern bool     src_relay_rate_low;    /* legacy relay state, never set true  */
 extern bool     finish_setup_aac;      /* AAC config gate (scan-order race)   */
 extern uint8_t  aac_audio_timer_interval;
 

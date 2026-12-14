@@ -17,7 +17,7 @@
 #define AUDIO_SLOT_COUNT_ELD_GAME 4 // legacy (unused): gaming-mode latency
 #define AUDIO_SLOT_COUNT_LDAC  64   // LDAC: 128 samples/slot, 64*1.33ms(96k) = 85ms buffer
 #define AUDIO_SLOT_COUNT_MAX   64   // pool size = max of all above; the arena
-                                    // is SLOT_ARENA_INT16 (64 KB) in a2dp_slots.c
+                                    // capped by SLOT_ARENA_MAX_BYTES (64 KB) in a2dp_slots.c
 #define AUDIO_SLOT_MAX_SAMPLES 1024
 #define AUDIO_SLOT_MAX_INT16   (AUDIO_SLOT_MAX_SAMPLES * 2)  // stereo
 

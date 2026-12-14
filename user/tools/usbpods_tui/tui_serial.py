@@ -187,20 +187,28 @@ class SerialPort:
             self.error = str(exc)
             return False
 
-        attrs = termios.tcgetattr(fd)
-        attrs[0] = 0
-        attrs[1] = 0
-        attrs[2] = termios.CLOCAL | termios.CREAD | termios.CS8
-        attrs[3] = 0
-        attrs[4] = termios.B115200
-        attrs[5] = termios.B115200
-        termios.tcsetattr(fd, termios.TCSANOW, attrs)
-        # 固件在 DTR 未拉高时会清空 CDC TX 环。
-        fcntl.ioctl(
-            fd,
-            termios.TIOCMBIS,
-            struct.pack("I", termios.TIOCM_DTR | termios.TIOCM_RTS),
-        )
+        try:
+            attrs = termios.tcgetattr(fd)
+            attrs[0] = 0
+            attrs[1] = 0
+            attrs[2] = termios.CLOCAL | termios.CREAD | termios.CS8
+            attrs[3] = 0
+            attrs[4] = termios.B115200
+            attrs[5] = termios.B115200
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            # 固件在 DTR 未拉高时会清空 CDC TX 环。
+            fcntl.ioctl(
+                fd,
+                termios.TIOCMBIS,
+                struct.pack("I", termios.TIOCM_DTR | termios.TIOCM_RTS),
+            )
+        except (OSError, termios.error) as exc:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            self.error = str(exc)
+            return False
         time.sleep(0.25)
 
         self.fd = fd

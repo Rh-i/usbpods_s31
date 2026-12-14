@@ -123,17 +123,28 @@ static void sbc_pkt_consume(void)
     taskEXIT_CRITICAL(&s_sbc_mux);
 }
 
+/* 单生产者（SBC 编码任务）/单消费者（BTstack fill）环形队列。
+   payload 在 PSRAM 中，拷贝放在自旋锁外；调用方持有 s_sbc_lock，
+   flush/重配拿同一把锁，因此不会在写 payload 期间重置队列。 */
 static bool sbc_pkt_push(const uint8_t *data, uint16_t len, uint8_t frames)
 {
+    if (data == NULL || len == 0U || len > SBC_PKT_MAX ||
+        s_sbc_q == NULL || s_sbc_count >= SBC_PKT_QUEUE)
+    {
+        return false;
+    }
+    const uint8_t head = s_sbc_head;
+    sbc_pkt_t *pkt = &s_sbc_q[head];
+    pkt->len = len;
+    pkt->frames = frames;
+    memcpy(pkt->data, data, len);
+    __sync_synchronize();
+
     bool ok = false;
     taskENTER_CRITICAL(&s_sbc_mux);
     if (s_sbc_q != NULL && s_sbc_count < SBC_PKT_QUEUE)
     {
-        sbc_pkt_t *pkt = &s_sbc_q[s_sbc_head];
-        pkt->len = len;
-        pkt->frames = frames;
-        memcpy(pkt->data, data, len);
-        s_sbc_head = (uint8_t)((s_sbc_head + 1U) % SBC_PKT_QUEUE);
+        s_sbc_head = (uint8_t)((head + 1U) % SBC_PKT_QUEUE);
         ++s_sbc_count;
         ok = true;
     }
@@ -181,7 +192,7 @@ static void sbc_encoder_task(void *arg)
             /* 锁只包住编码器状态和 slot 的取/还；等 slot 的时间不再持锁，
                避免 sbc_stop_task()/重配在 BTstack 任务上阻塞 18 ms。 */
             if (s_sbc_lock != NULL) xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
-            if (!s_sbc_active)
+            if (!s_sbc_active || !check_is_streaming())
             {
                 if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
                 break;
@@ -219,10 +230,13 @@ static void sbc_encoder_task(void *arg)
             continue;
         }
         pkt[0] = frames;
-        if (!sbc_pkt_push(pkt, (uint16_t)(bytes + SBC_PAYLOAD_HDR), frames))
+        /* 在 SBC 互斥锁内完成 PSRAM 包入队，避免 flush 重配并发写。 */
+        if (s_sbc_lock != NULL) xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
+        if (s_sbc_active && check_is_streaming())
         {
-            /* 队列满：丢这一包，保持实时 */
+            (void)sbc_pkt_push(pkt, (uint16_t)(bytes + SBC_PAYLOAD_HDR), frames);
         }
+        if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
     }
 }
 
@@ -237,6 +251,8 @@ static void sbc_stop_task(void)
     }
     if (s_sbc_task != NULL)
     {
+        ULOG_LITE("sbc_enc stack HWM: %u\n",
+                  (unsigned)uxTaskGetStackHighWaterMark(s_sbc_task));
         vTaskDelete(s_sbc_task);
         s_sbc_task = NULL;
     }
@@ -264,9 +280,11 @@ static void sbc_stage_clear(void)
 /* 流停止/重启：丢掉预编码包和暂存，避免旧音频跨过 SUSPEND 播放。 */
 static void sbc_flush(void)
 {
+    if (s_sbc_lock != NULL) xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
     sbc_pkt_reset();
-    sbc_stage_clear();
     s_sbc_send_retries = 0U;
+    if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
+    sbc_stage_clear();
 }
 
 static void a2dp_demo_send_media_packet_sbc(void){
@@ -497,7 +515,11 @@ void codec_sbc_on_configuration(const uint8_t *packet){
 
     audio_timer_interval = 10;
 
-    audio_slot_queue_configure_with_count(btstack_sbc_encoder_num_audio_frames(), AUDIO_SLOT_COUNT_SBC);
+    if (!audio_slot_queue_configure_with_count(btstack_sbc_encoder_num_audio_frames(), AUDIO_SLOT_COUNT_SBC))
+    {
+        ULOG_ERR("SBC: slot arena allocation failed — aborting setup\n");
+        return;
+    }
 
     s_sbc_q = (sbc_pkt_t *)codec_pkt_pool_acquire(
         CODEC_PKT_OWNER_SBC, sizeof(sbc_pkt_t) * (size_t)SBC_PKT_QUEUE);
@@ -514,6 +536,9 @@ void codec_sbc_on_configuration(const uint8_t *packet){
         ULOG_ERR("SBC: encoder task create failed — synchronous fallback\n");
         s_sbc_active = false;
         s_sbc_task = NULL;
+        /* 同步 fallback 不经过包队列；归还共享池给后续 codec。 */
+        codec_pkt_pool_release(CODEC_PKT_OWNER_SBC);
+        s_sbc_q = NULL;
     }
 
     cur_codec = CODEC_ID_SBC;

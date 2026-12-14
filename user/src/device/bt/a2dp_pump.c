@@ -39,14 +39,15 @@ static void flush_codec_packets(void)
 }
 
 /* 主机暂停/关闭 USB alt 后继续喂编码静音，避免耳机 A2DP sink 空载
-   触发 AVRCP release 风暴（WF-1000XM4/MIRAGE 实测都会）。 */
+   触发 AVRCP release 风暴（WF-1000XM4/MIRAGE 实测都会）。
+   最大声道帧为 96k/5ms=480，缓冲按此分块并循环拆分任意 frames。 */
 static void push_silence(uint32_t frames)
 {
-    static const int16_t  z16[2U * 960U] = {0};
-    static const uint8_t  z24[6U * 960U] = {0};
+    static const int16_t  z16[2U * 480U] = {0};
+    static const uint8_t  z24[6U * 480U] = {0};
     while (frames > 0U)
     {
-        const uint16_t n = (frames > 960U) ? 960U : (uint16_t)frames;
+        const uint16_t n = (frames > 480U) ? 480U : (uint16_t)frames;
         if (audio_slot_is_24bit())
         {
             audio_slot_push_samples_s24(z24, n);

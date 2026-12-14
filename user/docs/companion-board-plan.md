@@ -1,104 +1,142 @@
 # ESP32-S31 方屏副机硬件方案
 
-## 总体结构
+## 1. 总体结构
 
 ```text
-S31
-├── RGB565 IOMUX → 屏幕 FPC
-├── I2C0 → 屏幕触摸
-├── I2C1 → 类 MPU6050 + IO 扩展芯片 TCA9555
-├── SDMMC slot0 → SD 卡
-├── I2S → 外部音频输入
-├── UART1 → 外部设备通信
-├── UART0 → CH343P → USB-C（烧录/日志/供电）
-├── HUSB（专用 40/41）→ USB-C（UAC2+CDC+HID+OTA / ROM USB-OTG 烧录）
-├── XTAL_32K 0/1 → 32.768 kHz 晶振
-└── 电源键 + PWR_HOLD → 电池/负载开关
+ESP32-S31-WROOM-3 / WT0132S31-S1
+├── RGB565 并行接口（IOMUX） ── 方屏 FPC
+├── I2C0 ────────────────────── 屏幕触摸（GPIO2/3 + INT GPIO4）
+├── I2C1 ────────────────────── MPU6050 + TCA9555（GPIO53/54，共享总线）
+├── TCA9555 INT ─────────────── GPIO57（开漏中断输入）
+├── SDIO slot0 ──────────────── SD 卡（GPIO20–25）
+├── I2S0 ────────────────────── 外部音频输入（GPIO48/49/50，GPIO matrix）
+├── UART1 ───────────────────── 外部设备通信（GPIO51/52）
+├── UART0 ───────────────────── CH343P → USB-C（烧录/日志）
+├── HUSB 专用 USB ───────────── USB-C（UAC2+CDC+HID+OTA / ROM USB-OTG 烧录）
+├── GPIO6 / GPIO7 ───────────── 电源键（内部上拉，LP 唤醒）/ PWR_HOLD
+├── GPIO47 ──────────────────── 电池分压 ADC（≤3.3 V）
+├── GPIO55 ──────────────────── 屏幕背光 PWM
+└── GPIO0/1 ─────────────────── 32.768 kHz RTC 晶振
 ```
 
-## 方案选择
+完整的 64-pin 符号位置、每个引脚的矩阵类型（M/F/G/S/D）和模块卡片见
+[pinout.html](pinout.html)。本文与页面中的引脚分配保持一致。
 
-| 项目 | 选择 |
+## 2. 方案选择
+
+| 项目 | 选择与理由 |
 |---|---|
-| 屏幕 | RGB565 IOMUX 固定脚 |
-| 烧录 | UART0+CH343P；HUSB ROM USB-OTG 双路径 |
-| HUSB 功能 | UAC2+CDC+HID+OTA；不做 OTG Host |
-| FUSB / 外部 JTAG | 不使用 |
-| IO 扩展 | TCA9555 + INT |
-| 电源键 | 软电源键：短按休眠/唤醒，长按关机 |
-| 拨轮 | A/B/S 接 TCA9555 |
-| 指示灯 | 普通 LED，接 TCA9555 |
-| RTC | 单颗 32.768 kHz 晶振 |
+| 屏幕 | RGB565 并行，使用 LCD IOMUX 固定引脚；不通过 GPIO matrix 换脚，保证时序 |
+| 屏幕形状 | 方屏；不按圆屏布局做异形 UI/外壳假设 |
+| 烧录 | 双路径：UART0 + CH343P（普通串口烧录/日志）和 HUSB ROM USB-OTG；两条路径互不占 GPIO |
+| HUSB 功能 | 产品口复用 UAC2 + CDC + HID + OTA；不做 OTG Host，不实现 FUSB 外部 PHY |
+| 外部 JTAG | 不使用；调试脚（pad JTAG 54–57）保留给烧录备注，不额外占扩展器 |
+| 低速 IO | TCA9555 16-bit I2C 扩展器 + INT（GPIO57），I2C 地址 0x20–0x27 |
+| 电源键 | 软电源键：GPIO6 内部上拉、LP 可唤醒；短按休眠/唤醒，长按关机 |
+| 负载保持 | GPIO7 = PWR_HOLD，直接控负载开关/PMIC 使能，不放到扩展器 |
+| 拨轮 | A/B/S 接 TCA9555 P05/P06/P07，通过 INT 读取；若快速旋转丢步，把 A/B 改到备用 GPIO5/42 |
+| 指示灯 | 普通 LED，接 TCA9555 P10；不使用 WS2812（原固件的 GPIO19/37 可释放） |
+| RTC | 单颗 32.768 kHz 晶振接 GPIO0/1 |
+| 电池检测 | GPIO47 ADC1 输入，电阻分压限制在 ≤3.3 V |
 
-## S31 引脚分配
+## 3. S31 引脚分配
 
-| GPIO | 功能 |
-|---|---|
-| 0 / 1 | RTC 32.768 kHz 晶振 |
-| 2 / 3 | 触摸 SCL / SDA |
-| 4 | 触摸 INT |
-| 5 | 预留 |
-| 6 | 电源键（内部上拉，LP 唤醒） |
-| 7 | PWR_HOLD（负载开关保持） |
-| 8–19 | RGB D0–D11 |
-| 20–25 | SD CLK/CMD/D0–D3 |
-| 33–36 | RGB D12–D15 |
-| 37 / 38 / 39 | 预留（strap） |
-| 40 | RGB PCLK |
-| 41 | NC |
-| 42 | 预留 |
-| 43 / 44 / 45 | RGB DE / HSYNC / VSYNC |
-| 46 | 预留 |
-| 47 | 电池 ADC |
-| 48 / 49 / 50 | I2S BCLK / WS / DIN |
-| 51 / 52 | 外部 UART TX / RX |
-| 53 / 54 | I2C SDA / SCL（MPU6050 + TCA9555） |
-| 55 | 背光 PWM |
-| 56 | 预留 |
-| 57 | TCA9555 INT |
-| 58 / 59 | UART0 TX / RX → CH343P |
-| 60 | 预留（strap） |
-| 61 | BOOT |
-| HUSB | 专用模块 40/41 |
-| EN | 专用复位 |
+当前 MCU GPIO 用量：**46 已分配 + 8 空闲 + 8 保留/NC = 62**（模块另有 EN、3V3/GND、
+USB 专用脚和 ANT 等非 GPIO）。
 
-## TCA9555 分配
-
-| 扩展脚 | 功能 | 方向 |
+| GPIO | 功能 | 类型/说明 |
 |---|---|---|
-| P00 | 返回键 | 输入 |
-| P01 | 充电 CHG | 输入 |
-| P02 | 充电 PG | 输入 |
-| P03 | LCD RESET | 输出 |
-| P04 | 触摸 RST | 输出 |
-| P05 | 拨轮 A | 输入 |
-| P06 | 拨轮 B | 输入 |
-| P07 | 拨轮 S | 输入 |
-| P08 | 普通 LED | 输出 |
-| P09 | 预留按钮 1 | 输入 |
-| P10 | 预留按钮 2 | 输入 |
-| P11 | SD 检测（可选） | 输入 |
-| P12 | PMIC IRQ（可选） | 输入 |
-| P13 | CH343P VBUS 检测（可选） | 输入 |
-| P14–P17 | 空闲 | — |
+| 0 / 1 | RTC 32.768 kHz 晶振 N/P | 固定 RTC 脚，单晶振方案 |
+| 2 / 3 | 触摸 I2C0 SCL / SDA | 可矩阵，需上拉 |
+| 4 | 触摸 INT | 可矩阵 |
+| 5 | 空闲 | 可作拨轮 A/B 备用 |
+| 6 | 电源键 | 内部上拉，LP 可唤醒；短按休眠/唤醒 |
+| 7 | PWR_HOLD | 控负载开关/PMIC；长按关机时释放 |
+| 8–19 | RGB565 D0–D11 | LCD IOMUX 固定 |
+| 20–25 | SD slot0 D0–D3 / CLK / CMD | SDIO 固定 IOMUX |
+| 26–32 | 模块内部 Flash（不引出） | 保留，不可作 GPIO |
+| 33 / 34 | RGB565 D12 / D13 | LCD IOMUX；原 USB Serial/JTAG pad，本方案不使用 FUSB，调试口改走 UART0/外部烧录 |
+| 35 / 36 | RGB565 D14 / D15 | 固定 IOMUX；GPIO36 为 VDD_SPI strap，复位保持高/勿拉低 |
+| 37 / 38 / 39 | 空闲（strap） | 37 = JTAG select，38/39 = IDF boot select；保守保持高/勿强拉 |
+| 40 | RGB565 PCLK | LCD IOMUX；启动敏感，复位电平注意 |
+| 41 | NC | 未引出 |
+| 42 | 空闲 | 可作拨轮 A/B 备用 |
+| 43 / 44 / 45 | RGB565 DE / HSYNC / VSYNC | LCD IOMUX |
+| 46 | 空闲 | 可作拨轮 A/B 备用 |
+| 47 | 电池 ADC | ADC1_CH5，分压 ≤3.3 V |
+| 48 / 49 / 50 | I2S0 BCLK / WS / DIN | 外部音频输入；I2S 无固定 IOMUX，走 GPIO matrix |
+| 51 / 52 | UART1 TX / RX | 外部设备通信；GPIO matrix |
+| 53 / 54 | I2C1 SDA / SCL | MPU6050 + TCA9555，需上拉 |
+| 55 | 屏幕背光 PWM | LEDC |
+| 56 | 空闲 | 可作拨轮 A/B 备用 |
+| 57 | TCA9555 INT | 开漏中断输入；启用内部/外部上拉 |
+| 58 / 59 | UART0 TX / RX | → CH343P RXD/TXD（烧录/日志） |
+| 60 | 空闲（strap） | boot strap，保持高/勿强拉 |
+| 61 | BOOT 键 | 下载 strap；拉低复位进入 ROM 下载 |
+| HUSB | 专用 USB_DP / USB_DM | 模块专用脚 40/41（64-pin 符号 33/34），不占 GPIO |
+| EN | 复位 | 专用 CHIP_PU，低有效，内部上拉 |
 
-拨轮走 TCA9555 INT 读取；若快速旋转出现丢步，把 A/B 移回预留的 GPIO5/42。
+空闲安全 GPIO：**5、42、46、56**（37/38/39/60 为 strap，不作普通安全余量）。
 
-**S31 GPIO 用量：46 / 54，剩余 5/37/38/39/42/46/56/60。**  
-其中 37/38/39/60 是 strap 脚。
+## 4. TCA9555 分配
 
-## 电源键
+I2C1 地址范围 0x20–0x27（A0–A2 按板级需要配置）；INT 为开漏输出到 GPIO57。
 
-- 轻触开关到 GND，GPIO6 内部上拉，RC 消抖。
-- 短按：休眠/唤醒；GPIO6 是 LP 脚，可唤醒。
-- 长按：关机；GPIO7 `PWR_HOLD` 释放负载开关/PMIC 使能。
-- 开机：按键使能电源，MCU 启动后拉高 PWR_HOLD。
-- 硬开关仍可独立切断电池。
+| 扩展脚 | 功能 | 方向 | 备注 |
+|---|---|---|---|
+| P00 | 返回键 BACK | 输入 | 按键到 GND |
+| P01 | 充电 CHG | 输入 | 充电器状态，开漏/按充电 IC 极性 |
+| P02 | 充电 PG | 输入 | 充电电源良好 |
+| P03 | LCD RST | 输出 | 屏幕复位 |
+| P04 | 触摸 RST | 输出 | 触摸控制器复位 |
+| P05 | 拨轮 A | 输入 | 经 INT 读取，非 1 ms 轮询主路径 |
+| P06 | 拨轮 B | 输入 | 同上；丢步可移到 GPIO5/42 |
+| P07 | 拨轮 S（按下） | 输入 | 同上 |
+| P10 | 普通 LED | 输出 | 状态指示；限流电阻 |
+| P11 | 预留按钮 1 | 输入 | 按键到 GND |
+| P12 | 预留按钮 2 | 输入 | 按键到 GND |
+| P13 | SD 检测 | 输入 | 可选 |
+| P14 | PMIC IRQ | 输入 | 可选 |
+| P15 | CH343P VBUS 检测 | 输入 | 可选 |
+| P16 / P17 | 空闲 | — | 未分配 |
 
-## CH343P 供电
+注意：TCA9555 上电默认输入；固件初始化时再配置方向。I2C 总线与 MPU6050 共享，需确认
+两端上拉和地址不冲突。
 
-- USB-C VBUS 5V → 保险/ESD → 理想二极管/电源合路。
-- CH343P VDD 接 5V，VIO 接 3.3V。
-- 与 HUSB 5V 防反灌/优先合路。
-- USB-C CC 用 5.1k Rd；DTR/RTS 接 EN/BOOT 自动下载。
-- 可选 VBUS 检测接 TCA9555 P13。
+## 5. 电源键与 PWR_HOLD
+
+- 轻触开关一端接 GPIO6、另一端到 GND；GPIO6 使用 MCU 内部上拉，可加小 RC 消抖。
+- 短按：休眠/唤醒；GPIO6 是 LP GPIO，可作为低功耗唤醒源。
+- 长按：固件释放 GPIO7 `PWR_HOLD`，负载开关/PMIC 断电。
+- 开机：按键先使能电源，MCU 启动后把 GPIO7 拉高锁存；硬切断开关仍可独立断电。
+- 电池电压经电阻分压接入 GPIO47，确保最高电压 ≤3.3 V。
+
+## 6. 供电、CH343P 与烧录
+
+```text
+USB-C (UART/LOG)  ── VBUS 5V ── ESD/保险 ── 合路/理想二极管 ── 系统 5V
+       │
+       └── CH343P（VDD=5V，VIO=3.3V；DTR/RTS→EN/BOOT；TXD/RXD↔GPIO58/59）
+
+USB-C (HUSB)      ── VBUS 5V ── ESD/保护 ── 合路/理想二极管 ── 系统 5V
+       └── HUSB 专用 USB_DP/DM（模块 40/41）
+```
+
+- 两路 USB-C 的 CC 均用 5.1 kΩ Rd 下拉；VBUS 通过理想二极管/负载开关防反灌合路，
+  避免同时插入时互相倒灌。
+- CH343P 的 DTR/RTS 接 EN/BOOT 自动下载网络；VIO 接 3.3 V，UART 电平匹配。
+- 可选 VBUS 检测接 TCA9555 P15，用于固件区分当前使用的烧录/供电路径。
+- 烧录路径：
+  1. UART0（GPIO58/59）经 CH343P 的 USB-C；
+  2. HUSB 进入 ROM USB-OTG 下载模式（BOOT/复位操作）。
+- 不实现 FUSB 外部 PHY、不做 OTG Host；外部 JTAG 不作为必需调试路径。
+
+## 7. 设计检查清单
+
+- [ ] RGB565 数据/控制全部使用 LCD IOMUX，未混用 GPIO matrix。
+- [ ] GPIO33/34 用作 LCD D12/D13 后不接受 USB Serial/JTAG 调试；确认 UART0 烧录可用。
+- [ ] GPIO37/38/39/60 的 strap 复位电平未设计成下拉/强驱动。
+- [ ] TCA9555 地址、I2C 上拉、INT 上拉与 MPU6050 总线共享已核对。
+- [ ] 两路 USB VBUS 防反灌和 CC 电阻已核对；CH343P 与 HUSB 5V 合路安全。
+- [ ] 电池分压、背光 PWM 电平与 LCD/触摸复位上电时序已核对。
+- [ ] TCA9555 P16/P17 与备用 GPIO 5/42/46/56 保留在原理图测试点中。

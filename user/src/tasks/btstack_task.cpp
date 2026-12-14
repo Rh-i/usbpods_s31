@@ -3,7 +3,7 @@
  * @brief BTstack run loop 任务
  *
  * 所有 BTstack API 必须在这个任务里调用。Controller、BTstack 与
- * 全部编码任务（含 LHDC 192k）都在 CPU1；USB/控制台在 CPU0。
+ * 全部编码任务（含 LHDC 96k）都在 CPU1；USB/控制台在 CPU0。
  */
 
 #include "tasks/task.hpp"

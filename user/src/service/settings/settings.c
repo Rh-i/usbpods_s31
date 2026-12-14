@@ -216,6 +216,20 @@ void settings_saved_add(const uint8_t mac[6], const char *name)
     char keep_name[sizeof(s_cur.saved[0].name)];
     const bool keep = (index >= 0) && (name == NULL || name[0] == '\0');
 
+    /* ACL 连接每次都会调用 settings_saved_add(mac, "") 记住上次设备；
+       若它已经位于首位且名字不变，不能反复 mark_dirty/写 flash。 */
+    if (index == 0)
+    {
+        const bool name_changed =
+            !keep && name != NULL &&
+            strncmp(s_cur.saved[0].name, name, sizeof(s_cur.saved[0].name)) != 0;
+        if (!name_changed)
+        {
+            settings_unlock();
+            return;
+        }
+    }
+
     if (keep)
     {
         memcpy(keep_name, s_cur.saved[index].name, sizeof(keep_name));
@@ -253,12 +267,10 @@ void settings_saved_add(const uint8_t mac[6], const char *name)
     settings_unlock();
 }
 
-void settings_saved_remove(uint8_t idx)
+static void saved_remove_locked(uint8_t idx)
 {
-    settings_lock();
     if (idx >= s_saved_count)
     {
-        settings_unlock();
         return;
     }
     if ((uint8_t)(idx + 1U) < s_saved_count)
@@ -269,16 +281,24 @@ void settings_saved_remove(uint8_t idx)
     --s_saved_count;
     memset(&s_cur.saved[s_saved_count], 0, sizeof(s_cur.saved[0]));
     settings_mark_dirty();
+}
+
+void settings_saved_remove(uint8_t idx)
+{
+    settings_lock();
+    saved_remove_locked(idx);
     settings_unlock();
 }
 
 void settings_saved_forget(const uint8_t mac[6])
 {
+    settings_lock();
     const int index = saved_find(mac);
     if (index >= 0)
     {
-        settings_saved_remove((uint8_t)index);
+        saved_remove_locked((uint8_t)index);
     }
+    settings_unlock();
 }
 
 static int phone_find(const uint8_t mac[6])
@@ -295,6 +315,7 @@ static int phone_find(const uint8_t mac[6])
 
 void settings_phone_add(const uint8_t mac[6], const char *name)
 {
+    settings_lock();
     int index = phone_find(mac);
 
     if (index < 0)
@@ -319,12 +340,15 @@ void settings_phone_add(const uint8_t mac[6], const char *name)
     memcpy(s_cur.phones[0].mac, mac, 6U);
     copy_name(s_cur.phones[0].name, sizeof(s_cur.phones[0].name), name);
     settings_mark_dirty();
+    settings_unlock();
 }
 
 void settings_phone_remove(uint8_t idx)
 {
+    settings_lock();
     if (idx >= s_phone_count)
     {
+        settings_unlock();
         return;
     }
     if ((uint8_t)(idx + 1U) < s_phone_count)
@@ -335,6 +359,7 @@ void settings_phone_remove(uint8_t idx)
     --s_phone_count;
     memset(&s_cur.phones[s_phone_count], 0, sizeof(s_cur.phones[0]));
     settings_mark_dirty();
+    settings_unlock();
 }
 
 void settings_debug_dump(void)

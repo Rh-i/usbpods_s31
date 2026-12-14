@@ -9,7 +9,7 @@
 运行：
   python3 user/tools/usbpods_webui/usbpods_webui.py
   python3 user/tools/usbpods_webui/usbpods_webui.py --list
-  python3 user/tools/usbpods_webui/usbpods_webui.py --port /dev/ttyACM1
+  python3 user/tools/usbpods_webui/usbpods_webui.py --port /dev/serial/by-id/usb-USBPods_USBPods_S31_*-if02
   python3 user/tools/usbpods_webui/usbpods_webui.py --demo
 """
 
@@ -43,10 +43,10 @@ LDAC_MODES = ("auto", 330, 660, 990)
 LHDC_MODES = ("auto", 256, 400, 500, 900, 1000)
 LDAC_HZ_MODES = ("auto", 44100, 48000, 88200, 96000)
 LDAC_BITS_MODES = ("auto", 16, 24)
-LHDC_HZ_MODES = ("auto", 44100, 48000, 96000, 192000)
+LHDC_HZ_MODES = ("auto", 44100, 48000, 96000)
 LHDC_BITS_MODES = ("auto", 16, 24)
 TX_MODES = ("auto", 4, 8, 12, 14, 18)
-HOST_RATES = (44100, 48000, 88200, 96000, 176400, 192000)
+HOST_RATES = (44100, 48000, 88200, 96000)
 STATE_LABELS = {
     "idle": "空闲",
     "connecting": "连接中",
@@ -127,6 +127,9 @@ class App:
         self.trace_total = 0
         self.trace_at = 0.0
         self._trace_batch: list[dict] = []
+        # 设备重连/清空后忽略旧请求残留的 TRACE 行，直到下一条
+        # TRACE_BEGIN 到达（固件重启时 seq 会从 0 重新开始）。
+        self._trace_wait_begin = True
         # Diagnostic polling is expensive on the firmware console; allow
         # disabling it for A/B tests and low-overhead operation.  Rates are
         # useful on every firmware; trace is only present on newer builds.
@@ -156,6 +159,11 @@ class App:
         self.auto_host = True
         self.last_usbreq: tuple[int, int] | None = None
         self.last_usbreq_at = 0.0
+        # 连续多次请求主机切换仍不匹配时停止 Pause/Start 重试；主机格式
+        # 追平或目标格式变化后自动复位。避免与固件的 S16→S24 兜底互相打架。
+        self.host_apply_target: tuple[int, int] | None = None
+        self.host_apply_attempts = 0
+        self.host_apply_warned = False
         self.last_rx = time.time()
         self.last_retry = 0.0
         self.vol_sync_until = 0.0
@@ -192,6 +200,24 @@ class App:
         with self.lock:
             self.logs.append({"t": stamp, "text": text})
 
+    def _reset_trace_cache(self) -> None:
+        """Device reboot/reconnect clears firmware trace and restarts seq."""
+        with self.lock:
+            self.trace = []
+            self.trace_total = 0
+            self.trace_at = 0.0
+            self._trace_batch = []
+            self._trace_wait_begin = True
+
+    def _reset_host_apply_state(self) -> None:
+        """New link/session gets a fresh host-format retry budget."""
+        with self.lock:
+            self.host_apply_target = None
+            self.host_apply_attempts = 0
+            self.host_apply_warned = False
+            self.last_usbreq = None
+            self.last_usbreq_at = 0.0
+
     # ------------------------------------------------------------------
     # 串口连接
     # ------------------------------------------------------------------
@@ -208,12 +234,27 @@ class App:
             self.link_state = "offline"
             self.sp = None
             return False
+        try:
+            info = next((p for p in list_port_info()
+                         if p["device"] == self.port or p.get("stable") == self.port), None)
+        except Exception:
+            info = None
+        if info is not None and info.get("role") == "debug":
+            self.link_state = "offline"
+            self.sp = None
+            err = "调试口只用于烧录/日志，不能作为控制台"
+            if getattr(self, "_last_open_error", None) != err:
+                self._last_open_error = err
+                self.log(err)
+            return False
         self.q = queue.Queue()
         self.sp = SerialPort(self.port, self.q)
         if self.sp.open():
             self.link_state = "idle"
             self._last_open_error = None
             self.last_rx = time.time()
+            self._reset_trace_cache()
+            self._reset_host_apply_state()
             self.log(f"串口 {self.port} 已连接（{backend_name()}）")
             for cmd in ("slots", "status", "metrics", "store", "txpower",
                         "btmode", "codec"):
@@ -249,6 +290,16 @@ class App:
                 # The UI may send /dev/ttyACMx.  Keep the stable by-id
                 # path so a later re-enumeration does not strand the server.
                 path = info.get("stable") or path
+            else:
+                # 只允许已发现的串口或平台标准稳定路径，避免任意文件被
+                # 当作串口交给 SerialPort.open()。
+                is_stable = (
+                    (not IS_WINDOWS and path.startswith("/dev/serial/by-id/")
+                     and os.path.exists(path)) or
+                    (IS_WINDOWS and re.fullmatch(r"COM\d+", path, re.I) is not None)
+                )
+                if not is_stable:
+                    return False, f"未找到串口：{path}"
         if self.sp is not None:
             self.sp.close()
             self.sp = None
@@ -286,6 +337,7 @@ class App:
         self.q = queue.Queue()
         self.link_state = "offline"
         self.connected = False
+        self._reset_trace_cache()
         # A bare /dev/ttyACM* path is not stable across re-enumeration
         # (flash/reboot can move the product port from ACM1 to ACM3).
         # Clear it so the retry loop re-discovers the by-id product port.
@@ -431,8 +483,11 @@ class App:
             self.mac = kv.get("mac", "")
             if "codec" in kv:
                 self.codec = kv["codec"]
-            if "vol" in kv:
-                self.volume = _as_int(kv.get("vol"), self.volume)
+            if "volpct" in kv:
+                self.volume = max(0, min(100, _as_int(kv.get("volpct"), self.volume)))
+            elif "vol" in kv:
+                raw = max(0, min(127, _as_int(kv.get("vol"), 64)))
+                self.volume = int(round(raw * 100.0 / 127.0))
             for n, slot in self.slots.items():
                 slot["cur"] = n == self.cur_slot
         if new_state in ("connected", "idle", "disconnecting"):
@@ -443,6 +498,10 @@ class App:
             with self.lock:
                 if not self.slot_manual:
                     self.selected_slot = self.cur_slot or self.selected_slot or 1
+                self.host_apply_target = None
+                self.host_apply_attempts = 0
+                self.host_apply_warned = False
+                self.last_usbreq_at = 0.0
             self._send("slots")
             target = self.selected_slot or self.cur_slot
             if 1 <= target <= SLOT_COUNT:
@@ -555,6 +614,15 @@ class App:
             self.rx_bytes = _as_int(kv.get("rx_bytes"), self.rx_bytes)
             self.rx_pkts = _as_int(kv.get("rx_pkts"), self.rx_pkts)
             self.slot_ready = _as_int(kv.get("slot_ready"), self.slot_ready)
+        if (self.req_rate and self.usb_rate == self.req_rate and
+                self.usb_bits == self.req_bits):
+            # 主机格式已追平：清掉重试计数，后续新的 USBREQ 仍可自动切换。
+            with self.lock:
+                self.last_usbreq = (self.req_rate, self.req_bits)
+                self.last_usbreq_at = time.time()
+                self.host_apply_target = (self.req_rate, self.req_bits)
+                self.host_apply_attempts = 0
+                self.host_apply_warned = False
         if (self.req_rate and self.codec_rate == self.req_rate and
                 (self.codec_bits == self.req_bits or self.codec_bits == 0) and
                 (self.usb_rate != self.req_rate or
@@ -614,23 +682,38 @@ class App:
         """Parse the firmware TRACE lines into a bounded, de-duplicated ring."""
         if text.startswith("TRACE_BEGIN"):
             with self.lock:
+                self._trace_wait_begin = False
                 self.trace_total = _as_int(_kv(text).get("total"), 0)
                 self._trace_batch = []
             return
         if text.startswith("TRACE_END"):
             with self.lock:
-                merged = {int(e["seq"]): e for e in self.trace}
-                for entry in self._trace_batch:
-                    merged[int(entry["seq"])] = entry
+                if self._trace_wait_begin:
+                    return
+                batch = self._trace_batch
+                existing = {int(e["seq"]): e for e in self.trace}
+                incoming = {int(e["seq"]): e for e in batch}
+                if existing and incoming:
+                    incoming_last = max(incoming)
+                    existing_last = max(existing)
+                    # 设备重启/清空后 seq 从 0 重新开始，不能与旧缓存合并，
+                    # 否则旧的高 seq 记录会把新事件挤出 UI 列表。
+                    if (incoming_last < existing_last and
+                            not set(incoming).issubset(set(existing))):
+                        existing = {}
+                existing.update(incoming)
                 # The firmware ring is 64 entries; keeping more than that
                 # makes the UI header report "last N of total" with N > total.
                 limit = self.trace_total if self.trace_total > 0 else 64
-                self.trace = [merged[k] for k in sorted(merged)[-limit:]]
+                self.trace = [existing[k] for k in sorted(existing)[-limit:]]
                 self.trace_at = time.time()
                 self._trace_batch = []
             return
         if not text.startswith("TRACE "):
             return
+        with self.lock:
+            if self._trace_wait_begin:
+                return
         kv = _kv(text[6:])
         try:
             entry = {
@@ -704,11 +787,23 @@ class App:
     def _maybe_apply_host_rate(self, rate: int, bits: int) -> None:
         if rate <= 0:
             return
+        if rate not in HOST_RATES:
+            self.log(f"忽略不支持的主机采样率请求 {rate} Hz")
+            return
         if not self.auto_host:
-            self.log(f"主机需要 {rate // 1000}k/{bits}bit；自动切换已关闭")
+            if self.last_usbreq != (rate, bits):
+                self.last_usbreq = (rate, bits)
+                self.log(f"主机需要 {rate // 1000}k/{bits}bit；自动切换已关闭")
+            return
+        now = time.time()
+        if self.usb_rate == rate and self.usb_bits == bits:
+            self.last_usbreq = (rate, bits)
+            self.last_usbreq_at = now
+            self.host_apply_target = (rate, bits)
+            self.host_apply_attempts = 0
+            self.host_apply_warned = False
             return
         if not IS_LINUX:
-            now = time.time()
             if self.last_usbreq == (rate, bits) and now - self.last_usbreq_at < 10.0:
                 return
             self.last_usbreq = (rate, bits)
@@ -717,15 +812,21 @@ class App:
             self.log(f"Windows：请在 声音设置 → USBPods S31 → 高级 "
                      f"设为 {rate // 1000}k/{fmt}bit")
             return
-        if self.usb_rate == rate and self.usb_bits == bits:
-            self.last_usbreq = (rate, bits)
-            self.last_usbreq_at = time.time()
+        if self.host_apply_target != (rate, bits):
+            self.host_apply_target = (rate, bits)
+            self.host_apply_attempts = 0
+            self.host_apply_warned = False
+        if self.host_apply_attempts >= 3:
+            if not self.host_apply_warned:
+                self.host_apply_warned = True
+                self.log(f"主机未采用 {rate // 1000}k/{bits}bit，停止自动 Pause/Start；"
+                         f"可手动切换主机格式")
             return
-        now = time.time()
         if self.last_usbreq == (rate, bits) and now - self.last_usbreq_at < 10.0:
             return
         self.last_usbreq = (rate, bits)
         self.last_usbreq_at = now
+        self.host_apply_attempts += 1
         threading.Thread(target=self._apply_host_rate, args=(rate, bits),
                          name="web-host-format", daemon=True).start()
 
@@ -758,7 +859,7 @@ class App:
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     self.log(f"PipeWire 节点 {node} 已请求 {fmt}/{rate // 1000}k")
                 if shutil.which("pw-metadata"):
-                    allowed = "[ 44100 48000 88200 96000 176400 192000 ]"
+                    allowed = "[ " + " ".join(str(r) for r in HOST_RATES) + " ]"
                     subprocess.run(["pw-metadata", "-n", "settings", "0",
                                     "clock.allowed-rates", allowed],
                                    timeout=2, check=False,
@@ -866,7 +967,7 @@ class App:
                     self._send("rates")
                     last_rates = now
                 if self.trace_poll and now - last_trace > 2.0:
-                    self._send("trace 48")
+                    self._send("trace 64")
                     last_trace = now
                 if now - last_status > 5.0:
                     self._send("status")
@@ -966,12 +1067,15 @@ class App:
 
     def _action_core(self, body: dict) -> tuple[bool, str]:
         act = str(body.get("action", ""))
+        if (not self.demo and self.sp is None and
+                act not in ("select_port", "set_auto_host", "clear_logs")):
+            return False, "串口未连接 / Serial port is offline"
         try:
             if act == "select_port":
                 return self.select_port(str(body.get("port", "")))
             if act == "refresh":
                 for cmd in ("slots", "status", "metrics", "store", "stats",
-                            "txpower", "btmode", "codec", "rates", "trace 48"):
+                            "txpower", "btmode", "codec", "rates", "trace 64"):
                     self._send(cmd)
                 return True, "已刷新 / Refreshed"
             if act == "select_slot":
@@ -1036,7 +1140,9 @@ class App:
                 with self.lock:
                     self.trace.clear()
                     self.trace_total = 0
+                    self.trace_at = 0.0
                     self._trace_batch = []
+                    self._trace_wait_begin = True
                 return True, "事件记录已清空 / Trace cleared"
             if act == "volume":
                 pct = max(0, min(100, _as_int(body.get("pct"), self.volume)))
@@ -1098,9 +1204,18 @@ class App:
 
     @staticmethod
     def _clean_name(value) -> str:
-        text = str(value or "").strip()
-        text = "".join(ch for ch in text if ch.isprintable())
-        return text[:40]
+        text = "".join(ch for ch in str(value or "").strip() if ch.isprintable())
+        # 固件 PAIR_SLOT_NAME_LEN=32（31 字节 + NUL）；按 UTF-8 字节截断，
+        # 不能把一个中文码点切断，否则槽位名变成非法 UTF-8。
+        out: list[str] = []
+        used = 0
+        for ch in text:
+            size = len(ch.encode("utf-8"))
+            if used + size > 31:
+                break
+            out.append(ch)
+            used += size
+        return "".join(out)
 
     def _action_quality_preset(self, body: dict) -> tuple[bool, str]:
         """Apply the simple-view Auto / High / Stable preset to one slot.
@@ -1125,10 +1240,11 @@ class App:
             commands = [f"slotcfg {slot} {field} auto" for field in fields]
             label = "自动 / Auto"
         else:
-            want = "LHDC" if (current == "LHDC" or "LHDC" in caps) else (
-                "LDAC" if (current == "LDAC" or "LDAC" in caps) else "")
+            want = current if current in ("LHDC", "LDAC") else (
+                "LHDC" if "LHDC" in caps else
+                ("LDAC" if "LDAC" in caps else ""))
             if want == "LHDC":
-                rate, hz, bits = (1000, 192000, 24) if mode == "high" else (500, 48000, 16)
+                rate, hz, bits = (1000, 96000, 24) if mode == "high" else (500, 48000, 16)
                 commands = [
                     f"slotcfg {slot} lhdc {rate}",
                     f"slotcfg {slot} lhdc_hz {hz}",
@@ -1234,17 +1350,17 @@ class App:
             self.slot_cfg = {
                 "codec_dis": 8, "codecs": "LHDC,AAC-ELD,AAC,SBC",
                 "ldac": "auto", "ldac_hz": "auto", "ldac_bits": "auto",
-                "lhdc": 1000, "lhdc_hz": 192000, "lhdc_bits": 24,
+                "lhdc": 1000, "lhdc_hz": 96000, "lhdc_bits": 24,
                 "tx": 18,
             }
             self.slot_cfg_slot = 3
-            self.usb_rate = 192000
+            self.usb_rate = 96000
             self.usb_bits = 24
             self.usb_ch = 2
-            self.codec_rate = 192000
+            self.codec_rate = 96000
             self.codec_bits = 24
             self.kbps = 1000
-            self.req_rate = 192000
+            self.req_rate = 96000
             self.req_bits = 24
             self.slot_ready = 2
             self.mem = {"int_used": 243848, "int_total": 298151,
@@ -1267,9 +1383,9 @@ class App:
                           "enc_max_us": 4300, "enc_over4_5": 12,
                           "enc_over5": 0, "pktq": 3}
             self.trace = [
-                {"seq": 1, "t": 18004, "ev": "USB_ALT", "a": 1, "b": 24, "c": 192000},
+                {"seq": 1, "t": 18004, "ev": "USB_ALT", "a": 1, "b": 24, "c": 96000},
                 {"seq": 2, "t": 18005, "ev": "AVDTP_START_OK", "a": 5, "b": 0, "c": 0},
-                {"seq": 3, "t": 18006, "ev": "PUMP_START", "a": 0, "b": 192000, "c": 0},
+                {"seq": 3, "t": 18006, "ev": "PUMP_START", "a": 0, "b": 96000, "c": 0},
                 {"seq": 4, "t": 18401, "ev": "ENC_OVER_BUDGET", "a": 24, "b": 4632, "c": 626},
                 {"seq": 5, "t": 19006, "ev": "HEARTBEAT", "a": 2, "b": 200, "c": 0},
             ]
@@ -1287,7 +1403,7 @@ class App:
             time.sleep(1.0)
             tick += 1
             with self.lock:
-                base = 63 if self.codec_rate >= 192000 else 32
+                base = 32
                 self.cpu0 = base + (tick % 5) - 2
                 self.cpu1 = 27 + (tick % 3) - 1
                 if self.connected and self.stream:
@@ -1592,6 +1708,10 @@ def main(argv: list[str]) -> int:
         return 1
 
     app = App(args.port, demo=args.demo)
+    if args.listen not in ("127.0.0.1", "localhost", "::1"):
+        print("警告：--listen 非本机地址时页面/只读 API 无访问控制，"
+              "任何能访问该端口的客户端都可获取令牌并操作设备；仅用于可信局域网。",
+              file=sys.stderr)
     html = load_index_html().replace("{{TOKEN}}", app.token)
     html = html.replace("{{VERSION}}", VERSION)
 

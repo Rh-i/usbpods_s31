@@ -10,7 +10,7 @@
 
 用法：
   python3 user/tools/usbpods_tui/usbpods_tui.py
-  python3 user/tools/usbpods_tui/usbpods_tui.py --port /dev/ttyACM1
+  python3 user/tools/usbpods_tui/usbpods_tui.py --port /dev/serial/by-id/usb-USBPods_USBPods_S31_*-if02
   python3 user/tools/usbpods_tui/usbpods_tui.py --list
 """
 
@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 try:
@@ -51,14 +52,22 @@ STATE_LABELS = {
     "offline": "串口离线",
 }
 
+def _khz(rate: int) -> str:
+    rate = int(rate)
+    if rate <= 0:
+        return "--"
+    return f"{rate / 1000:.1f}k".replace(".0k", "k")
+
+
 CODEC_ORDER = ("LDAC", "LHDC", "AAC-ELD", "AAC", "SBC")
 LDAC_MODES = ("auto", 330, 660, 990)
 LHDC_MODES = ("auto", 256, 400, 500, 900, 1000)
-LDAC_HZ_MODES = ("auto", 48000, 96000)
+LDAC_HZ_MODES = ("auto", 44100, 48000, 88200, 96000)
 LDAC_BITS_MODES = ("auto", 16, 24)
-LHDC_HZ_MODES = ("auto", 44100, 48000, 96000, 192000)
+LHDC_HZ_MODES = ("auto", 44100, 48000, 96000)
 LHDC_BITS_MODES = ("auto", 16, 24)
 TX_MODES = ("auto", 4, 8, 12, 14, 18)
+HOST_RATES = (44100, 48000, 88200, 96000)
 
 
 # --------------------------------------------------------------------------
@@ -122,18 +131,30 @@ class App:
         self.nvs = {"used": 0, "free": 0, "total": 0}
         self.last_usbreq: tuple[int, int] | None = None
         self.last_usbreq_at = 0.0
+        # 主机格式连续切换失败时停止反复 Pause/Start，避免和固件位深兜底冲突。
+        self.host_apply_target: tuple[int, int] | None = None
+        self.host_apply_attempts = 0
+        self.host_apply_warned = False
 
     # ---- 串口 ----
     def connect(self) -> bool:
         if self.sp.open():
-            self.log(f"串口 {self.port} 已连接")
+            self.link_state = "idle"
+            self.connected = False
+            self.host_apply_target = None
+            self.host_apply_attempts = 0
+            self.host_apply_warned = False
+            self.last_usbreq_at = 0.0
             self.last_rx = time.time()
+            self.log(f"串口 {self.port} 已连接")
             self.send("slots")
             self.send("status")
             self.send("metrics")
             self.send("store")
             self.send("txpower")
             self.send("btmode")
+            if 1 <= self.slot_sel <= SLOT_COUNT:
+                self.send(f"slotcfg {self.slot_sel}")
             return True
         self.log(f"打开串口失败：{self.sp.error}")
         return False
@@ -144,10 +165,14 @@ class App:
             self.disconnected()
 
     def disconnected(self) -> None:
-        self.sp.close()
+        if self.sp is not None:
+            self.sp.close()
         # 丢弃旧 reader 线程可能延迟投递的 None，避免它关掉新端口。
         self.q = queue.Queue()
         self.link_state = "offline"
+        self.connected = False
+        if self.port.startswith("/dev/ttyACM"):
+            self.port = ""
         self.log("串口断开，自动重试…")
 
     def log(self, text: str) -> None:
@@ -256,7 +281,11 @@ class App:
         if "codec" in kv:
             self.codec = kv["codec"]
         try:
-            self.volume = int(kv.get("vol", str(self.volume)))
+            if "volpct" in kv:
+                self.volume = max(0, min(100, int(kv["volpct"])))
+            elif "vol" in kv:
+                raw = max(0, min(127, int(kv["vol"])))
+                self.volume = int(round(raw * 100.0 / 127.0))
         except ValueError:
             pass
         for n, slot in self.slots.items():
@@ -265,6 +294,10 @@ class App:
             self.log(f"{self.state_label()}  槽位 {self.cur_slot or '-'}  "
                      f"{self.codec_label()}")
         if new_state == "connected":
+            self.host_apply_target = None
+            self.host_apply_attempts = 0
+            self.host_apply_warned = False
+            self.last_usbreq_at = 0.0
             self.send("slots")
             target = self.slot_sel if self.focus == "settings" else (self.cur_slot or self.slot_sel)
             if 1 <= target <= SLOT_COUNT:
@@ -369,6 +402,13 @@ class App:
             self.sbc_bp = int(kv.get("sbc_bp", "0"))
             self.req_rate = int(kv.get("req_rate", "0"))
             self.req_bits = int(kv.get("req_bits", "0"))
+            if (self.req_rate and self.usb_rate == self.req_rate and
+                    self.usb_bits == self.req_bits):
+                self.last_usbreq = (self.req_rate, self.req_bits)
+                self.last_usbreq_at = time.time()
+                self.host_apply_target = (self.req_rate, self.req_bits)
+                self.host_apply_attempts = 0
+                self.host_apply_warned = False
             if (self.req_rate and self.codec_rate == self.req_rate and
                     (self.codec_bits == self.req_bits or self.codec_bits == 0) and
                     (self.usb_rate != self.req_rate or
@@ -408,6 +448,9 @@ class App:
         now = time.time()
         if rate <= 0:
             return
+        if rate not in HOST_RATES:
+            self.log(f"忽略不支持的主机采样率请求 {rate} Hz")
+            return
         if not IS_LINUX:
             if self.last_usbreq == (rate, bits) and now - self.last_usbreq_at < 10.0:
                 return
@@ -416,7 +459,7 @@ class App:
             fmt = "16" if bits == 16 else "24"
             self.log(
                 f"Windows：请在 声音设置 → USBPods S31 → 高级 "
-                f"设为 {rate // 1000}k/{fmt}bit"
+                f"设为 {_khz(rate)}/{fmt}bit"
             )
             return
         # 主机已经是目标格式时不要再 Pause/Start：每次编码连接都会
@@ -424,15 +467,34 @@ class App:
         if self.usb_rate == rate and self.usb_bits == bits:
             self.last_usbreq = (rate, bits)
             self.last_usbreq_at = now
+            self.host_apply_target = (rate, bits)
+            self.host_apply_attempts = 0
+            self.host_apply_warned = False
+            return
+        if self.host_apply_target != (rate, bits):
+            self.host_apply_target = (rate, bits)
+            self.host_apply_attempts = 0
+            self.host_apply_warned = False
+        if self.host_apply_attempts >= 3:
+            if not self.host_apply_warned:
+                self.host_apply_warned = True
+                self.log(f"主机未采用 {_khz(rate)}/{bits}bit，停止自动切换；可手动设置")
             return
         if self.last_usbreq == (rate, bits) and now - self.last_usbreq_at < 10.0:
             return
         self.last_usbreq = (rate, bits)
         self.last_usbreq_at = now
-        self.log(f"耳机需要 USB {rate // 1000}k/{bits}bit，请求电脑重采样")
-        # S31 不转换；主机 PipeWire 负责重采样和位深选择。
-        # PW 的 adapter 节点支持 node.param.Props: audio.format/audio.rate。
+        self.host_apply_attempts += 1
+        self.log(f"耳机需要 USB {_khz(rate)}/{bits}bit，请求电脑重采样")
+        # 主机 PipeWire 负责采样率/位深切换；固件只对同采样率 16-bit
+        # 主机 PCM 做位深左对齐扩展兜底。子进程放到后台线程，避免 curses
+        # 主循环在 pw-dump/pw-cli 超时（最长数秒）期间卡住按键和刷新。
         fmt = "S16LE" if bits == 16 else "S24LE"
+        threading.Thread(target=self._apply_host_rate_cmds,
+                         args=(rate, bits, fmt),
+                         name="tui-host-format", daemon=True).start()
+
+    def _apply_host_rate_cmds(self, rate: int, bits: int, fmt: str) -> None:
         node = self._usbpods_node_id()
         if node is not None and shutil.which("pw-cli"):
             payload = ('{ "params": [ "audio.format", "%s", "audio.rate", %d ] }'
@@ -441,7 +503,7 @@ class App:
                 subprocess.run(["pw-cli", "set-param", str(node), "Props", payload],
                                timeout=2, check=False,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                self.log(f"PipeWire 节点 {node} 已请求 {fmt}/{rate // 1000}k")
+                self.log(f"PipeWire 节点 {node} 已请求 {fmt}/{_khz(rate)}")
                 # 只改 node.param.Props 时，已经打开的流可能停留在旧 alt，
                 # 甚至进入 ALSA XRUN；Pause→Start 强制节点重新协商格式。
                 try:
@@ -456,8 +518,8 @@ class App:
                     pass
             except (OSError, subprocess.SubprocessError) as exc:
                 self.log(f"pw-cli 设置失败：{exc}")
-        if shutil.which("pw-metadata"):
-            allowed = "[ 44100 48000 88200 96000 176400 192000 ]"
+        if node is not None and shutil.which("pw-metadata"):
+            allowed = "[ " + " ".join(str(r) for r in HOST_RATES) + " ]"
             try:
                 subprocess.run(["pw-metadata", "-n", "settings", "0",
                                 "clock.allowed-rates", allowed],
@@ -467,7 +529,7 @@ class App:
                                 "clock.force-rate", str(rate)],
                                timeout=2, check=False,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                self.log(f"PipeWire 已切到 {rate // 1000}k（主机重采样）")
+                self.log(f"PipeWire 已切到 {_khz(rate)}（主机重采样）")
             except (OSError, subprocess.SubprocessError) as exc:
                 self.log(f"PipeWire 切换失败：{exc}")
 
@@ -634,12 +696,24 @@ class App:
         self.pending_confirm = "forget"
         self.log(f"按 y 确认忘记槽位 {self.slot_sel}")
 
+    @staticmethod
+    def _truncate_utf8(text: str, max_bytes: int = 31) -> str:
+        out: list[str] = []
+        used = 0
+        for ch in text:
+            size = len(ch.encode("utf-8"))
+            if used + size > max_bytes:
+                break
+            out.append(ch)
+            used += size
+        return "".join(out)
+
     def rename(self, stdscr) -> None:
         slot = self.selected_slot()
         if not slot["used"]:
             self.log(f"槽位 {self.slot_sel} 为空")
             return
-        name = self.prompt(stdscr, f"槽位 {self.slot_sel} 新名称：")
+        name = self._truncate_utf8(self.prompt(stdscr, f"槽位 {self.slot_sel} 新名称："))
         if name:
             self.send(f"rename {self.slot_sel} {name}")
             self.log(f"槽位 {self.slot_sel} 改名为 {name}")
@@ -771,10 +845,10 @@ class App:
             self.log(f"正在读取槽位 {self.slot_sel} 配置…")
             self.send(f"slotcfg {self.slot_sel}")
             return
-        # LHDC 的 96k/192k profile 只有 24-bit：UI 直接跳过无效组合。
+        # LHDC 的 96k profile 只有 24-bit：UI 直接跳过无效组合。
         if key == "lhdc_hz" and self.slot_cfg.get("lhdc_bits") == 16:
-            modes = tuple(m for m in modes if m not in (96000, 192000))
-        elif key == "lhdc_bits" and self.slot_cfg.get("lhdc_hz") in (96000, 192000):
+            modes = tuple(m for m in modes if m != 96000)
+        elif key == "lhdc_bits" and self.slot_cfg.get("lhdc_hz") == 96000:
             modes = tuple(m for m in modes if m != 16)
         current = self.slot_cfg.get(key, "auto")
         try:
@@ -786,12 +860,12 @@ class App:
         arg = "auto" if mode == "auto" else str(mode)
         self.send(f"slotcfg {self.slot_sel} {key} {arg}")
         self.refresh_codecs_at = time.time() + 0.4
-        if key == "lhdc_hz" and mode == 192000 and \
+        if key == "lhdc_hz" and mode == 96000 and \
                 self.slot_cfg.get("lhdc_bits") == 16:
-            self.log("LHDC 192k 固定 24-bit；固件会覆盖 16-bit 设置")
+            self.log("LHDC 96k 固定 24-bit；固件会覆盖 16-bit 设置")
         elif key == "lhdc_bits" and mode == 16 and \
-                self.slot_cfg.get("lhdc_hz") == 192000:
-            self.log("LHDC 192k 固定 24-bit；固件会覆盖 16-bit 设置")
+                self.slot_cfg.get("lhdc_hz") == 96000:
+            self.log("LHDC 96k 固定 24-bit；固件会覆盖 16-bit 设置")
         label = "采样率" if key.endswith("_hz") else "位深"
         if key.startswith("ldac"):
             codec = "LDAC"
@@ -878,14 +952,14 @@ class App:
         stdscr.addstr(1, 0, fit(line1, w - 1), curses.A_BOLD)
 
         usb = ("--" if self.usb_rate == 0
-               else f"{self.usb_rate // 1000}k/{self.usb_bits}bit/{self.usb_ch}ch")
+               else f"{_khz(self.usb_rate)}/{self.usb_bits}bit/{self.usb_ch}ch")
         cr = ("--" if self.codec_rate == 0
-              else f"{self.codec_rate // 1000}k/{self.codec_bits or '?'}bit")
+              else f"{_khz(self.codec_rate)}/{self.codec_bits or '?'}bit")
         tx = "自动" if self.tx_mode == "auto" else f"{self.tx_mode}dBm"
         wait = ""
         if self.req_rate and (self.usb_rate != self.req_rate or
                               self.usb_bits != self.req_bits):
-            wait = f"  等PC {self.req_rate // 1000}k/{self.req_bits}bit"
+            wait = f"  等PC {_khz(self.req_rate)}/{self.req_bits}bit"
         stream_rate = (f"SBC bitpool {self.sbc_bp}" if self.codec == "SBC"
                        else f"{self.kbps}kbps")
         line2 = (f"USB {usb} → 编码 {cr}  流 {stream_rate}  "
@@ -1136,7 +1210,7 @@ class App:
             self._sync_host_volume(self.volume, force=True)
             self.log(f"音量 {self.volume}%")
         elif ch == "b":
-            self.log("核心已统一：BTstack CPU0 / 编码 CPU1，无需切换")
+            self.log("核心已统一：Controller/BTstack/编码在 CPU1，USB/控制台在 CPU0，无需切换")
         elif ch == "g":
             self.connect_slot()
         elif ch == "s":
@@ -1209,22 +1283,26 @@ class App:
                 self.disconnected()
             if self.link_state == "offline" and now - self.last_retry > 2.0:
                 self.last_retry = now
-                self.port = discover_port() or self.port
-                self.sp = SerialPort(self.port, self.q)
-                self.connect()
+                if self.sp is not None:
+                    self.sp.close()
+                self.port = discover_port() or ""
+                if self.port:
+                    self.sp = SerialPort(self.port, self.q)
+                    self.connect()
 
             self._poll_host_volume()
-            if now - last_metrics > 2.0:
+            online = self.link_state != "offline" and self.sp is not None
+            if online and now - last_metrics > 2.0:
                 self.send("metrics")
                 last_metrics = now
-            if now - last_status > 5.0:
+            if online and now - last_status > 5.0:
                 self.send("status")
                 last_status = now
-            if now - last_slots > 15.0:
+            if online and now - last_slots > 15.0:
                 self.send("slots")
                 self.send("store")
                 last_slots = now
-            if self.refresh_codecs_at and now >= self.refresh_codecs_at:
+            if online and self.refresh_codecs_at and now >= self.refresh_codecs_at:
                 self.refresh_codecs_at = 0.0
                 self.send(f"slotcfg {self.slot_sel}")
 
@@ -1278,6 +1356,12 @@ def main(argv: list[str]) -> int:
     if not IS_WINDOWS and not os.path.exists(port):
         print(f"串口不存在：{port}", file=sys.stderr)
         return 1
+    real = os.path.realpath(port) if not IS_WINDOWS else port
+    for dev, ids, desc in list_ports():
+        same = (dev == port or (not IS_WINDOWS and os.path.realpath(dev) == real))
+        if same and (ids == "303a:1001" or "调试口" in desc):
+            print("调试口只用于烧录/日志，不能作为 USBPods 控制台", file=sys.stderr)
+            return 1
 
     app = App(port)
     try:

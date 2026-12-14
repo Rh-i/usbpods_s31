@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 #[allow(unused_imports)]
 use alloc::vec;
 use super::cirbuf::*;
@@ -31,9 +30,8 @@ fn copybox<T: Copy>(v: T, count: usize) -> Box<[T]> {
 }
 
 const MAX_QUEUE_FRAMES: usize = 4;
-const MAX_ENC_FRAME_SAMPLE: usize = 960;
+const MAX_ENC_FRAME_SAMPLE: usize = 480;
 type SampleFrequency = u32;
-const LHDC_ENC_IN_SR_192000HZ: SampleFrequency = 192000;
 const LHDC_ENC_IN_SR_96000HZ: SampleFrequency = 96000;
 const LHDC_ENC_IN_SR_48000HZ: SampleFrequency = 48000;
 const LHDC_ENC_IN_SR_44100HZ: SampleFrequency = 44100;
@@ -41,7 +39,6 @@ type SampleFormat = u32;
 const LHDC_ENC_IN_SMPL_FMT_S24: SampleFormat = 24;
 const LHDC_ENC_IN_SMPL_FMT_S16: SampleFormat = 16;
 type SampleFrame = u32;
-const LHDC_ENC_IN_SAMPLE_FRAME_5MS_192000KHZ: SampleFrame = 960;
 const LHDC_ENC_IN_SAMPLE_FRAME_5MS_96000KHZ: SampleFrame = 480;
 const LHDC_ENC_IN_SAMPLE_FRAME_5MS_48000KHZ: SampleFrame = 240;
 const LHDC_ENC_IN_SAMPLE_FRAME_5MS_44100KHZ: SampleFrame = 240;
@@ -123,7 +120,7 @@ impl Parameters {
             error!("Invalid version ({version})!");
             return Err(Error::InvalidVersion(version));
         }
-        let mut lhdc_enc = Context::new(ch_num, 192000, 50, LHDC_ENC_MODE_OPTION_0)?;
+        let mut lhdc_enc = Context::new(ch_num, 96000, 50, LHDC_ENC_MODE_OPTION_0)?;
         lhdc_enc.set_version(version as usize)?;
         let last_bitrate = g_bitrate_table_44k[LHDC_ENC_IN_QUALITY_LOW as usize] as u32;
 
@@ -183,12 +180,6 @@ fn lhdcv5_encoder_cal_frame_size_and_frames_in_packet(handle: &mut Parameters) -
             }
             96000 => {
                 if handle.samples_per_frame != LHDC_ENC_IN_SAMPLE_FRAME_5MS_96000KHZ {
-                    error!("Invalid samples per frame ({})!", handle.samples_per_frame);
-                    return LHDC_ENC_IN_FRET_CODEC_NOT_READY;
-                }
-            }
-            192000 => {
-                if handle.samples_per_frame != LHDC_ENC_IN_SAMPLE_FRAME_5MS_192000KHZ {
                     error!("Invalid samples per frame ({})!", handle.samples_per_frame);
                     return LHDC_ENC_IN_FRET_CODEC_NOT_READY;
                 }
@@ -278,6 +269,7 @@ fn read_i32_bits(input: &mut &[u8], bytes: usize) -> i32 {
     i32::from_le_bytes(raw) << smear >> smear
 }
 
+#[link_section = ".iram1.lhdc"]
 fn lhdcv5_encoder_deinterleave24(mut in_0: &[u8], out: &mut [i32], out_samples: usize) {
     let left: usize = 0;
     let right: usize = out_samples;
@@ -293,9 +285,9 @@ fn lhdcv5_encoder_deinterleave24(mut in_0: &[u8], out: &mut [i32], out_samples: 
     }
 }
 
-/* 16-bit 输入也必须放 IRAM：192k 时每帧去交织 1920 个样本，放在 flash
-   会和 USB/控制台任务抢 I-cache；实测 CPU0 会从 ~68% 涨到 100%，
-   slot 队列持续丢样，听感变成短音/底噪/时间轴变快。 */
+/* 去交织与编码入口/FFI 入口放回 IRAM：96k/24 每帧去交织 960 个交错样本，
+   从 flash 执行会与 USB/控制台任务争抢 I-cache。 */
+#[link_section = ".iram1.lhdc"]
 fn lhdcv5_encoder_deinterleave16(mut in_0: &[u8], out: &mut [i32], out_samples: usize) {
     let left: usize = 0;
     let right: usize = out_samples;
@@ -332,7 +324,6 @@ impl Parameters {
         if sampling_freq != LHDC_ENC_IN_SR_44100HZ
             && sampling_freq != LHDC_ENC_IN_SR_48000HZ
             && sampling_freq != LHDC_ENC_IN_SR_96000HZ
-            && sampling_freq != LHDC_ENC_IN_SR_192000HZ
         {
             error!("Invalid sampling frequency ({sampling_freq})");
             return Err(Error::InvalidInputParam);
@@ -381,7 +372,6 @@ impl Parameters {
         self.bitrate_table = match sampling_freq {
             44100 => &g_bitrate_table_44k,
             96000 => &g_bitrate_table_96k,
-            192000 => &g_bitrate_table_192k,
             _ => &g_bitrate_table_48k,
         };
         self.quality_status = bitrate_inx;
@@ -436,12 +426,6 @@ impl Parameters {
                 }
                 96000 => {
                     if self.samples_per_frame != LHDC_ENC_IN_SAMPLE_FRAME_5MS_96000KHZ {
-                        error!("Invalid samples per frame ({})!", self.samples_per_frame);
-                        return Err(Error::CodecNotReady);
-                    }
-                }
-                192000 => {
-                    if self.samples_per_frame != LHDC_ENC_IN_SAMPLE_FRAME_5MS_192000KHZ {
                         error!("Invalid samples per frame ({})!", self.samples_per_frame);
                         return Err(Error::CodecNotReady);
                     }
@@ -602,12 +586,6 @@ pub fn lhdcv5_encoder_get_frame_len(lhdc: &Parameters) -> Result<u32> {
                     return Err(Error::CodecNotReady);
                 }
             }
-            192000 => {
-                if lhdc.samples_per_frame != LHDC_ENC_IN_SAMPLE_FRAME_5MS_192000KHZ {
-                    error!("Invalid samples per frame ({})!", lhdc.samples_per_frame);
-                    return Err(Error::CodecNotReady);
-                }
-            }
             _ => {
                 error!("Invalid sample rate ({})!", lhdc.sample_rate);
                 return Err(Error::CodecNotReady);
@@ -620,6 +598,7 @@ pub fn lhdcv5_encoder_get_frame_len(lhdc: &Parameters) -> Result<u32> {
     Ok(lhdc.samples_per_frame)
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdcv5_encoder_encode(
     lhdc: &mut Parameters,
     in_0: &[u8],
@@ -654,12 +633,6 @@ pub fn lhdcv5_encoder_encode(
             }
             96000 => {
                 if samples_per_frame != LHDC_ENC_IN_SAMPLE_FRAME_5MS_96000KHZ {
-                    error!("Invalid samples per frame ({samples_per_frame})!");
-                    return Err(Error::CodecNotReady);
-                }
-            }
-            192000 => {
-                if samples_per_frame != LHDC_ENC_IN_SAMPLE_FRAME_5MS_192000KHZ {
                     error!("Invalid samples per frame ({samples_per_frame})!");
                     return Err(Error::CodecNotReady);
                 }
@@ -770,4 +743,21 @@ pub fn lhdcv5_encoder_encode(
         lhdc.host_mtu_size, *written_bytes, *out_frames,
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parameters_reject_192k_and_accept_96k() {
+        let mut p = Parameters::new(LHDC_ENC_IN_VERSION_1).unwrap();
+        assert!(matches!(
+            p.init(192000, 24, 7, 50, 656, 10),
+            Err(Error::InvalidInputParam)
+        ));
+        assert!(p.init(96000, 24, 7, 50, 656, 10).is_ok());
+        assert_eq!(p.samples_per_frame, LHDC_ENC_IN_SAMPLE_FRAME_5MS_96000KHZ);
+        assert_eq!(p.input_cbuf.empty_len(), MAX_QUEUE_FRAMES * MAX_ENC_FRAME_SAMPLE * 2);
+    }
 }

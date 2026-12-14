@@ -1,5 +1,4 @@
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 #[allow(unused_imports)]
 use alloc::vec;
 /*
@@ -435,62 +434,12 @@ fn kf_work_240(f_out: &mut [Complex], f: &[Complex], st: &mut State) {
     }
 }
 
-fn kf_work_480(f_out: &mut [Complex], f: &[Complex], st: &mut State) {
-    let mut counter_0: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut counter_1: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut counter_2: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut counter_3: core::ffi::c_int = 0 as core::ffi::c_int;
-    debug_assert!(f.len() >= 480 && f_out.len() >= 480);
-    for i in 0..96 {
-        let f_tmp = unsafe { f.get_unchecked(FREQUENCY_OFFSET_480[i] as usize..) };
-        unsafe {
-            *f_out.get_unchecked_mut(i * 5) = *f_tmp.get_unchecked(0);
-            *f_out.get_unchecked_mut(i * 5 + 1) = *f_tmp.get_unchecked(96);
-            *f_out.get_unchecked_mut(i * 5 + 2) = *f_tmp.get_unchecked(192);
-            *f_out.get_unchecked_mut(i * 5 + 3) = *f_tmp.get_unchecked(288);
-            *f_out.get_unchecked_mut(i * 5 + 4) = *f_tmp.get_unchecked(384);
-        }
-        kf_bfly5(
-            unsafe { f_out.get_unchecked_mut((i + 1) * 5 - 5..(i + 1) * 5) },
-            96,
-            st,
-            1,
-        );
-        counter_0 += 1;
-        if counter_0 == 3 as core::ffi::c_int {
-            kf_bfly3(&mut f_out[(i + 1) * 5 - 15..], 32, st, 5);
-            counter_1 += 1;
-            counter_0 = 0 as core::ffi::c_int;
-        }
-        if counter_1 == 2 as core::ffi::c_int {
-            kf_bfly2(&mut f_out[(i + 1) * 5 - 30..], 16, st, 15);
-            counter_2 += 1;
-            counter_1 = 0 as core::ffi::c_int;
-        }
-        if counter_2 == 4 as core::ffi::c_int {
-            kf_bfly4(&mut f_out[(i + 1) * 5 - 120..], 4, st, 30);
-            counter_3 += 1;
-            counter_2 = 0 as core::ffi::c_int;
-        }
-        if counter_3 == 4 as core::ffi::c_int {
-            kf_bfly4(&mut f_out[(i + 1) * 5 - 480..], 1, st, 120);
-        }
-    }
-}
-
 static FREQUENCY_OFFSET_120: [u8; 24] =
     [0, 8, 16, 4, 12, 20, 1, 9, 17, 5, 13, 21, 2, 10, 18, 6, 14, 22, 3, 11, 19, 7, 15, 23];
 
 static FREQUENCY_OFFSET_240: [u8; 48] = [
     0, 16, 32, 4, 20, 36, 8, 24, 40, 12, 28, 44, 1, 17, 33, 5, 21, 37, 9, 25, 41, 13, 29, 45, 2,
     18, 34, 6, 22, 38, 10, 26, 42, 14, 30, 46, 3, 19, 35, 7, 23, 39, 11, 27, 43, 15, 31, 47,
-];
-
-static FREQUENCY_OFFSET_480: [u8; 96] = [
-    0, 32, 64, 16, 48, 80, 4, 36, 68, 20, 52, 84, 8, 40, 72, 24, 56, 88, 12, 44, 76, 28, 60, 92, 1,
-    33, 65, 17, 49, 81, 5, 37, 69, 21, 53, 85, 9, 41, 73, 25, 57, 89, 13, 45, 77, 29, 61, 93, 2,
-    34, 66, 18, 50, 82, 6, 38, 70, 22, 54, 86, 10, 42, 74, 26, 58, 90, 14, 46, 78, 30, 62, 94, 3,
-    35, 67, 19, 51, 83, 7, 39, 71, 23, 55, 87, 11, 43, 75, 27, 59, 91, 15, 47, 79, 31, 63, 95,
 ];
 
 fn kf_factor(mut n: i32, facbuf: &mut [i32]) {
@@ -532,9 +481,6 @@ pub fn lhdc_fft(cfg: &mut State, f_in: &[Complex], f_out: &mut [Complex]) {
         }
         240 => {
             kf_work_240(f_out, f_in, cfg);
-        }
-        480 => {
-            kf_work_480(f_out, f_in, cfg);
         }
         _ => {}
     };

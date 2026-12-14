@@ -101,6 +101,7 @@ void codec_aaceld_reset_rtp_clock(void);
 bool codec_lhdc_matches(uint32_t vendor_id, uint16_t codec_id);
 void codec_lhdc_note_capability(bool present, const uint8_t *caps11, uint8_t remote_seid);
 void codec_lhdc_on_configuration(const uint8_t *packet);
+void codec_lhdc_on_media_open(void);  /* 真实 MTU 已知，必要时重配打包预算 */
 int  codec_lhdc_live_kbps(void);      /* encoder's current rate, 0 = not running */
 void codec_lhdc_get_encode_stats(uint32_t *calls, uint32_t *avg_us,
                                  uint32_t *max_us, uint32_t *over_4500,
@@ -109,6 +110,8 @@ int  codec_lhdc_setting_kbps(void);   /* effective persisted choice */
 int  codec_lhdc_setting_mode_kbps(void); /* 0 = auto, else 256/400/500/900 */
 void codec_lhdc_request_rate(uint8_t r);  /* 1/2/3 = 256/400/500 — live via tick */
 void codec_lhdc_tick(void);           /* pump tick: apply a requested bitrate */
-void codec_lhdc_bench(uint32_t rate, uint8_t bits, uint8_t bitrate_inx);
+bool codec_lhdc_bench(uint32_t rate, uint8_t bits, uint8_t bitrate_inx);
+void codec_lhdc_lock_init(void);
+void codec_ldac_lock_init(void);
 
 #endif /* USBPODS_CODEC_H */

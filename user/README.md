@@ -8,7 +8,7 @@ user/
 ├── components/           BTstack、FDK-AAC、LDAC、LHDC 的 IDF 包装
 ├── src/                  bsp/service/device/console/tasks/algorithm
 ├── third_party/          BTstack、FDK-AAC、ldacBT 子模块与 lhdcv5
-├── docs/                 布局、开发环境、测试、路线图、引脚图
+├── docs/                 布局、开发环境、测试、路线图、引脚图、代码审查
 ├── tools/                WebUI、curses TUI、环境脚本、udev 规则、板型检测
 ├── config/hw_profile.json  本机检测到的板型（被 .gitignore 忽略）
 └── TODO.md               副机设计笔记
@@ -39,4 +39,4 @@ python3 user/tools/usbpods_tui/usbpods_tui.py
 python3 user/tools/hw_detect.py --profile N16R32
 ```
 
-更详细的目录说明见 [docs/layout.md](docs/layout.md)，开发环境与权限见 [docs/development.md](docs/development.md)。
+更详细的目录说明见 [docs/layout.md](docs/layout.md)，开发环境与权限见 [docs/development.md](docs/development.md)，硬件方案与引脚见 [docs/companion-board-plan.md](docs/companion-board-plan.md) / [docs/pinout.html](docs/pinout.html)，代码审查与待办见 [docs/review.md](docs/review.md)。

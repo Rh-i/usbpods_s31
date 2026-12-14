@@ -64,8 +64,6 @@ static uint32_t auto_bitrate_adjust_table_lhdcv5_48k[] = {160, 192, 256,
                                                           320, 400, ABR_MAX_STAGE_BITRATE};
 static uint32_t auto_bitrate_adjust_table_lhdcv5_96k[] = {256, 320, 400,
                                                           400, 400, ABR_MAX_STAGE_BITRATE};
-static uint32_t auto_bitrate_adjust_table_lhdcv5_192k[] = {256, 320, 400,
-                                                           400, 400, ABR_MAX_STAGE_BITRATE};
 
 #define LHDC_44K_BITRATE_ELEMENTS_SIZE \
   (sizeof(auto_bitrate_adjust_table_lhdcv5_44k) / sizeof(uint32_t))
@@ -73,8 +71,6 @@ static uint32_t auto_bitrate_adjust_table_lhdcv5_192k[] = {256, 320, 400,
   (sizeof(auto_bitrate_adjust_table_lhdcv5_48k) / sizeof(uint32_t))
 #define LHDC_96K_BITRATE_ELEMENTS_SIZE \
   (sizeof(auto_bitrate_adjust_table_lhdcv5_96k) / sizeof(uint32_t))
-#define LHDC_192K_BITRATE_ELEMENTS_SIZE \
-  (sizeof(auto_bitrate_adjust_table_lhdcv5_192k) / sizeof(uint32_t))
 /*******************************************************************************/
 
 static const char* rate_to_string(uint32_t q) {
@@ -626,7 +622,7 @@ int32_t lhdcv5BT_init_encoder(HANDLE_LHDC_BT handle, uint32_t sampling_freq,
   }
 
   if ((sampling_freq != LHDC_SR_44100HZ) && (sampling_freq != LHDC_SR_48000HZ) &&
-      (sampling_freq != LHDC_SR_96000HZ) && (sampling_freq != LHDC_SR_192000HZ)) {
+      (sampling_freq != LHDC_SR_96000HZ)) {
     ALOGE("%s: Invalid sampling frequency (%u)!", __func__, sampling_freq);
     return LHDC_FRET_INVALID_INPUT_PARAM;
   }
@@ -665,10 +661,6 @@ int32_t lhdcv5BT_init_encoder(HANDLE_LHDC_BT handle, uint32_t sampling_freq,
       handle_abr.abr_table = &(auto_bitrate_adjust_table_lhdcv5_96k[0]);
       handle_abr.gABR_table_size = LHDC_96K_BITRATE_ELEMENTS_SIZE;
       handle_abr.gABR_table_index = LHDC_96K_BITRATE_ELEMENTS_SIZE - 1;
-    } else if (sampling_freq == LHDC_SR_192000HZ) {
-      handle_abr.abr_table = &(auto_bitrate_adjust_table_lhdcv5_192k[0]);
-      handle_abr.gABR_table_size = LHDC_192K_BITRATE_ELEMENTS_SIZE;
-      handle_abr.gABR_table_index = LHDC_192K_BITRATE_ELEMENTS_SIZE - 1;
     } else {
       // should not be here
     }

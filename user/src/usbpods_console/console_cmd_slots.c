@@ -147,19 +147,15 @@ bool console_cmd_slots(const char *line)
     if (strncmp(line, "ldac ", 5) == 0)
     {
         const char *arg = line + 5;
-        int kbps;
-        if (strcmp(arg, "auto") == 0)
+        long kbps = 0L;
+        if (strcmp(arg, "auto") != 0)
         {
-            kbps = 0;
-        }
-        else
-        {
-            kbps = atoi(arg);
-        }
-        if (kbps != 0 && kbps != 330 && kbps != 660 && kbps != 990)
-        {
-            console_out("ERR ldac\r\n");
-            return true;
+            if (!console_parse_int(arg, 0L, 990L, &kbps) ||
+                (kbps != 330L && kbps != 660L && kbps != 990L))
+            {
+                console_out("ERR ldac\r\n");
+                return true;
+            }
         }
         a2dp_source_set_ldac_quality((uint16_t)kbps);
         if (kbps == 0)
@@ -168,7 +164,7 @@ bool console_cmd_slots(const char *line)
         }
         else
         {
-            console_printf("OK ldac %d\r\n", kbps);
+            console_printf("OK ldac %ld\r\n", kbps);
         }
         return true;
     }
@@ -176,14 +172,16 @@ bool console_cmd_slots(const char *line)
     if (strncmp(line, "lhdc ", 5) == 0)
     {
         const char *arg = line + 5;
-        int kbps;
-        if (strcmp(arg, "auto") == 0)
+        long kbps = 0L;
+        if (strcmp(arg, "auto") != 0)
         {
-            kbps = 0;
-        }
-        else
-        {
-            kbps = atoi(arg);
+            if (!console_parse_int(arg, 0L, 1000L, &kbps) ||
+                (kbps != 256L && kbps != 400L && kbps != 500L &&
+                 kbps != 900L && kbps != 1000L))
+            {
+                console_out("ERR lhdc\r\n");
+                return true;
+            }
         }
         if (!a2dp_source_set_lhdc_bitrate((uint16_t)kbps))
         {
@@ -196,7 +194,7 @@ bool console_cmd_slots(const char *line)
         }
         else
         {
-            console_printf("OK lhdc %d\r\n", kbps);
+            console_printf("OK lhdc %ld\r\n", kbps);
         }
         return true;
     }
@@ -263,7 +261,8 @@ bool console_cmd_slots(const char *line)
     {
         char *end = NULL;
         const unsigned long slot = strtoul(line + 8, &end, 10);
-        if (end == line + 8 || slot < 1U || slot > PAIR_SLOT_COUNT)
+        if (end == line + 8 || (*end != '\0' && *end != ' ') ||
+            slot < 1U || slot > PAIR_SLOT_COUNT)
         {
             console_out("ERR slotcfg\r\n");
             return true;
@@ -309,7 +308,6 @@ bool console_cmd_slots(const char *line)
                 case 1: snprintf(hz, sizeof(hz), "44100"); break;
                 case 2: snprintf(hz, sizeof(hz), "48000"); break;
                 case 3: snprintf(hz, sizeof(hz), "96000"); break;
-                case 4: snprintf(hz, sizeof(hz), "192000"); break;
                 default: snprintf(hz, sizeof(hz), "auto"); break;
             }
             switch (cfg.lhdc_bits)
@@ -331,8 +329,8 @@ bool console_cmd_slots(const char *line)
         bool changed = false;
         if (strncmp(sub, "codec ", 6) == 0)
         {
-            char name[12] = {0}, state[8] = {0};
-            if (sscanf(sub + 6, "%11s %7s", name, state) != 2)
+            char name[12] = {0}, state[8] = {0}, extra = '\0';
+            if (sscanf(sub + 6, "%11s %7s %c", name, state, &extra) != 2)
             {
                 console_out("ERR slotcfg codec\r\n");
                 return true;
@@ -362,11 +360,15 @@ bool console_cmd_slots(const char *line)
         else if (strncmp(sub, "ldac ", 5) == 0)
         {
             const char *v = sub + 5;
-            int kbps = strcmp(v, "auto") == 0 ? 0 : atoi(v);
-            if (kbps != 0 && kbps != 330 && kbps != 660 && kbps != 990)
+            long kbps = 0L;
+            if (strcmp(v, "auto") != 0)
             {
-                console_out("ERR slotcfg ldac\r\n");
-                return true;
+                if (!console_parse_int(v, 0L, 990L, &kbps) ||
+                    (kbps != 330L && kbps != 660L && kbps != 990L))
+                {
+                    console_out("ERR slotcfg ldac\r\n");
+                    return true;
+                }
             }
             cfg.ldac_quality = (kbps == 0) ? 4U : (kbps == 330 ? 1U :
                                (kbps == 990 ? 3U : 2U));
@@ -411,7 +413,6 @@ bool console_cmd_slots(const char *line)
             else if (strcmp(v, "44100") == 0) cfg.lhdc_hz = 1U;
             else if (strcmp(v, "48000") == 0) cfg.lhdc_hz = 2U;
             else if (strcmp(v, "96000") == 0) cfg.lhdc_hz = 3U;
-            else if (strcmp(v, "192000") == 0) cfg.lhdc_hz = 4U;
             else
             {
                 console_out("ERR slotcfg lhdc_hz\r\n");
@@ -435,13 +436,16 @@ bool console_cmd_slots(const char *line)
         else if (strncmp(sub, "lhdc ", 5) == 0)
         {
             const char *v = sub + 5;
-            int kbps = strcmp(v, "auto") == 0 ? 0 : atoi(v);
-            const bool valid = (kbps == 0 || kbps == 256 || kbps == 400 ||
-                                kbps == 500 || kbps == 900 || kbps == 1000);
-            if (!valid)
+            long kbps = 0L;
+            if (strcmp(v, "auto") != 0)
             {
-                console_out("ERR slotcfg lhdc\r\n");
-                return true;
+                if (!console_parse_int(v, 0L, 1000L, &kbps) ||
+                    (kbps != 256L && kbps != 400L && kbps != 500L &&
+                     kbps != 900L && kbps != 1000L))
+                {
+                    console_out("ERR slotcfg lhdc\r\n");
+                    return true;
+                }
             }
             cfg.lhdc_rate = (kbps == 0) ? 0U : (kbps == 256 ? 1U :
                             (kbps == 400 ? 2U : (kbps == 500 ? 3U :
@@ -462,8 +466,8 @@ bool console_cmd_slots(const char *line)
             }
             else
             {
-                const int dbm = atoi(v);
-                if (dbm < -18 || dbm > 18)
+                long dbm = 0L;
+                if (!console_parse_int(v, -18L, 18L, &dbm))
                 {
                     console_out("ERR slotcfg tx\r\n");
                     return true;

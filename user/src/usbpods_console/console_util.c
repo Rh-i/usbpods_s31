@@ -172,15 +172,70 @@ bool parse_mac(const char *text, uint8_t mac[6])
     return true;
 }
 
+/* 严格解析十进制整数：必须覆盖整个字符串，拒绝空串、尾随空格/垃圾、
+   溢出和越界值。用于所有会落到 NVS/控制器阈值的控制台参数。 */
+bool console_parse_int(const char *text, long min, long max, long *out)
+{
+    if (text == NULL || out == NULL || text[0] == '\0')
+    {
+        return false;
+    }
+    const char *p = text;
+    bool neg = false;
+    if (*p == '+' || *p == '-')
+    {
+        neg = (*p == '-');
+        ++p;
+    }
+    if (*p < '0' || *p > '9')
+    {
+        return false;
+    }
+    long v = 0L;
+    while (*p >= '0' && *p <= '9')
+    {
+        v = v * 10L + (long)(*p - '0');
+        if (v > 1000000L)
+        {
+            return false;
+        }
+        ++p;
+    }
+    if (*p != '\0')
+    {
+        return false;
+    }
+    if (neg)
+    {
+        v = -v;
+    }
+    if (v < min || v > max)
+    {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
 /* 只读诊断：每任务核心/优先级/CPU%/栈余量。用于确认双核归属，
    不进入音频热路径。阻塞 console 任务约 1 秒。 */
+typedef struct
+{
+    char                 name[configMAX_TASK_NAME_LEN + 1U];
+    char                 core[16];
+    uint8_t              prio;
+    uint32_t             cpu;
+    configSTACK_DEPTH_TYPE hwm;
+} task_row_t;
+
 void console_print_tasks(void)
 {
-    /* Two snapshots are only needed while the command runs.  Keeping them
-       out of .bss saves 2,304 B of internal SRAM; prefer PSRAM so the
-       diagnostic does not perturb the internal heap it reports on. */
+    /* Two snapshots plus a copied row array are only needed while the
+       command runs.  Keeping them out of .bss saves internal SRAM; prefer
+       PSRAM so the diagnostic does not perturb the internal heap it reports. */
     const UBaseType_t max_tasks = 32;
     const size_t snap_bytes = 2U * max_tasks * sizeof(TaskStatus_t);
+    const size_t rows_bytes = (size_t)max_tasks * sizeof(task_row_t);
     TaskStatus_t *snap = heap_caps_malloc(
         snap_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (snap == NULL)
@@ -188,8 +243,17 @@ void console_print_tasks(void)
         snap = heap_caps_malloc(
             snap_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
-    if (snap == NULL)
+    task_row_t *rows = heap_caps_malloc(
+        rows_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (rows == NULL)
     {
+        rows = heap_caps_malloc(
+            rows_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (snap == NULL || rows == NULL)
+    {
+        if (snap != NULL) heap_caps_free(snap);
+        if (rows != NULL) heap_caps_free(rows);
         console_printf("tasks: out of memory\r\n");
         return;
     }
@@ -202,9 +266,32 @@ void console_print_tasks(void)
     const UBaseType_t n2 = uxTaskGetSystemState(after, max_tasks, NULL);
     const uint64_t window = (t1 > t0) ? (uint64_t)(t1 - t0) : 1U;
 
-    console_printf("TASK name             core prio cpu%% stack\r\n");
+    /* 立即把 TCB 内的任务名和核心号拷走：编码任务可能在打印前被动态删除，
+       TaskStatus_t 保存的 pcTaskName/xHandle 指针届时会悬空。 */
     for (UBaseType_t i = 0; i < n2; ++i)
     {
+        task_row_t *row = &rows[i];
+        const char *name = after[i].pcTaskName;
+        if (name != NULL)
+        {
+            strncpy(row->name, name, sizeof(row->name) - 1U);
+            row->name[sizeof(row->name) - 1U] = '\0';
+        }
+        else
+        {
+            snprintf(row->name, sizeof(row->name), "?");
+        }
+        const BaseType_t core = xTaskGetCoreID(after[i].xHandle);
+        if (core == tskNO_AFFINITY)
+        {
+            snprintf(row->core, sizeof(row->core), "ANY");
+        }
+        else
+        {
+            snprintf(row->core, sizeof(row->core), "%d", (int)core);
+        }
+        row->prio = (uint8_t)after[i].uxCurrentPriority;
+        row->hwm  = after[i].usStackHighWaterMark;
         uint32_t prev = 0U;
         for (UBaseType_t j = 0; j < n1; ++j)
         {
@@ -215,24 +302,21 @@ void console_print_tasks(void)
             }
         }
         const uint32_t delta = after[i].ulRunTimeCounter - prev;
-        const uint32_t cpu = (uint32_t)(((uint64_t)delta * 100U) / window);
-        const BaseType_t core = xTaskGetCoreID(after[i].xHandle);
-        char core_text[16];
-        if (core == tskNO_AFFINITY)
-        {
-            snprintf(core_text, sizeof(core_text), "ANY");
-        }
-        else
-        {
-            snprintf(core_text, sizeof(core_text), "%d", (int)core);
-        }
-        console_printf("TASK %-16s %4s %4u %4lu %5u\r\n",
-                       after[i].pcTaskName,
-                       core_text,
-                       (unsigned)after[i].uxCurrentPriority,
-                       (unsigned long)cpu,
-                       (unsigned)after[i].usStackHighWaterMark);
+        row->cpu = (uint32_t)(((uint64_t)delta * 100U) / window);
     }
+
+    console_printf("TASK name             core prio cpu%% stack\r\n");
+    for (UBaseType_t i = 0; i < n2; ++i)
+    {
+        const task_row_t *row = &rows[i];
+        console_printf("TASK %-16s %4s %4u %4lu %5u\r\n",
+                       row->name,
+                       row->core,
+                       (unsigned)row->prio,
+                       (unsigned long)row->cpu,
+                       (unsigned)row->hwm);
+    }
+    heap_caps_free(rows);
     heap_caps_free(snap);
 }
 

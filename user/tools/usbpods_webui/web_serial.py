@@ -464,8 +464,11 @@ class SerialPort:
             fcntl.ioctl(
                 fd, termios.TIOCMBIS,
                 struct.pack("I", termios.TIOCM_DTR | termios.TIOCM_RTS))
-        except OSError as exc:
-            os.close(fd)
+        except (OSError, termios.error) as exc:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
             self.error = str(exc)
             return False
         time.sleep(0.25)

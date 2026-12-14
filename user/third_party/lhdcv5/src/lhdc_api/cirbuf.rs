@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 #[allow(unused_imports)]
 use alloc::vec;
 pub struct CircularBuffer {

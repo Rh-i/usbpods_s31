@@ -1,6 +1,6 @@
 # USBPods S31：产品 CDC（cafe:7015）和 USB Serial/JTAG 调试口（303a:1001）。
 # 安装：
-#   sudo cp tools/udev/99-usbpods.rules /etc/udev/rules.d/
+#   sudo cp user/tools/udev/99-usbpods.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules
 #   sudo udevadm trigger
 #

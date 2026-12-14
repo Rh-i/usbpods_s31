@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// usbpods no_std port: runs on the RP2350 (thumbv8m.main-none-eabihf) linked
-// into the pico-sdk firmware. Heap = newlib malloc/free via src/rt.rs; log
-// macros are compiled out (Cargo.toml max_level_off); float transcendentals
-// (twiddle/window init only) come from libm.
+// usbpods no_std port: linked into ESP32-S31 ESP-IDF firmware. Heap = newlib
+// malloc/free via src/rt.rs; log macros are compiled out (Cargo.toml
+// max_level_off); float transcendentals (twiddle/window init only) from libm.
 #![no_std]
 
 extern crate alloc;

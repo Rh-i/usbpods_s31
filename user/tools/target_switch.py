@@ -54,9 +54,8 @@ def main() -> int:
     print(f"locked target : {LOCKED}")
     print(f"requested     : {target}")
     if target != LOCKED:
-        print("This writes target_override.cmake (gitignored).")
-        print("idf.py set-target runs fullclean; then Build/Flash/Debug use the new target.")
-        print(f"Re-lock with: python3 {sys.argv[0]} {LOCKED}")
+        sys.exit("USBPods S31 固件只支持 esp32s31；其他目标会被 locked-config "
+                 "guard 拒绝，已停止切换。")
     if input(f"Type '{target}' to confirm: ").strip().lower() != target:
         sys.exit("confirmation failed; nothing changed")
 

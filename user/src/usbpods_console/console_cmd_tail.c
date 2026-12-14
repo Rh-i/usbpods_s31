@@ -12,6 +12,7 @@
 #include "device/usb/uac2.h"
 #include "device/usb/usb_serial.h"
 #include "service/system/cpu_stats.h"
+#include "service/system/system_reset.h"
 #include "service/mode/input_mode.h"
 #include "service/mode/bt_core_mode.h"
 #include "service/settings/bt_volume.h"
@@ -54,13 +55,14 @@ bool console_cmd_tail(const char *line)
         }
         else
         {
-            const int dbm = atoi(arg);
-            if (!tx_power_set_dbm((int8_t)dbm))
+            long dbm = 0L;
+            if (!console_parse_int(arg, -24L, 20L, &dbm) ||
+                !tx_power_set_dbm((int8_t)dbm))
             {
                 console_out("ERR range\r\n");
                 return true;
             }
-            console_printf("OK txpower %d\r\n", dbm);
+            console_printf("OK txpower %ld\r\n", dbm);
         }
         console_out("NOTE next connection\r\n");
         return true;
@@ -97,8 +99,8 @@ bool console_cmd_tail(const char *line)
 
     if (strncmp(line, "volpct ", 7) == 0)
     {
-        const int pct = atoi(line + 7);
-        if (pct < 0 || pct > 100)
+        long pct = 0L;
+        if (!console_parse_int(line + 7, 0L, 100L, &pct))
         {
             console_out("ERR volpct 0-100\r\n");
             return true;
@@ -106,34 +108,31 @@ bool console_cmd_tail(const char *line)
         const uint8_t raw = (uint8_t)(((uint16_t)pct * 127U + 50U) / 100U);
         set_bt_volume((int16_t)raw);
         bt_volume_save(raw);
-        console_printf("OK volpct %d%%\r\n", pct);
+        console_printf("OK volpct %ld%%\r\n", pct);
         return true;
     }
 
     if (strncmp(line, "vol ", 4) == 0)
     {
-        const int volume = atoi(line + 4);
-        if (volume < 0 || volume > 127)
+        long volume = 0L;
+        if (!console_parse_int(line + 4, 0L, 127L, &volume))
         {
             console_out("ERR range\r\n");
             return true;
         }
         set_bt_volume((int16_t)volume);
         bt_volume_save((uint8_t)volume);
-        console_printf("OK vol %d\r\n", volume);
+        console_printf("OK vol %ld\r\n", volume);
         return true;
     }
 
     if (strcmp(line, "factory") == 0)
     {
-        console_out("OK factory\r\n");
-        const esp_partition_t *nvs = esp_partition_find_first(
-            ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NULL);
-        if (nvs != NULL)
-        {
-            (void)esp_partition_erase_range(nvs, 0, nvs->size);
-        }
-        vTaskDelay(pdMS_TO_TICKS(200));
+        console_out("OK factory, rebooting\r\n");
+        /* 真正的 NVS 擦除放到下一次启动、nvs_flash_init() 之前执行，
+           避免和运行中的防抖 NVS 写入/BTstack TLV 竞争。 */
+        system_schedule_factory_reset();
+        vTaskDelay(pdMS_TO_TICKS(100));
         esp_restart();
         return true;
     }
@@ -141,15 +140,16 @@ bool console_cmd_tail(const char *line)
     if (strcmp(line, "reboot") == 0)
     {
         console_out("OK reboot\r\n");
-        (void)settings_flush();
+        /* 先给 USB/CDC 100 ms 排空输出，再统一 flush，防止等待期间
+           新变脏的 debounce 状态在重启前丢失。 */
         vTaskDelay(pdMS_TO_TICKS(100));
+        bt_volume_flush();
+        pair_slots_flush();
+        (void)settings_flush();
         esp_restart();
         return true;
     }
 
-    if (line[0] != '\0')
-    {
-        console_out("ERR unknown\r\n");
-    }
+    /* 未匹配的命令交给 handle_line() 打印唯一的 ERR unknown。 */
     return false;
 }

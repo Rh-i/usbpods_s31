@@ -1,6 +1,5 @@
 #include "btstack_avdtp_source.h"
 #include "a2dp_engine.h"
-#include "service/system/pico_compat.h"
 #include "service/system/audio_trace.h"
 
 #include "freertos/FreeRTOS.h"
@@ -8,21 +7,48 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_timer.h"
+
+static const char *TAG = "a2dp_slots";
 
 /* ==================== PCM slot 池 ==================== */
 
-#define SLOT_ARENA_INT16 32768   /* 64 KB：LHDC 192k/24 可放 11×960 samples
-                                    (~55 ms)；用内存换发送抖动余量 */
+/* 上限 64 KiB：兼容 AAC-LC 16×1024×4B（64 KiB）与 LHDC 96k/24
+   16×480×6B（46,080 B）等缓冲。实际缓冲按当前 codec 的 stride×slot 数
+   从内部 heap 分配，AAC-ELD 仅需 11.5 KiB、SBC 8 KiB；ACL 断开后释放，
+   USB ISR 访问的仍是内部 SRAM，拷贝路径与性能不变。 */
+#define SLOT_ARENA_MAX_BYTES 65536U
+#define SLOT_MAX_COUNT       64U     /* 最多 64 个 slot（LDAC 当前配置） */
 
-static int16_t           s_pcm_arena[SLOT_ARENA_INT16];
+static uint8_t          *s_slot_buf;
+static uint32_t          s_slot_buf_cap;
 static uint16_t          s_slot_samples = 128;  /* samples per channel */
-static uint8_t           s_slot_bytes = 2;      /* 2 = S16, 3 = S24 */
-static uint16_t          s_slot_stride = 512;   /* bytes per slot */
-static uint8_t           s_slot_count;
-static queue_t           s_free_q;
-static queue_t           s_ready_q;
-static portMUX_TYPE s_slot_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint8_t  s_slot_bytes = 2;      /* 2 = S16, 3 = S24 */
+static volatile uint16_t s_slot_stride = 512;   /* bytes per slot */
+static volatile uint8_t  s_slot_count;
+static portMUX_TYPE      s_slot_mux = portMUX_INITIALIZER_UNLOCKED;
+
+/* 所有 slot 状态都在 s_slot_mux 下维护。原先使用 pico queue，重配时会在
+   临界区里 heap_caps_free/malloc 并重置 queue 自旋锁；与 console 的
+   audio_slot_ready_count() 以及 USB ISR 形成竞态。现改为状态数组 +
+   按需内部 RAM 缓冲：heap 分配/释放在临界区外完成，锁内只交换指针和
+   重置状态，既无锁内堆操作，也能在空闲/低需求 codec 下省出内部 RAM。 */
+enum {
+    SLOT_FREE = 0,
+    SLOT_FILLING,
+    SLOT_READY,
+    SLOT_LEASED,
+};
+
+static uint8_t           s_slot_state[SLOT_MAX_COUNT];
+static uint8_t           s_free_list[SLOT_MAX_COUNT];
+static uint8_t           s_free_count;
+static uint8_t           s_ready_ring[SLOT_MAX_COUNT];
+static uint8_t           s_ready_head;
+static uint8_t           s_ready_count;
+
 static int               s_fill_idx = -1;
 static uint16_t          s_fill_off;            /* byte offset in slot */
 static volatile bool     s_pool_frozen;
@@ -47,7 +73,11 @@ static void trace_drop_since(uint32_t before, uint8_t slot_count)
 
 void *audio_slot_data_bytes(uint8_t slot_idx)
 {
-    return &((uint8_t *)s_pcm_arena)[(uint32_t)slot_idx * s_slot_stride];
+    if (s_slot_buf == NULL || slot_idx >= s_slot_count)
+    {
+        return NULL;
+    }
+    return &s_slot_buf[(uint32_t)slot_idx * s_slot_stride];
 }
 
 int16_t *audio_slot_data(uint8_t slot_idx)
@@ -62,43 +92,119 @@ bool audio_slot_is_24bit(void)
 
 void audio_slot_release(uint8_t slot_idx)
 {
-    (void)queue_try_add(&s_free_q, &slot_idx);
+    portENTER_CRITICAL(&s_slot_mux);
+    if (slot_idx < s_slot_count && s_slot_state[slot_idx] == SLOT_LEASED)
+    {
+        s_slot_state[slot_idx] = SLOT_FREE;
+        if (s_free_count < s_slot_count)
+        {
+            s_free_list[s_free_count++] = slot_idx;
+        }
+    }
+    portEXIT_CRITICAL(&s_slot_mux);
 }
 
 uint8_t audio_slot_ready_count(void)
 {
-    return (uint8_t)queue_get_level(&s_ready_q);
+    uint8_t n;
+    portENTER_CRITICAL(&s_slot_mux);
+    n = s_ready_count;
+    portEXIT_CRITICAL(&s_slot_mux);
+    return n;
+}
+
+uint32_t audio_slot_arena_bytes(void)
+{
+    uint32_t cap;
+    portENTER_CRITICAL(&s_slot_mux);
+    cap = s_slot_buf_cap;
+    portEXIT_CRITICAL(&s_slot_mux);
+    return cap;
 }
 
 bool audio_slot_pop(uint8_t *slot_idx)
 {
-    return queue_try_remove(&s_ready_q, slot_idx);
+    if (slot_idx == NULL)
+    {
+        return false;
+    }
+    bool ok = false;
+    portENTER_CRITICAL(&s_slot_mux);
+    if (s_ready_count > 0U)
+    {
+        const uint8_t idx = s_ready_ring[s_ready_head];
+        s_ready_head = (uint8_t)((s_ready_head + 1U) % SLOT_MAX_COUNT);
+        --s_ready_count;
+        s_slot_state[idx] = SLOT_LEASED;
+        *slot_idx = idx;
+        ok = true;
+    }
+    portEXIT_CRITICAL(&s_slot_mux);
+    return ok;
 }
 
-void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_count,
+bool audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_count,
                                       uint8_t bytes_per_sample)
 {
     if (samples_per_slot == 0U || slot_count == 0U || bytes_per_sample == 0U)
     {
-        return;
+        return false;
     }
 
     const uint32_t stride = (uint32_t)samples_per_slot * 2U * bytes_per_sample;
-    uint32_t want = stride * slot_count;
-    if (want > sizeof(s_pcm_arena))
+    if (stride == 0U || stride > 0xFFFFU)
     {
-        slot_count = (uint8_t)(sizeof(s_pcm_arena) / stride);
+        return false;
+    }
+    if (slot_count > SLOT_MAX_COUNT)
+    {
+        slot_count = SLOT_MAX_COUNT;
+    }
+    if ((uint32_t)stride * (uint32_t)slot_count > SLOT_ARENA_MAX_BYTES)
+    {
+        slot_count = (uint8_t)(SLOT_ARENA_MAX_BYTES / stride);
         if (slot_count == 0U)
         {
-            return;
+            return false;
         }
     }
-    if (stride > 0xFFFFU)
+    const uint32_t need = stride * (uint32_t)slot_count;
+
+    /* 在锁外分配新缓冲；旧 codec 任务已停止，锁内只交换指针/重置状态，
+       锁外释放旧缓冲，避免在 USB ISR 临界区内做 heap 操作。 */
+    uint8_t *new_buf = NULL;
+    uint8_t *old_buf = NULL;
+    if (s_slot_buf == NULL || s_slot_buf_cap < need)
     {
-        return;
+        new_buf = (uint8_t *)heap_caps_malloc(
+            need, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (new_buf == NULL)
+        {
+            ESP_LOGE(TAG, "slot arena alloc %lu failed", (unsigned long)need);
+            portENTER_CRITICAL(&s_slot_mux);
+            s_pool_frozen = true;
+            s_slot_count  = 0U;
+            s_ready_head  = 0U;
+            s_ready_count = 0U;
+            s_free_count  = 0U;
+            s_fill_idx    = -1;
+            s_fill_off    = 0U;
+            for (uint8_t i = 0U; i < SLOT_MAX_COUNT; ++i)
+            {
+                s_slot_state[i] = SLOT_FREE;
+            }
+            portEXIT_CRITICAL(&s_slot_mux);
+            return false;
+        }
     }
 
     portENTER_CRITICAL(&s_slot_mux);
+    if (new_buf != NULL)
+    {
+        old_buf       = s_slot_buf;
+        s_slot_buf    = new_buf;
+        s_slot_buf_cap = need;
+    }
     s_slot_samples = samples_per_slot;
     s_slot_bytes   = bytes_per_sample;
     s_slot_stride  = (uint16_t)stride;
@@ -106,15 +212,17 @@ void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_co
     s_fill_idx     = -1;
     s_fill_off     = 0U;
     s_pool_frozen  = false;
-
-    /* 重新初始化队列；旧缓冲区必须释放，避免每次连接泄漏。 */
-    queue_deinit(&s_free_q);
-    queue_deinit(&s_ready_q);
-    queue_init(&s_free_q, sizeof(uint8_t), slot_count);
-    queue_init(&s_ready_q, sizeof(uint8_t), slot_count);
+    s_ready_head   = 0U;
+    s_ready_count  = 0U;
+    s_free_count   = 0U;
     for (uint8_t i = 0U; i < slot_count; ++i)
     {
-        (void)queue_try_add(&s_free_q, &i);
+        s_slot_state[i] = SLOT_FREE;
+        s_free_list[s_free_count++] = i;
+    }
+    for (uint8_t i = slot_count; i < SLOT_MAX_COUNT; ++i)
+    {
+        s_slot_state[i] = SLOT_FREE;
     }
 
     media_tracker.samples_ready       = 0U;
@@ -126,11 +234,44 @@ void audio_slot_queue_configure_bytes(uint16_t samples_per_slot, uint8_t slot_co
     media_tracker.codec_xfer_len      = 0U;
     media_tracker.codec_xfer_frames   = 0U;
     portEXIT_CRITICAL(&s_slot_mux);
+
+    if (old_buf != NULL)
+    {
+        heap_caps_free(old_buf);
+    }
+    return true;
 }
 
-void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t slot_count)
+void audio_slot_queue_release(void)
 {
-    audio_slot_queue_configure_bytes(samples_per_slot, slot_count, 2U);
+    uint8_t *old_buf = NULL;
+
+    portENTER_CRITICAL(&s_slot_mux);
+    old_buf        = s_slot_buf;
+    s_slot_buf     = NULL;
+    s_slot_buf_cap = 0U;
+    s_slot_count   = 0U;
+    s_fill_idx     = -1;
+    s_fill_off     = 0U;
+    s_pool_frozen  = false;
+    s_ready_head   = 0U;
+    s_ready_count  = 0U;
+    s_free_count   = 0U;
+    for (uint8_t i = 0U; i < SLOT_MAX_COUNT; ++i)
+    {
+        s_slot_state[i] = SLOT_FREE;
+    }
+    portEXIT_CRITICAL(&s_slot_mux);
+
+    if (old_buf != NULL)
+    {
+        heap_caps_free(old_buf);
+    }
+}
+
+bool audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t slot_count)
+{
+    return audio_slot_queue_configure_bytes(samples_per_slot, slot_count, 2U);
 }
 
 void audio_slot_queue_configure(uint16_t samples_per_slot)
@@ -140,63 +281,87 @@ void audio_slot_queue_configure(uint16_t samples_per_slot)
 
 void audio_slot_queue_init(void)
 {
-    audio_slot_queue_configure_with_count(128U, 16U);
+    /* 启动时不预分配 64 KiB 池；等第一个 codec 配置时按实际
+       stride×slot 数申请（ACL 断开后释放）。 */
+    portENTER_CRITICAL(&s_slot_mux);
+    s_slot_samples = 128U;
+    s_slot_bytes   = 2U;
+    s_slot_stride  = 512U;
+    s_slot_count   = 0U;
+    s_fill_idx     = -1;
+    s_fill_off     = 0U;
+    s_pool_frozen  = false;
+    s_ready_head   = 0U;
+    s_ready_count  = 0U;
+    s_free_count   = 0U;
+    for (uint8_t i = 0U; i < SLOT_MAX_COUNT; ++i)
+    {
+        s_slot_state[i] = SLOT_FREE;
+    }
+    portEXIT_CRITICAL(&s_slot_mux);
 }
 
 /* 取一个 slot；没有空闲时丢掉最旧的 ready slot，保留最新音频。
    必须在 s_slot_mux 临界区内调用。0xFF = 没有可用 slot。 */
-static uint8_t slot_acquire(void)
+static uint8_t slot_acquire_locked(void)
 {
     uint8_t idx;
-    if (queue_try_remove(&s_free_q, &idx))
+    if (s_free_count > 0U)
     {
+        idx = s_free_list[--s_free_count];
+        s_slot_state[idx] = SLOT_FILLING;
         return idx;
     }
-    if (queue_try_remove(&s_ready_q, &idx))
+    if (s_ready_count > 0U)
     {
+        idx = s_ready_ring[s_ready_head];
+        s_ready_head = (uint8_t)((s_ready_head + 1U) % SLOT_MAX_COUNT);
+        --s_ready_count;
+        s_slot_state[idx] = SLOT_FILLING;
         s_push_drops += s_slot_samples;
         return idx;
     }
     return 0xFFU;
 }
 
-static void slot_commit(uint8_t idx)
+static void slot_commit_locked(uint8_t idx)
 {
-    if (!queue_try_add(&s_ready_q, &idx))
+    if (s_ready_count < s_slot_count)
     {
-        /* 理论上 slot_acquire 已保证 ready 不满；保底归还并计入丢样。 */
-        (void)queue_try_add(&s_free_q, &idx);
-        s_push_drops += s_slot_samples;
+        const uint8_t pos = (uint8_t)((s_ready_head + s_ready_count) % SLOT_MAX_COUNT);
+        s_ready_ring[pos] = idx;
+        ++s_ready_count;
+        s_slot_state[idx] = SLOT_READY;
+        return;
     }
+    /* 理论上 slot_acquire 已保证 ready 不满；保底归还并计入丢样。 */
+    s_slot_state[idx] = SLOT_FREE;
+    if (s_free_count < s_slot_count)
+    {
+        s_free_list[s_free_count++] = idx;
+    }
+    s_push_drops += s_slot_samples;
 }
 
 __attribute__((weak)) void a2dp_slot_committed_hook(void) {}
 
-void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
+/* 统一实现：在 s_slot_mux 内把 PCM 追加进当前 fill slot。
+   返回本次是否至少提交了一个完整 slot。 */
+static bool slot_push_locked(const uint8_t *src, uint16_t stereo_pair_count,
+                             uint16_t frame_bytes, bool *hit_drop)
 {
     bool committed = false;
-    const uint32_t drop_before = s_push_drops;
-    portENTER_CRITICAL_ISR(&s_slot_mux);
-    if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 2U)
-    {
-        s_push_drops += stereo_pair_count;
-        portEXIT_CRITICAL_ISR(&s_slot_mux);
-        return;
-    }
-    const uint16_t frame_bytes = 4U;
     uint16_t i = 0U;
     while (i < stereo_pair_count)
     {
         if (s_fill_idx < 0)
         {
-            const uint8_t idx = slot_acquire();
+            const uint8_t idx = slot_acquire_locked();
             if (idx == 0xFFU)
             {
                 s_push_drops += (uint16_t)(stereo_pair_count - i);
-                portEXIT_CRITICAL_ISR(&s_slot_mux);
-                trace_drop_since(drop_before, s_slot_count);
-                if (committed) a2dp_slot_committed_hook();
-                return;
+                *hit_drop = true;
+                return committed;
             }
             s_fill_idx = (int)idx;
             s_fill_off = 0U;
@@ -206,21 +371,43 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
         const uint16_t n = (uint16_t)((stereo_pair_count - i < room)
                                           ? (stereo_pair_count - i) : room);
         memcpy(audio_slot_data_bytes((uint8_t)s_fill_idx) + s_fill_off,
-               &src[2U * i], (size_t)n * frame_bytes);
+               &src[(size_t)i * frame_bytes], (size_t)n * frame_bytes);
         s_fill_off = (uint16_t)(s_fill_off + n * frame_bytes);
         i = (uint16_t)(i + n);
 
         if (s_fill_off >= s_slot_stride)
         {
-            slot_commit((uint8_t)s_fill_idx);
+            slot_commit_locked((uint8_t)s_fill_idx);
             committed = true;
             s_fill_idx = -1;
             s_fill_off = 0U;
         }
     }
+    return committed;
+}
+
+void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count)
+{
+    bool committed = false;
+    bool dropped = false;
+    const uint32_t drop_before = s_push_drops;
+    portENTER_CRITICAL_ISR(&s_slot_mux);
+    if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 2U)
+    {
+        s_push_drops += stereo_pair_count;
+        portEXIT_CRITICAL_ISR(&s_slot_mux);
+        return;
+    }
+    committed = slot_push_locked((const uint8_t *)src, stereo_pair_count, 4U, &dropped);
     portEXIT_CRITICAL_ISR(&s_slot_mux);
-    trace_drop_since(drop_before, s_slot_count);
-    if (committed) a2dp_slot_committed_hook();
+    if (dropped)
+    {
+        trace_drop_since(drop_before, s_slot_count);
+    }
+    if (committed)
+    {
+        a2dp_slot_committed_hook();
+    }
 }
 
 void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
@@ -249,6 +436,7 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
     }
 
     bool committed = false;
+    bool dropped = false;
     const uint32_t drop_before = s_push_drops;
     portENTER_CRITICAL_ISR(&s_slot_mux);
     if (src == NULL || s_pool_frozen || s_slot_count == 0U || s_slot_bytes != 3U)
@@ -258,46 +446,17 @@ void audio_slot_push_samples_s24(const uint8_t *src, uint16_t stereo_pair_count)
         trace_drop_since(drop_before, s_slot_count);
         return;
     }
-    const uint16_t frame_bytes = 6U;
-    uint16_t i = 0U;
-    while (i < stereo_pair_count)
-    {
-        if (s_fill_idx < 0)
-        {
-            const uint8_t idx = slot_acquire();
-            if (idx == 0xFFU)
-            {
-                s_push_drops += (uint16_t)(stereo_pair_count - i);
-                portEXIT_CRITICAL_ISR(&s_slot_mux);
-                trace_drop_since(drop_before, s_slot_count);
-                if (committed) a2dp_slot_committed_hook();
-                return;
-            }
-            s_fill_idx = (int)idx;
-            s_fill_off = 0U;
-        }
-
-        const uint16_t room = (uint16_t)((s_slot_stride - s_fill_off) / frame_bytes);
-        const uint16_t n = (uint16_t)((stereo_pair_count - i < room)
-                                          ? (stereo_pair_count - i) : room);
-        memcpy(audio_slot_data_bytes((uint8_t)s_fill_idx) + s_fill_off,
-               &src[6U * i], (size_t)n * frame_bytes);
-        s_fill_off = (uint16_t)(s_fill_off + n * frame_bytes);
-        i = (uint16_t)(i + n);
-
-        if (s_fill_off >= s_slot_stride)
-        {
-            slot_commit((uint8_t)s_fill_idx);
-            committed = true;
-            s_fill_idx = -1;
-            s_fill_off = 0U;
-        }
-    }
+    committed = slot_push_locked(src, stereo_pair_count, 6U, &dropped);
     portEXIT_CRITICAL_ISR(&s_slot_mux);
-    trace_drop_since(drop_before, s_slot_count);
-    if (committed) a2dp_slot_committed_hook();
+    if (dropped)
+    {
+        trace_drop_since(drop_before, s_slot_count);
+    }
+    if (committed)
+    {
+        a2dp_slot_committed_hook();
+    }
 }
-
 
 void audio_slot_request_flush(bool live)
 {
@@ -305,24 +464,37 @@ void audio_slot_request_flush(bool live)
     portENTER_CRITICAL(&s_slot_mux);
     s_pool_frozen = true;
 
-    uint8_t idx;
-    while (queue_try_remove(&s_ready_q, &idx))
+    /* 保留编码任务已经 pop 走、正在处理中的 LEASED slot；其余 slot
+       （free/部分填充/尚未消费的 ready）全部归还空闲池。把 LEASED slot
+       也加回 free_list 会让 USB ISR/发送泵覆盖编码任务正在读的 PCM，
+       并产生同一 slot 的重复所有权。 */
+    uint8_t leased[SLOT_MAX_COUNT];
+    for (uint8_t i = 0U; i < SLOT_MAX_COUNT; ++i)
     {
-        (void)queue_try_add(&s_free_q, &idx);
+        leased[i] = (i < s_slot_count && s_slot_state[i] == SLOT_LEASED) ? 1U : 0U;
     }
-    while (queue_try_remove(&s_free_q, &idx))
-    {
-    }
+    s_ready_head  = 0U;
+    s_ready_count = 0U;
+    s_free_count  = 0U;
+    s_fill_idx    = -1;
+    s_fill_off    = 0U;
     for (uint8_t i = 0U; i < s_slot_count; ++i)
     {
-        (void)queue_try_add(&s_free_q, &i);
+        if (leased[i] != 0U)
+        {
+            s_slot_state[i] = SLOT_LEASED;
+        }
+        else
+        {
+            s_slot_state[i] = SLOT_FREE;
+            s_free_list[s_free_count++] = i;
+        }
     }
 
-    s_fill_idx = -1;
-    s_fill_off = 0U;
     media_tracker.samples_ready       = 0U;
     media_tracker.codec_storage_count = 0U;
     media_tracker.codec_ready_to_send = 0U;
+    media_tracker.codec_num_frames    = 0U;
     media_tracker.codec_xfer_active   = 0U;
     media_tracker.codec_xfer_data     = NULL;
     media_tracker.codec_xfer_len      = 0U;

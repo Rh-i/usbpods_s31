@@ -2,11 +2,10 @@
  * bt_core_mode.c — 统一双核布局。
  *
  * 旧版本的 normal / lhdc-high 两种模式已经合并：Controller、BTstack
- * 与全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC，含 LHDC 192k/24
+ * 与全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC，含 LHDC 96k/24
  * 900/1000）都在 CPU1；CPU0 只跑 USB/I2S/串口、控制台、设置和状态灯。
- * 实测 LHDC 192k/24/1000：lhdc_enc 47–48%、btstack 15%、btdm 15%，
- * CPU1 约 76–79%、CPU0 3–5%；S31 保持 master + ACL credit 10 + 2-DH5
- * 时 60 秒 push=0。LDAC 990 CPU1 约 76%，AAC-ELD 约 64%。
+ * 高采样率编码时 BTstack 仍优先于编码任务，CPU0 保持轻载；S31 保持
+ * master + ACL credit 10 + 2-DH5，96k/24 900/1000 稳态 push=0。
  *
  * 这些函数保留下来只是为了兼容旧 TUI/console 命令和旧 NVS 值；新代码
  * 不需要再判断模式。
@@ -57,7 +56,7 @@ bool bt_core_mode_save(bt_core_mode_t mode)
 uint8_t bt_core_mode_btstack_core(bt_core_mode_t mode)
 {
     (void)mode;
-    return 1U;   /* BTstack 与编码任务同核，实测 192k/1000 仍放得下 */
+    return 1U;   /* BTstack 与编码任务同核；96k/24 900/1000 余量足够 */
 }
 
 uint8_t bt_core_mode_controller_core(bt_core_mode_t mode)

@@ -13,7 +13,7 @@ python3 user/tools/usbpods_tui/usbpods_tui.py --list
 ```
 
 - 主机格式切换和音量同步依赖 PipeWire 的 `pw-cli` / `pw-metadata` / `wpctl`。
-- 找不到设备时用 `--list`，或 `--port /dev/ttyACM1`。
+- 找不到设备时用 `--list`，或指定产品口稳定路径（`/dev/serial/by-id/usb-USBPods_*`）；`ttyACM` 编号会随枚举变化。
 - 调试口 `303a:1001` 也会出现在列表里，但 TUI 只应连接 `cafe:7015` 产品口。
 
 ## Windows 10 / 11
@@ -32,7 +32,7 @@ py user\tools\usbpods_tui\usbpods_tui.py --port COM5
 - TUI 会自动找 `cafe:7015` 对应的 COM 口；设备管理器里看不到时先确认 USB 复合设备正常。
 - **Windows 没有 PipeWire**：TUI 不会自动切主机格式。收到固件 `EVT USBREQ` 时会在日志里提示到“声音设置 → USBPods S31 → 高级”把采样率/位深设为提示值。
   - SBC / AAC / AAC-ELD：固件从 USB 收 48k/16，需要 44.1k 时内部重采样，Windows 侧格式不匹配通常也能出声。
-  - LDAC / LHDC 24-bit：Windows 侧采样率必须与编码器一致，否则固件会丢掉不匹配的 PCM 并触发重连。
+  - LDAC / LHDC 24-bit：Windows 侧采样率必须与编码器一致，否则采样率不匹配的 PCM 会触发重连；同采样率 16-bit 主机 PCM 会走位深扩展兜底，建议优先选择 24-bit。
 - 主机音量同步在 Windows 上不可用；TUI 的 `+/-` 仍然通过 AVRCP 调耳机音量。
 - 如果 `import curses` 失败，说明没装 `windows-curses`；`--list` 不依赖 curses。
 

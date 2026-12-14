@@ -37,6 +37,7 @@ extern "C" void app_main(void)
 
   settings_init();
   pair_slots_init();
+  
   /* 在任务启动前加载核心模式缓存（当前为统一布局），避免 codec 热路径读 NVS。 */
   (void)bt_core_mode_load();
   tx_power_init();

@@ -58,6 +58,13 @@
 #include "classic/btstack_link_key_db.h"
 #include "classic/btstack_link_key_db_tlv.h"
 #include "hci.h"
+#include "hci_cmd.h"
+
+/* upstream 把该命令放在 #if 0 内（由 hci.c 手工组包）；transport 需要
+   在丢包时单独归还 credit，这里保留一份本地命令模板。 */
+static const hci_cmd_t s_hci_host_completed_packets = {
+    HCI_OPCODE_HCI_HOST_NUMBER_OF_COMPLETED_PACKETS, "1H2"
+};
 #include "hci_dump.h"
 #include "esp_bt.h"
 #include "btstack_debug.h"
@@ -110,6 +117,79 @@ static btstack_context_callback_registration_t packet_receive_callback_context =
         .context = NULL,
 };
 
+/* ring 满时如果丢掉的是 ACL 包，控制器已经扣掉了 host buffer credit；
+   必须通过 Host_Number_of_Completed_Packets 归还，否则 4 次丢弃就会
+   永久卡死 controller->host ACL 流控。VHCI 回调在控制器任务里，归还
+   命令通过 main-thread callback 发回 BTstack。 */
+static portMUX_TYPE s_drop_credit_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint16_t   s_drop_credit_handle;
+static uint32_t   s_drop_credit_count;
+static bool       s_drop_credit_scheduled;
+
+static void transport_return_dropped_acl_credit(void *context)
+{
+    (void)context;
+    uint16_t handle = 0U;
+    uint32_t count = 0U;
+    portENTER_CRITICAL(&s_drop_credit_mux);
+    handle = s_drop_credit_handle;
+    count = s_drop_credit_count;
+    s_drop_credit_handle = 0U;
+    s_drop_credit_count = 0U;
+    s_drop_credit_scheduled = false;
+    portEXIT_CRITICAL(&s_drop_credit_mux);
+    while (handle != 0U && count > 0U)
+    {
+        const uint16_t chunk = (count > 0xFFFFU) ? 0xFFFFU : (uint16_t)count;
+        const int rc = hci_send_cmd(&s_hci_host_completed_packets,
+                                    1, handle, chunk);
+        if (rc != 0)
+        {
+            log_error("return ACL credit failed rc=%d count=%u", rc, (unsigned)count);
+            break;
+        }
+        count -= chunk;
+    }
+}
+
+static btstack_context_callback_registration_t drop_credit_callback_context = {
+        .callback = transport_return_dropped_acl_credit,
+        .context = NULL,
+};
+
+static void host_recv_note_dropped_acl(const uint8_t *data, uint16_t len)
+{
+    if (len < 4U || data[0] != HCI_ACL_DATA_PACKET)
+    {
+        return;
+    }
+    const uint16_t handle = (uint16_t)((data[1] | ((uint16_t)data[2] << 8)) & 0x0FFFU);
+    if (handle == 0U)
+    {
+        return;
+    }
+    bool schedule = false;
+    portENTER_CRITICAL(&s_drop_credit_mux);
+    if (s_drop_credit_count == 0U)
+    {
+        s_drop_credit_handle = handle;
+    }
+    if (s_drop_credit_count < 0xFFFFFFFFU)
+    {
+        ++s_drop_credit_count;
+    }
+    if (!s_drop_credit_scheduled)
+    {
+        s_drop_credit_scheduled = true;
+        schedule = true;
+    }
+    portEXIT_CRITICAL(&s_drop_credit_mux);
+    if (schedule)
+    {
+        btstack_run_loop_execute_on_main_thread(&drop_credit_callback_context);
+    }
+}
+
 // never supposed to happen, just panic if it does happen anyway
 static void panic_recv_called_from_isr(void) {
     btstack_assert(0);
@@ -140,23 +220,41 @@ static int host_recv_pkt_cb(uint8_t *data, uint16_t len){
         return 0;
     }
 
+    const uint32_t rx_max = (uint32_t)(sizeof(hci_packet_with_pre_buffer) - HCI_INCOMING_PRE_BUFFER_SIZE);
+    if (len == 0U || len > rx_max){
+        log_error("transport_recv_pkt_cb invalid packet len %u", len);
+        return 0;
+    }
+
     xSemaphoreTake(ring_buffer_mutex, portMAX_DELAY);
 
-    // check space
+    // check space: 2-byte length tag + payload
+    const uint32_t need = (uint32_t)len + 2U;
     uint16_t space = btstack_ring_buffer_bytes_free(&hci_ringbuffer);
-    if (space < len){
+    if ((uint32_t)space < need){
         xSemaphoreGive(ring_buffer_mutex);
-        log_error("transport_recv_pkt_cb packet %u, space %u -> dropping packet", len, space);
+        log_error("transport_recv_pkt_cb packet %u (need %u), space %u -> dropping packet", len, (unsigned)need, space);
+        host_recv_note_dropped_acl(data, len);
         return 0;
     }
 
     // store size in ringbuffer
     uint8_t len_tag[2];
     little_endian_store_16(len_tag, 0, len);
-    btstack_ring_buffer_write(&hci_ringbuffer, len_tag, sizeof(len_tag));
+    if (btstack_ring_buffer_write(&hci_ringbuffer, len_tag, sizeof(len_tag)) != 0){
+        btstack_ring_buffer_reset(&hci_ringbuffer);
+        xSemaphoreGive(ring_buffer_mutex);
+        log_error("transport_recv_pkt_cb tag write failed");
+        return 0;
+    }
 
     // store in ringbuffer
-    btstack_ring_buffer_write(&hci_ringbuffer, data, len);
+    if (btstack_ring_buffer_write(&hci_ringbuffer, data, len) != 0){
+        btstack_ring_buffer_reset(&hci_ringbuffer);
+        xSemaphoreGive(ring_buffer_mutex);
+        log_error("transport_recv_pkt_cb payload write failed");
+        return 0;
+    }
 
     xSemaphoreGive(ring_buffer_mutex);
 
@@ -180,15 +278,34 @@ static void transport_notify_packet_send(void *context){
 
 static void transport_deliver_packets(void *context){
     UNUSED(context);
+    const uint32_t rx_max = (uint32_t)(sizeof(hci_packet_with_pre_buffer) - HCI_INCOMING_PRE_BUFFER_SIZE);
     xSemaphoreTake(ring_buffer_mutex, portMAX_DELAY);
-    while (btstack_ring_buffer_bytes_available(&hci_ringbuffer)){
-        uint32_t number_read;
-        uint8_t len_tag[2];
-        btstack_ring_buffer_read(&hci_ringbuffer, len_tag, 2, &number_read);
+    while (btstack_ring_buffer_bytes_available(&hci_ringbuffer) >= 2U){
+        uint32_t number_read = 0U;
+        uint8_t len_tag[2] = {0U, 0U};
+        btstack_ring_buffer_read(&hci_ringbuffer, len_tag, 2U, &number_read);
+        if (number_read != 2U){
+            break;
+        }
         uint32_t len = little_endian_read_16(len_tag, 0);
+        if (len < 1U || len > rx_max ||
+            btstack_ring_buffer_bytes_available(&hci_ringbuffer) < len){
+            log_error("transport_deliver_packets corrupt frame len %lu (avail %lu) -> reset ring",
+                      (unsigned long)len,
+                      (unsigned long)btstack_ring_buffer_bytes_available(&hci_ringbuffer));
+            btstack_ring_buffer_reset(&hci_ringbuffer);
+            break;
+        }
+        number_read = 0U;
         btstack_ring_buffer_read(&hci_ringbuffer, hci_receive_buffer, len, &number_read);
+        if (number_read != len){
+            log_error("transport_deliver_packets short read %lu/%lu -> reset ring",
+                      (unsigned long)number_read, (unsigned long)len);
+            btstack_ring_buffer_reset(&hci_ringbuffer);
+            break;
+        }
         xSemaphoreGive(ring_buffer_mutex);
-        transport_packet_handler(hci_receive_buffer[0], &hci_receive_buffer[1], len-1);
+        transport_packet_handler(hci_receive_buffer[0], &hci_receive_buffer[1], (uint16_t)(len - 1U));
         xSemaphoreTake(ring_buffer_mutex, portMAX_DELAY);
     }
     xSemaphoreGive(ring_buffer_mutex);
@@ -313,19 +430,15 @@ static int transport_can_send_packet_now(uint8_t packet_type) {
 #endif
 
 static int transport_send_packet(uint8_t packet_type, uint8_t *packet, int size){
-    /* S31 使用同步 VHCI，没有 notify_host_send_available 回调。
-       上游同步分支直接 esp_vhci_host_send_packet()，控制器未就绪时
-       ACL 包会被静默丢弃（SDP/AVDTP 因此永远收不到回应）。
-       这里在发送前等待发送可用，最多 100 ms。 */
-    int waited_ms = 0;
-    while (!esp_vhci_host_check_send_available()){
-        if (waited_ms >= 100){
-            log_error("VHCI send unavailable after %d ms, packet type 0x%02x size %d",
-                      waited_ms, packet_type, size);
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(1));
-        waited_ms++;
+    /* S31 的 esp_vhci_host_check_send_available() 在 Controller 处于
+       ENABLED 时返回 true（同步 VHCI，没有 notify_host_send_available）。
+       此前在不可用时 vTaskDelay 循环等待 100 ms，会在 BTstack 任务里阻塞
+       音频泵和定时器。这里改为快速失败：控制器未使能时直接返回错误，由
+       BTstack 按硬件发送失败处理；正常播放路径不会进入等待。 */
+    if (!esp_vhci_host_check_send_available()){
+        log_error("VHCI send unavailable, packet type 0x%02x size %d",
+                  packet_type, size);
+        return -1;
     }
 
     // store packet type before actual data and increase size

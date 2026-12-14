@@ -2,12 +2,13 @@
  * @file pico_compat.h
  * @brief 参考工程 引擎移植用的最小 Pico 兼容层
  *
- * 只覆盖 btstack_avdtp_source.c / btstack_hci.c 真正用到的 Pico API：
- *   - pico/util/queue.h      -> FreeRTOS 临界区保护的环形队列
+ * 仅保留参考工程移植时需要的兼容接口：
+ *   - pico/util/queue.h      -> 历史兼容实现（新代码不要使用；音频 slot/包
+ *                               队列已分别改为固定状态机和无锁环形队列）
  *   - hardware/sync.h        -> portMUX 临界区
  *   - pico/time.h            -> esp_timer_get_time()
  *   - hardware/watchdog.h    -> RAM 里的 scratch 数组（hang 取证占位）
- *   - pico/multicore.h       -> 空实现（编码任务直接使用 FreeRTOS 的
+ *   - pico/multicore.h       -> 空实现（任务创建直接使用 FreeRTOS 的
  *                              xTaskCreatePinnedToCore）
  *   - pico/flash.h           -> 空实现（S31 用 NVS）
  *

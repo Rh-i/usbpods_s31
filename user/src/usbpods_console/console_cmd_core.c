@@ -117,7 +117,8 @@ bool console_cmd_core(const char *line)
     if (strncmp(line, "usbfmt", 6) == 0)
     {
         unsigned rate = 0U, bits = 0U;
-        if (sscanf(line + 6, "%u %u", &rate, &bits) != 2 ||
+        char extra = '\0';
+        if (sscanf(line + 6, "%u %u %c", &rate, &bits, &extra) != 2 ||
             (bits != 16U && bits != 24U))
         {
             console_out("ERR usbfmt\r\n");
@@ -241,6 +242,9 @@ bool console_cmd_core(const char *line)
             }
             console_printf("OK mode %s, rebooting\r\n", input_mode_name(want));
             vTaskDelay(pdMS_TO_TICKS(150));
+            bt_volume_flush();
+            pair_slots_flush();
+            (void)settings_flush();
             esp_restart();
         }
     }
@@ -267,30 +271,47 @@ bool console_cmd_core(const char *line)
         const uint32_t tx1 = a2dp_source_tx_packets();
         const uint32_t drop1 = a2dp_source_push_drops();
         const uint32_t fail1 = a2dp_source_send_failures();
-        console_printf("rates: ms=%u rx_bytes=%lu rx_pkts=%lu tx_pkts=%lu "
-                       "push_drops=%lu send_fails=%lu slot_ready=%u",
-                       (unsigned)((t1 - t0) / 1000),
-                       (unsigned long)(rx1 - rx0),
-                       (unsigned long)(rxp1 - rxp0),
-                       (unsigned long)(tx1 - tx0),
-                       (unsigned long)(drop1 - drop0),
-                       (unsigned long)(fail1 - fail0),
-                       (unsigned)audio_slot_ready_count());
+        /* 先组装完整一行再一次写入；分多次 console_printf 会被 CPU1
+           的异步 EVT 行插进中间，破坏 rates 文本与 UI 解析。 */
+        char linebuf[224];
+        int used = snprintf(linebuf, sizeof(linebuf),
+                            "rates: ms=%u rx_bytes=%lu rx_pkts=%lu tx_pkts=%lu "
+                            "push_drops=%lu send_fails=%lu slot_ready=%u",
+                            (unsigned)((t1 - t0) / 1000),
+                            (unsigned long)(rx1 - rx0),
+                            (unsigned long)(rxp1 - rxp0),
+                            (unsigned long)(tx1 - tx0),
+                            (unsigned long)(drop1 - drop0),
+                            (unsigned long)(fail1 - fail0),
+                            (unsigned)audio_slot_ready_count());
 #ifdef HAVE_LHDC
-        if (get_cur_codec() == CODEC_ID_LHDC)
+        if (used > 0 && (size_t)used < sizeof(linebuf) &&
+            get_cur_codec() == CODEC_ID_LHDC)
         {
             uint32_t enc_calls = 0U, enc_avg = 0U, enc_max = 0U;
             uint32_t over45 = 0U, over5 = 0U;
             codec_lhdc_get_encode_stats(&enc_calls, &enc_avg, &enc_max,
                                         &over45, &over5);
-            console_printf(" enc_avg_us=%lu enc_max_us=%lu enc_over4_5=%lu "
-                           "enc_over5=%lu pktq=%u",
-                           (unsigned long)enc_avg, (unsigned long)enc_max,
-                           (unsigned long)over45, (unsigned long)over5,
-                           (unsigned)codec_lhdc_pktq_depth());
+            const int n = snprintf(linebuf + used, sizeof(linebuf) - (size_t)used,
+                                   " enc_avg_us=%lu enc_max_us=%lu enc_over4_5=%lu "
+                                   "enc_over5=%lu pktq=%u",
+                                   (unsigned long)enc_avg, (unsigned long)enc_max,
+                                   (unsigned long)over45, (unsigned long)over5,
+                                   (unsigned)codec_lhdc_pktq_depth());
+            if (n > 0)
+            {
+                used += n;
+                if ((size_t)used >= sizeof(linebuf))
+                {
+                    used = (int)sizeof(linebuf) - 1;
+                }
+            }
         }
 #endif
-        console_printf("\r\n");
+        if (used > 0)
+        {
+            console_printf("%s\r\n", linebuf);
+        }
         return true;
     }
 
@@ -380,7 +401,7 @@ bool console_cmd_core(const char *line)
         mem_stats_get(&ms);
         console_printf("MEM2 sram_phys=%lu sram_app=%lu sram_static=%lu "
                        "sram_heap_used=%lu sram_heap_total=%lu "
-                       "sram_free=%lu sram_largest=%lu sram_min=%lu\r\n",
+                       "sram_free=%lu sram_largest=%lu sram_min=%lu slot_arena=%lu\r\n",
                        (unsigned long)ms.sram_phys,
                        (unsigned long)ms.sram_app,
                        (unsigned long)ms.sram_static,
@@ -388,7 +409,8 @@ bool console_cmd_core(const char *line)
                        (unsigned long)ms.sram_heap_total,
                        (unsigned long)ms.sram_heap_free,
                        (unsigned long)ms.sram_heap_largest,
-                       (unsigned long)ms.sram_heap_min_free);
+                       (unsigned long)ms.sram_heap_min_free,
+                       (unsigned long)audio_slot_arena_bytes());
         console_printf("IRAM used=%lu total=%lu text=%lu data=%lu\r\n",
                        (unsigned long)ms.iram_used,
                        (unsigned long)ms.iram_total,
@@ -406,9 +428,31 @@ bool console_cmd_core(const char *line)
 #ifdef HAVE_LHDC
     if (strncmp(line, "lhdcbench", 9) == 0)
     {
-        unsigned rate = 192000U, bits = 24U, inx = 5U;
-        (void)sscanf(line + 9, "%u %u %u", &rate, &bits, &inx);
-        codec_lhdc_bench(rate, (uint8_t)bits, (uint8_t)inx);
+        uint32_t rate = 96000U, bits = 24U, inx = 5U;
+        const char *arg = line + 9;
+        if (arg[0] == ' ')
+        {
+            char extra = '\0';
+            if (sscanf(arg, "%lu %lu %lu %c", (unsigned long *)&rate,
+                       (unsigned long *)&bits, (unsigned long *)&inx, &extra) != 3)
+            {
+                console_out("ERR lhdcbench rate bits index\r\n");
+                return true;
+            }
+        }
+        else if (arg[0] != '\0')
+        {
+            console_out("ERR lhdcbench rate bits index\r\n");
+            return true;
+        }
+        if (bits > 24U || inx > 8U ||
+            (rate != 44100U && rate != 48000U && rate != 96000U) ||
+            (bits != 16U && bits != 24U) ||
+            !codec_lhdc_bench(rate, (uint8_t)bits, (uint8_t)inx))
+        {
+            console_out("ERR lhdcbench\r\n");
+            return true;
+        }
         console_out("OK lhdcbench\r\n");
         return true;
     }
@@ -468,8 +512,15 @@ bool console_cmd_core(const char *line)
 
     if (strcmp(line, "list") == 0)
     {
+        /* saved[] 会在 BTstack 任务的 settings_saved_add/remove 中 memmove，
+           先在锁内拷贝快照，再在锁外打印。 */
+        struct {
+            uint8_t mac[6];
+            char    name[SETTINGS_SAVED_NAME_LEN];
+        } rows[SETTINGS_SAVED_N];
+        uint8_t count = 0U;
+        settings_lock();
         user_settings_t *cfg = settings();
-        bool any = false;
         for (uint8_t i = 0U; i < SETTINGS_SAVED_N; ++i)
         {
             const uint8_t *mac = cfg->saved[i].mac;
@@ -477,13 +528,21 @@ bool console_cmd_core(const char *line)
             {
                 break;
             }
+            memcpy(rows[count].mac, mac, 6U);
+            memcpy(rows[count].name, cfg->saved[i].name, sizeof(rows[count].name));
+            rows[count].name[sizeof(rows[count].name) - 1U] = '\0';
+            ++count;
+        }
+        settings_unlock();
+        for (uint8_t i = 0U; i < count; ++i)
+        {
+            const uint8_t *mac = rows[i].mac;
             console_printf("%u: %02X:%02X:%02X:%02X:%02X:%02X %s\r\n",
                            (unsigned)(i + 1U),
                            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-                           cfg->saved[i].name);
-            any = true;
+                           rows[i].name);
         }
-        if (!any)
+        if (count == 0U)
         {
             console_out("list: empty\r\n");
         }

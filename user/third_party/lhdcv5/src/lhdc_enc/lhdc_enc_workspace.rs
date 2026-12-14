@@ -14,7 +14,6 @@
 
 #![allow(non_camel_case_types)]
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 #[allow(unused_imports)]
 use alloc::vec;
 use crate::common::lhdc_level::LevelTable;
@@ -71,7 +70,7 @@ pub struct fdata_enc_buffer_struct {
 impl fdata_enc_buffer_struct {
     fn count_calc(ms_max: usize, khz_max: usize, max_frame_size: usize) -> usize {
         let max_frame_size_10ms = khz_max * 100 / 10000;
-        if ms_max == 50 && (khz_max == 48000 || khz_max == 96000 || khz_max == 192000) {
+        if ms_max == 50 && (khz_max == 48000 || khz_max == 96000) {
             max_frame_size_10ms
         } else if max_frame_size > 480 {
             max_frame_size

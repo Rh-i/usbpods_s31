@@ -36,13 +36,29 @@ def vscode_port() -> str | None:
         return None
     port = data.get("idf.port")
     if isinstance(port, str) and port not in ("", "detect"):
-        return port
+        # .vscode/settings.json 里的端口可能已过期；Linux 上确认设备
+        # 仍存在才采用，否则让 esptool 自动探测。
+        if os.name == "nt" or os.path.exists(port):
+            return port
     return None
+
+
+def esptool_python() -> str:
+    """Prefer the ESP-IDF virtualenv Python so `-m esptool` is available."""
+    env_py = os.environ.get("IDF_PYTHON_ENV_PATH")
+    if env_py:
+        if os.name == "nt":
+            candidate = Path(env_py) / "Scripts" / "python.exe"
+        else:
+            candidate = Path(env_py) / "bin" / "python"
+        if candidate.exists():
+            return str(candidate)
+    return sys.executable
 
 
 def detect(port: str | None, baud: int) -> dict:
     cmd = [
-        sys.executable, "-m", "esptool",
+        esptool_python(), "-m", "esptool",
         "--chip", "esp32s31",
         "--baud", str(baud),
     ]
@@ -55,7 +71,9 @@ def detect(port: str | None, baud: int) -> dict:
     if proc.returncode != 0:
         raise RuntimeError(
             "esptool flash-id failed. Connect the board and pass --port, "
-            "or use --profile N16R32|N32R16V.\n" + output
+            "or use --profile N16R32|N32R16V.\n"
+            "If esptool is only installed in the ESP-IDF venv, run "
+            "`. user/tools/env/env_idf.sh` first.\n" + output
         )
 
     chip = re.search(r"Chip type:\s*(\S+)", output)

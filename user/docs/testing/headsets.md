@@ -1,409 +1,281 @@
-# 三副耳机全协议 / 全参数测试矩阵
+# 耳机回归测试与实测记录
 
-本文是硬件回归测试的唯一清单。每个组合都要记录连接、播放、暂停、切槽和 TUI 指标；听感由测试者确认，指标从 TUI 顶栏和固件日志读取。
+本文是 USBPods S31 的硬件回归清单和实测记录。听感由测试者确认，协议/指标通过 TUI、
+WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 主机能力
+（LHDC 最高 96k/24）；该变更在无耳机条件下只做了构建、Rust 单测、协议/bench 静态检查，
+第 5 节列出耳机回来后的回归项。本文第 4 节含 192k 的数据均为移除前的历史基线，不能
+当作当前版本的验收结果。**
 
-## 测试环境
+## 1. 测试环境
 
-- 固件：当前 `main` 构建（LHDC 热代码在 IRAM；BTstack+Controller 与全部编码器在 CPU1；USB/控制台在 CPU0）。
-- 主机：PipeWire，TUI `python3 user/tools/usbpods_tui/usbpods_tui.py`。
-- 三副耳机分别放在槽位 1/2/3，槽位 4 留空。
-- 每次切换编码/格式前确认槽位配置：`Enter/空格` 开关编码，`←/→` 改 LDAC/LHDC 码率、采样率、位深；编码开关和格式下次连接生效，码率运行中生效。
-- 每次测试前记录 TUI 顶部：`USB 速率/位深`、`编码 速率/位深`、`流 kbps`、`CPU0/CPU1`、`RAM`。
+- 固件：v1.0.7（`0x155550`）构建；统一双核布局（Controller 任务/中断、BTstack、全部编码器
+  在 CPU1；USB、控制台、设置、状态灯在 CPU0）。
+- 主控：ESP32-S31-WROOM-3（N16R32，16 MB Flash + 32 MB PSRAM）。
+- 主机：Linux + PipeWire，WebUI/TUI 二选一运行；或 Windows + WebUI（手动切系统声音格式）。
+- 每次测试前记录：USB 实际格式、编码格式/码率、CPU0/CPU1、内部 SRAM/PSRAM、`tx_pkts`、
+  `push_drops`、`send_fails`、`slot_ready`、HWM/内存快照。
+- 每次切换编码/格式前确认槽位配置：编码开关和手动格式在下次连接生效；LDAC/LHDC 码率
+  支持运行中热切；TX 功率下次连接生效。
 
-## 耳机能力与参数
+## 2. 耳机与编码能力
 
 ### 槽位 1：AirPods Pro 2
 
-| 编码 | 采样率 | 位深 | 其他参数 | 备注 |
-|---|---|---|---|---|
-| AAC-ELD | 48000 | 16 | FDK AOT39，480 样本/10ms，VBR5 256kbps | 固定 48k；AirPods 只通告 48k |
-| AAC-LC | 44100 / 48000 | 16 | LATM/MCP1，CBR，峰值受 MTU 限制 | 优先 48k，不支持时 44.1k |
-| SBC | 44100 / 48000 | 16 | JOINT_STEREO，16 blocks，8 subbands，bitpool 53 | 优先 48k；44.1k 时固件内部重采样 |
+| 编码 | 采样率 | 位深 | 参数/备注 |
+|---|---|---|---|
+| AAC-ELD | 48000 | 16 | FDK AOT39，480 样本/帧，VBR5 256 kbps；固定 48k |
+| AAC-LC | 44100 / 48000 | 16 | LATM/MCP1，CBR，峰值受实际 media MTU 限制 |
+| SBC | 44100 / 48000 | 16 | JOINT_STEREO，bitpool 53；44.1k 由固件重采样 |
 
 ### 槽位 2：Sony WF-1000XM4
 
-| 编码 | 采样率 | 位深 | 码率/质量 | 备注 |
-|---|---|---|---|---|
-| LDAC | 44100 / 48000 / 88200 / 96000 | 16 / 24 | 330 / 660 / 990 kbps（运行中可切） | 990 用 0x1000 掩码（禁用 2-DH5，5-slot 只剩 3-DH5）；AUTO/ABR 也测 |
-| AAC-LC | 44100 / 48000 | 16 | CBR | 与 LDAC 对比 |
-| SBC | 44100 / 48000 | 16 | JOINT_STEREO，bitpool 53 | 重点回归：之前的 2 秒停顿/稳定振铃 |
+| 编码 | 采样率 | 位深 | 参数/备注 |
+|---|---|---|---|
+| LDAC | 44.1 / 48 / 88.2 / 96 kHz | 16 / 24 | 330 / 660 / 990 kbps，支持运行中热切；990 使用 3-DH5 掩码（0x1000） |
+| AAC-LC | 44.1 / 48 kHz | 16 | CBR |
+| SBC | 44.1 / 48 kHz | 16 | JOINT_STEREO，bitpool 53；曾重点回归 2 秒停顿/振铃问题 |
 
 ### 槽位 3：MOONDROP MIRAGE
 
-| 编码 | 采样率 | 位深 | 码率 | 核心分配 |
-|---|---|---|---|---|
-| LHDC V5 | 44100 / 48000 / 96000 / 192000 | 16 / 24 | 256 / 400 / 500 / 900 / 1000 kbps（44.1k 最高 900；1000 自动降级） | 全部 LHDC 编码与 BTstack 同在 CPU1；192k/1000 稳态约 76–83% |
-| AAC-LC | 44100 / 48000 | 16 | CBR | — |
-| SBC | 44100 / 48000 | 16 | JOINT_STEREO | — |
+| 编码 | 采样率 | 位深 | 参数/备注 |
+|---|---|---|---|
+| LHDC V5 | 44.1 / 48 / 96 kHz | 16 / 24 | 256 / 400 / 500 / 900 / 1000 kbps；44.1k 最高 900（1000 自动降为 900）；96k 固定 24-bit；192k/24 已移除 |
+| AAC-LC | 44.1 / 48 kHz | 16 | CBR |
+| SBC | 44.1 / 48 kHz | 16 | JOINT_STEREO |
 
-## 用例编号
+## 3. 测试用例矩阵
 
 ### 公共用例
 
 | ID | 用例 | 步骤 | 通过标准 |
 |---|---|---|---|
-| C1 | 连接/播放 | 选槽位 → `g`，主机播放 1 kHz 测试音 | `stream=1 playing=1`，有声音 |
-| C2 | 暂停/恢复 | 主机暂停 10 秒再播放 | 3 秒内恢复，无旧音频、无长时间无声 |
-| C3 | 长时间暂停 | 暂停 60 秒后恢复 | 3 秒内恢复（AAC-ELD 重点） |
-| C4 | 切槽播放 | 播放中切到另一槽再切回 | 新槽出声，旧槽不残留，无 USB 重新枚举 |
-| C5 | 音量同步 | TUI `+/-`、主机音量、耳机按键 | 三处同步，无跳变 |
-| C6 | 断线重连 | 耳机放回仓/关机再开机 | 自动回连或 `g` 可回连，`stream=1` |
-| C7 | TUI 指标 | 播放中观察 `metrics` | `push_drops`、`send_fails` 不持续增长 |
-| C8 | USB 格式 | 主机分别用 48k/16、48k/24、96k/24、192k/24（可用的编码） | 16-bit 编码内部重采样/截断，24-bit 编码只接受匹配格式；无 EPIPE/无声 |
+| C1 | 连接/播放 | 选槽位 → 连接，主机播放测试音 | `stream=1 playing=1`，有声音 |
+| C2 | 暂停/恢复 | 主机暂停 10 秒后播放 | 3 秒内恢复，无旧音频、无持续无声 |
+| C3 | 长暂停 | 暂停 60 秒后播放 | 3 秒内恢复；AAC-ELD/LDAC/LHDC 都要测 |
+| C4 | 切槽播放 | 播放中切到另一槽再切回 | 新槽出声，旧槽无残留，无 USB 重新枚举 |
+| C5 | 音量同步 | WebUI/TUI、主机音量、耳机按键 | 三处同步且无跳变；重启后音量保持 |
+| C6 | 断线重连 | 耳机放回仓/关机再开机 | 自动回连或手动连接成功，`stream=1` |
+| C7 | 稳态指标 | 播放中观察 `metrics`/`rates` 30–60 秒 | `push_drops`、`send_fails` 不持续增长 |
+| C8 | USB 格式/位深 | 分别用 48k/16、48k/24、96k/24 和错误 alt（含 176.4/192k 请求应被拒绝） | 16-bit 编码内部重采样；24-bit 编码要求 rate 匹配，16-bit 同 rate 主机 PCM 走位深扩展兜底；无 EPIPE/无声 |
+| C9 | `tasks` 诊断 | 连接/切 codec 时执行 `tasks` | 输出正常、不崩溃/不乱码；观察各任务 HWM |
+| C10 | 反复重连/轮询 | 播放中频繁 `metrics`/`rates`/`trace`，并断开重连 AAC/LHDC/LDAC | 不触发 UAF/崩溃；串口不会卡死 |
 
-### 槽位 1：AirPods Pro 2
+### 槽位 1（AirPods Pro 2）
 
-| ID | 编码 | 参数 | 步骤 | 通过标准 |
-|---|---|---|---|---|
-| A1 | AAC-ELD | 48k/16 | 连接，播放，暂停 60s，恢复 | 出声；恢复 ≤3s；`stream=1` |
-| A2 | AAC-LC | 44.1k/16 | 连接，播放 | 出声；`codec_rate=44100` 或主机切到 44.1k 后正常 |
-| A3 | AAC-LC | 48k/16 | 连接，播放 | 出声；无杂音/停顿 |
-| A4 | SBC | 44.1k/16 | 连接，播放 | 出声；`sbc_bp=53`；无规律停顿 |
-| A5 | SBC | 48k/16 | 连接，播放 | 出声；无规律停顿 |
-| A6 | 三者切换 | AAC-ELD → AAC → SBC → AAC-ELD | 每次断开重连 | 每次都能出声；无“第 4 种编码失效”（endpoint 池） |
+| ID | 编码/参数 | 步骤 | 通过标准 |
+|---|---|---|---|
+| A1 | AAC-ELD 48k/16 | 连接播放，暂停 10/60 s 恢复 | 出声；恢复 ≤3 s；`push_drops=0` |
+| A2 | AAC-LC 44.1k/16 | 连接播放 | 出声；重采样路径正常 |
+| A3 | AAC-LC 48k/16 | 连接播放，重连并同时轮询 metrics | 出声；无杂音/停顿/崩溃 |
+| A4 | SBC 44.1k/16 | 连接播放 | 出声；`sbc_bp=53` |
+| A5 | SBC 48k/16 | 连接播放 | 出声；无规律停顿 |
+| A6 | 编码切换 | AAC-ELD → AAC → SBC → AAC-ELD | 每轮都出声；stream endpoint 池不耗尽 |
+| A7 | 位深切换 | 主机切 16-bit/24-bit alt | 16-bit codec 截断/重采样；不无声、不崩溃 |
 
-### 槽位 2：WF-1000XM4
+### 槽位 2（WF-1000XM4）
 
-| ID | 编码 | 参数 | 步骤 | 通过标准 |
-|---|---|---|---|---|
-| W1 | LDAC | 96k/24、990/660/330 | 连接，播放；运行中依次切 990→660→330→990 | 每档出声；切换 ≤1s；无断连 |
-| W2 | LDAC | 48k/24、990 | 连接，播放 | 出声；CPU1 在预算内 |
-| W3 | LDAC | 96k/16、990 | 连接，播放 | 出声；16-bit slot 正常 |
-| W4 | AAC-LC | 44.1k/16、48k/16 | 连接，播放 | 出声；无停顿 |
-| W5 | SBC | 44.1k/16、48k/16 | 连接，播放 | 出声；**不再出现每 2 秒停顿/稳定振铃** |
-| W6 | 编码切换 | LDAC → AAC → SBC → LDAC | 每次重连 | 每次出声；endpoint 池不耗尽 |
+| ID | 编码/参数 | 步骤 | 通过标准 |
+|---|---|---|---|
+| W1 | LDAC 96k/24 990/660/330 | 连接播放；运行中 990→660→330→990 | 每档出声；热切 ≤1 s；无断连 |
+| W2 | LDAC 48k/24 990 | 连接播放 | 出声；CPU1 在预算内 |
+| W3 | LDAC 96k/16 990 | 连接播放 | 出声；16-bit slot 正常 |
+| W4 | AAC-LC 44.1k/48k 16-bit | 连接播放 | 出声；无停顿 |
+| W5 | SBC 44.1k/48k 16-bit | 连接播放 | 出声；不出现 2 秒停顿/振铃 |
+| W6 | 编码切换 | LDAC → AAC → SBC → LDAC | 每次出声；无残留包/池冲突 |
+| W7 | 暂停恢复 | 暂停 10/60 s；含 `LDAC.flush` 新路径 | 恢复无旧音频，时间戳连续 |
 
-### 槽位 3：MOONDROP MIRAGE
+### 槽位 3（MOONDROP MIRAGE）
 
-| ID | 编码 | 参数 | 步骤 | 通过标准 |
-|---|---|---|---|---|
-| M1 | LHDC | 192k/24、1000 | 连接，播放，观察 CPU | 出声；CPU1 ≤95%；无持续 `send_fails` |
-| M2 | LHDC | 192k/24、900 | 连接，播放 | 出声；CPU1 低于 1000 档 |
-| M3 | LHDC | 192k/24（原 192k/16 已移除） | 连接，播放 | 出声；固件按 192K 24-bit profile 协商；16-bit 请求会被改成 24-bit |
-| M4 | LHDC | 192k/24、500/400/256 | 连接，播放 | 出声；CPU1 明显低于 1000 档 |
-| M5 | LHDC | 96k/24、1000/900/500 | 连接，播放 | 出声；编码在 CPU1（与 BTstack 同核），CPU1 ≤95% |
-| M6 | LHDC | 48k/24、1000/500 | 连接，播放 | 出声 |
-| M7 | LHDC 热切码率 | 192k/24，1000→500→1000 | 播放中 `←/→` 切码率 | 每档出声；不重连；无持续丢包 |
-| M8 | LHDC 切采样率 | 192k→96k→48k | 改格式后重连 | 每次出声；编码任务在正确核心 |
-| M9 | AAC-LC | 44.1k/16、48k/16 | 连接，播放 | 出声 |
-| M10 | SBC | 44.1k/16、48k/16 | 连接，播放 | 出声；无提速/噪声 |
+| ID | 编码/参数 | 步骤 | 通过标准 |
+|---|---|---|---|
+| M1 | LHDC 96k/24 1000/900/500 | 连接播放，观察 CPU/丢样 | 出声；CPU1 预算内；稳态 `send_fails=0`、`push_drops=0` |
+| M2 | LHDC 96k/24 256/400/auto | 连接播放/热切 | 出声；auto→900；稳态丢样=0 |
+| M3 | LHDC 48k/24 1000/500 | 连接播放 | 出声；稳态丢样=0 |
+| M4 | LHDC 48k/16 | 连接播放 | 出声；16-bit profile 正常 |
+| M5 | LHDC 44.1k/24/16 | 连接播放；1000 档 | 出声；1000 自动钳到 900；实际 kbps 240/480 档正常 |
+| M6 | LHDC 96k/16 请求 | 修改槽位配置为 96k/16 后连接 | 固件按 96k/24 profile 协商（高采样率固定 24-bit） |
+| M7 | LHDC 热切码率 | 96k/24 1000→500→1000→auto | 不重连；每档出声；无持续丢包 |
+| M8 | LHDC 切采样率 | 96k→48k→44.1k→96k | 重连后每档出声 |
+| M13 | LHDC 192k 移除/旧 NVS | 新配置请求 192k；旧 NVS `lhdc_hz=4` 连接 | 新配置明确拒绝；旧 code4 读取为 96k；主机 USB 只暴露 44.1/48/88.2/96k |
+| M9 | AAC-LC 44.1k/48k | 连接播放 | 出声 |
+| M10 | SBC 44.1k/48k | 连接播放 | 出声；无提速/噪声 |
+| M11 | 暂停恢复/空载 | 暂停 10/60 s，主机不播放 | 无 AVRCP release 风暴；恢复无旧音频 |
+| M12 | 异常 MTU/重配 | 如条件允许，模拟较小 L2CAP media MTU | 不因固定 656 包预算导致全部发送失败（待硬件/协议栈工具验证） |
 
-## 结果记录表
+## 4. 历史实测结果（修复前基线，供对比）
 
-每个用例记录一行：
+### 2026-12-08/09：槽位 1 / 2 全档位
 
-| ID | 耳机 | 编码/参数 | USB 格式 | 编码格式 | 流 kbps | CPU0 | CPU1 | RAM | 听感 | 丢包/失败 | 结论 |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-|  |  |  |  |  |  |  |  |  |  |  |  |
+- 环境：v1.0.x 开发固件，USB 48k/16 或 96k/24，PipeWire 手动切格式，串口直测。
+- AirPods Pro 2：AAC-ELD 48k/16（CPU1≈66%，0 丢样）、AAC-LC 48k/16（CPU1≈47%）、SBC 48k/16（CPU1≈21%）均通过；AAC/SBC 44.1k 协商路径早期已验证。
+- WF-1000XM4：LDAC 96k/24 990（CPU1≈77%，热切 330/48%、660/70% 通过）、96k/16 990（≈75%）、48k/24 990（≈69%）、AAC 48k/16（≈46%）、SBC 48k/16（≈22%）均通过；SBC 周期停顿问题在编码任务修复后通过。
+- 当时的 LHDC 未上耳机测试；后续 LHDC 专项数据见下。
 
-## 已知限制
+### 2026-12-09：MOONDROP MIRAGE（LHDC 专项，历史固件）
 
-- LHDC 的 16-bit 量化表只调到 48k（AOSP Rust 与 Savitech C 实现一致）；96k/192k 的 profile 是 24-bit。固件不再协商 96k/192k 的 16-bit；如果耳机只在高采样率报 16-bit，则选 LHDC 48k/16，由主机源侧重采样到 48k，固件不做位深转换。
-- LHDC 192k/24 支持 900/1000；编码器与 Controller、BTstack 同在 CPU1，IRAM 已包含编码热代码。900/1000 需要 200 包/s，对链路包率/RF 余量要求很高。
-- USB 等时中断在 192k 下会使用较多 ISR 栈；`CONFIG_FREERTOS_ISR_STACKSIZE` 已从 2096 提升到 4096，避免 IDLE0 栈保护重启。
-- 96k/48k 的 LHDC 900/1000 与 Controller、BTstack 同核（CPU1），CPU1 会明显高于 192k/500 场景。
-- 内部 RAM 因 IRAM 放置减少约 20 KB；若 LHDC 初始化失败或 `ram_largest` 过小，需要缩减 IRAM 集合。
-- 测试结果只代表对应耳机/固件/主机 PipeWire 版本；换主机或换耳机固件后需重测。
+- 96k/24 1000/900/500：CPU1≈71/67/58%，约 200/200/100 包/s，稳态 `push=0`。
+- 48k/24 1000/500：CPU1≈63/50%，通过。
+- **以下 192k/24 条目为已移除功能的历史记录**：192k/24 500/400/256：CPU1≈21–23%，
+  100 包/s，通过；192k/24 900/1000 在“S31 保持 master + ACL credit 10 + 16 包队列 +
+  2-DH5（0x2000）+ startup trim/resync”等条件下曾测得 60 秒 200.8 包/s、`push=0`、
+  CPU1≈77–88%；1000 kbps 与内容/RF 相关：纯 440 Hz 单音 CPU1 接近 100%，真实音乐约
+  76–79%，边界档不保证所有内容/距离 0 丢样。当前版本已不支持 192k/24。
+- 44.1k/1000：编码帧约 682 B + 2 B 头，超过 `LHDC_MTU_FOR_PACKING=656` 与常见 sink
+  预算，固件自动降为 44.1k/900。
+- 历史上还测得 192k/16 会落到未调校量化表；当时 96/192k 只协商 24-bit；当前 192k 移除后，
+  96k 仍固定 24-bit，只报 16-bit 的高采样率耳机降级到 48k/16 或 44.1k/16。
+- 后续内部 RAM 收紧（2026-12-13/14）把 LHDC IRAM 从 20,458 B 精简到 14,754 B、编码包
+  共享池移到 PSRAM（11,392 B），并在 96k/24 上做过 `lhdcbench` 278 ms/200 帧。
+- 2026-12-14 第二轮修复时 `.iram1.lhdc` 共 9 个热函数、15,856 B；移除 192k 后同一组
+  9 个热函数属性保持不变，链接段缩小为 15,232 B（编译优化减少约 624 B）。
 
-## 2026-12-08 实测结果：槽位 1 / 2
+### 2026-12-13/14：内存收敛阶段实测
 
-环境：当前 `main` 构建；TUI 未运行，串口直接驱动；主机 PipeWire 节点手动切到对应格式；播放 48k/16 或 96k/24 的 1 kHz 测试音。
+- AAC-ELD：关闭 SBR 后内部工作区明显下降；AirPods 上 33 AU/s、`push_drops=0`，
+  CPU1≈71–83%（不同版本测量点）。
+- LDAC 990/96/24：`ldac_enc` 栈从 8 KiB 缩到 4 KiB 时 HWM 约剩 2.1 KiB，播放正常；
+  CPU1≈78%，`push_drops=0`。
+- 编码包共享池移 PSRAM 后，AAC-ELD 内部空闲约 163 KiB、最大连续块约 98 KiB；
+  LDAC/LHDC 当时未重新上耳机回归。
+- **2026-12-14 代码审查发现 btstack 16 KiB 栈在 LHDC 连接时会被 Rust 按值构造的约
+  23 KiB 栈帧压穿。最终修复不是扩大任务栈，而是把 `enc::Context` 的 `ebuffer`、
+  `encoded_data_ch0/ch1` 改为 `Box` 堆分配；反汇编确认初始化主构造链约 6.6 KiB
+  （ffi 832 B + Parameters 592 B + Context::new 4,096 B + 下层 928 B 等），
+  `btstack` 保持 16 KiB，需用 `LHDC init stack HWM` 实测确认余量。**
 
-**2026-12-09 测试者确认：槽 1/2 上表中所有档位都有声音，除 LHDC 外没有发现 bug。LHDC（槽 3）仍未测试，因为当前没有 LHDC 设备。**
+### 2026-12-14 修复后实测（AAC-ELD / AirPods Pro；192k 移除前的上一构建）
 
-### 槽位 1：AirPods Pro 2
+- 烧录 `0x156e40` 旧构建（LHDC 192k/24 仍存在），启动日志正常：16 MB Flash、32 MB PSRAM、
+  16 KiB `btstack` 栈；`MEM2` 显示 `sram_static≈66.6 KiB`、`slot_arena=11,520 B`（AAC-ELD）、
+  `sram_free≈214.8 KiB`、`sram_largest≈147 KiB`（优化前 AAC-ELD 连接时 free≈161.7 KiB、
+  largest≈94.2 KiB、static≈132.0 KiB）。
+- AAC-ELD 48k/16 256 kbps 活跃播放（48k/16 测试 WAV）：`rx≈192 KB/s`、`tx≈33–34 包/s`、
+  `push_drops=0`、`send_fails=0`，CPU1≈65–67%，CPU0≈2–6%；`tasks` 多次采样观察栈余量：
+  `btstack` 剩余约 12.8 KiB、`eld_enc` 约 6.7 KiB、`usb`/`console`/`settings`/`status_led`
+  均正常；80 s 连续测试音频播放期间 `push_drops=0`、`send_fails=0`。
+- 暂停 10 s（PipeWire Pause）期间进入 `SILENCE_ON` 保活、无丢样，Start 后 `SILENCE_OFF`
+  恢复；音量 46↔60（AVRCP/界面同步）正常；48k/16↔48k/24 主机切换后能回到 16-bit 并继续播放。
+- 断开连接后 `slot_arena=0`、编码器/FDK 释放，内部 `sram_free≈279 KiB`；重连并保持主机
+  PCM 活跃时重新分配 11,520 B，`push_drops=0`；槽位拨号中途切回 AirPods（取消旧 page）
+  不再出现 `0x56 BTSTACK_MEMORY_ALLOC_FAILED`（实测约 4–6 s 恢复）。
+- 控制台：非法 `txpower`/`vol`/`slotcfg` 参数返回 ERR；`rates` 单行输出；`reboot` 输出后
+  重启并重连；`lhdcbench` 在流活跃时被拒绝（`ERR lhdcbench`）；WebUI 重启后 trace 缓存
+  正确清空并从新 boot 的 seq=0 开始。
+- **XM4 / LDAC 96k/24 990 kbps**（连接就绪后复测）：`usb=96000/24`、`codec=96000/24/990`，
+  活跃测试音频播放 `rx≈575.9 KB/s`、`tx≈187–188 包/s`、`push_drops=0`、`send_fails=0`，
+  CPU0≈5–7%、CPU1≈77–82%；`tasks` 显示 `ldac_enc` HWM 剩 2,156 B、`btstack` 12,892 B；
+  `MEM2` `slot_arena=49,152 B`、`sram_free≈202.0 KiB`、`sram_largest≈100.4 KiB`。
+  运行中热切 990→660→330→990 kbps 正常（`kbps` 随之变化，CPU1 约 72/69/56/72%），
+  无丢样/发送失败；Pause→Start 测试 `push_drops=0`、`send_fails=0`，恢复后发送率回到
+  约 188 包/s。
+- **AAC-LC（MIRAGE，48k/16）**：165 kbps、`usb=48000/16`、`codec=48000/16`，
+  `rx≈192 KB/s`、`tx≈46–47 包/s`、`push_drops=0`、`send_fails=0`，CPU1≈49–50%；
+  `slot_arena=65,536 B`。
+- **SBC（MIRAGE，48k/16）**：bitpool 53、`rx≈192 KB/s`、`tx≈75 包/s`、`push_drops=0`、
+  `send_fails=0`，CPU1≈28%；`tasks` `sbc_enc` HWM 6,444 B，`slot_arena=8,192 B`。
+- **LHDC 全格式/档位矩阵（MIRAGE，音乐类测试音；稳态窗口；192k 移除前的上一构建）**：
+  以下均 `push_drops=0`、`send_fails=0`，USB/编码格式匹配并自动完成主机切换；192k/24 行为
+  历史记录，当前版本已移除该档位：
+  - 192k/24（已移除）：256/400/500/900/1000/auto 全部通过，CPU1≈73/77/79/80/89/87%，
+    1 秒窗口 `tx` 100/100/100/100/200/201 包/s；`slot_arena=63,360 B`。
+  - 96k/24：全部码率通过，CPU1≈60–69%，`tx` 100/100/100/200/201/200；arena 46,080 B。
+  - 48k/24：全部通过，CPU1≈51–61%，`tx` 100/100/100/100/200/200；arena 46,080 B。
+  - 48k/16：全部通过，CPU1≈51–62%，`tx` 200/99/100/200/200/200；arena 30,720 B。
+  - 44.1k/24：全部通过，CPU1≈48–58%，有效 `kbps` 240/400/480/900/900(auto)；
+    44.1k 下 256/500 档实际速率按 44.1k 表显示 240/480，设置 1000 自动钳到 900。
+  - 44.1k/16：全部通过，CPU1≈47–58%，有效 `kbps` 240/400/480/900/900。
+  - 96k/16 配置（旧构建同时测了 192k/16）：sink 支持 24-bit 时固件按策略协商为 96k/24
+    （旧构建的 192k/16 在当时协商为 192k/24）；当前只保留 96k/24，192k 请求被拒绝。
+  - 历史说明：用纯 440/880 Hz 单音做旧 **192k/24 900/1000** 压力测试时，CPU1 会到 100%、
+    `slot_ready` 满载并出现 slot 丢样和 `IDLE1` task watchdog 警告（该档位已移除）；
+    换音乐类信号后同档位稳态 `push_drops=0`。
+- 历史修复（192k 移除前）：UAC2 `GET_RANGE` 控制缓冲 64 B 曾截断 6 档采样率响应（74 B），
+  导致 ALSA 只看到 44.1/48/88.2/96/176.4 而没有 192k（PipeWire 报 `requested 192000,
+  got 176400`）；当时把 `CFG_TUD_AUDIO_FUNC_1_CTRL_BUF_SZ` 调为 96 B 后
+  `/proc/asound/card2/stream0` 列出 192000。随后移除 LHDC 192k/24 与 UAC2 176.4/192k：
+  时钟范围收敛为 4 档（50 B），控制缓冲回退 64 B。
+- 上一构建测试结束后已重启清空累计 `push_drops`，restore slot2 原始配置（旧固件停在
+  LHDC 192k/24 900），当前稳态 `push_drops=0`、`send_fails=0`。
+- 曾在前一轮构建观察到一次重连后 `push_drops=16320`（34×480）后稳定；该轮修复已消除
+  连接时的冗余同步 NVS 写入（`tx_power`/`settings_saved_add`/`apply_slot_audio_cfg`），
+  本轮多次重连/活跃播放/reboot 未再复现，仍需长播确认。
 
-| ID | 编码/参数 | USB 格式 | 编码格式 | 流 | CPU1（播放中） | 8s 发包 | push_drops | send_fails | 结论 |
-|---|---|---|---|---|---|---|---|---|---|
-| A1 | AAC-ELD 48k/16 | 48k/16 | 48k/16 | 256 kbps | 66% | +266 | 0 | 0 | 协议/指标通过 |
-| A3 | AAC-LC 48k/16 | 48k/16 | 48k/16 | 240–256 kbps | 47% | +374 | 0 | 0 | 协议/指标通过 |
-| A5 | SBC 48k/16 | 48k/16 | 48k/16 | bitpool 53 | 21% | +400 | 0 | 0 | 协议/指标通过 |
+### 2026-12-14 LHDC 192k/24 与 USB 176.4/192k 移除后（无耳机，v1.0.7 构建前）
 
-补充：A2（AAC 44.1k）、A4（SBC 44.1k）的 44.1k 协商路径此前已验证过，44.1 主机流由固件内部重采样；本轮未重复。
+- 构建：`usbpods_s31.bin` `0x155550`（较上版 `0x156e40` 少 6,384 B flash）；ELF
+  `.iram0.text` 110,294 B（`.iram1.lhdc` 15,232 B，9 个热函数属性不变）、
+  `.dram0.data` 14,416 B、`.dram0.bss` 52,136 B；静态 DRAM 66,552 B。Rust
+  `cargo test --lib` 3/3 通过（`lhdc_level`、`Context` 96k 上限、`Parameters` 拒绝 192k/
+  接受 96k）；`cargo check --release --lib --target riscv32imafc-unknown-none-elf` 通过。
+- 主机 USB 枚举：新固件烧录后 `/proc/asound/card2/stream0` 的 24-bit 与 16-bit alt 均只列
+  `Rates: 44100, 48000, 88200, 96000`（176.4/192k 已移除）；`CFG_TUD_AUDIO_FUNC_1_CTRL_BUF_SZ`
+  回退 64 B。测试主机上残留的 PipeWire `clock.force-rate=192000` 已清理，allowed-rates
+  设为 4 档。
+- 控制台（无耳机，无需 A2DP 连接）：`slotcfg 2 lhdc_hz 192000` → `ERR slotcfg lhdc_hz`；
+  `lhdcbench 192000 24 7` → `ERR lhdcbench`；
+  `lhdcbench 96000 24 7` → OK，200 帧 387,788 us（516 fps）、200 包 / 112,800 B，
+  handle 初始化内部 heap 约降 40.8 KiB（246,907→206,063）、PSRAM 约降 19.5 KiB
+  （33,546,624→33,527,164），bench 栈 HWM 24,488（32 KiB 栈）；
+  `lhdcbench 48000 24 7` → 245,226 us（816 fps）；`lhdcbench 48000 16 5` → 192,944 us
+  （1,037 fps）；`lhdcbench 44100 24 7` → 226,181 us（884 fps，122,800 B）；
+  `lhdcbench 44100 16 5` → 192,984 us（1,036 fps，54,800 B）。
+- `MEM2` 空闲快照：`sram_static=66,560`、`sram_free=279,795`、`sram_largest=212,992`；
+  IRAM `used=110,336`。已通过控制台恢复 slot2 配置为
+  `lhdc=auto lhdc_hz=auto lhdc_bits=auto`（重启后确认持久化）。
+- **未执行**：无耳机，未做 LHDC 96k/24 A2DP 协商/听感回归、legacy NVS `lhdc_hz=4` 实际迁移
+  上板验证和 96k 长播；见第 5 节。上一节旧构建的 192k/24 结果不属于当前验收。
 
-### 槽位 2：WF-1000XM4
+### 2026-12-15 AirPods Pro（槽位 1）回归（最终固件 `0x155550`）
 
-| ID | 编码/参数 | USB 格式 | 编码格式 | 流 | CPU1（播放中） | 发包 | push_drops | send_fails | 结论 |
-|---|---|---|---|---|---|---|---|---|---|
-| W1 | LDAC 96k/24 990 | 96k/24 | 96k/24 | 990 kbps | 77% | +1615 | 0 | 0 | 通过；运行中 990→660→330→990 全部生效（CPU1 77/70/48/77%） |
-| W1b | LDAC 96k/24 660 | 96k/24 | 96k/24 | 660 kbps | 70% | — | 0 | 0 | 热切通过 |
-| W1c | LDAC 96k/24 330 | 96k/24 | 96k/24 | 330 kbps | 48% | — | 0 | 0 | 热切通过 |
-| W3 | LDAC 96k/16 990 | 96k/16 | 96k/16 | 990 kbps | 75% | +1498 | 0 | 0 | 通过 |
-| W2 | LDAC 48k/24 990 | 48k/24 | 48k/24 | 990 kbps | 69% | +1499 | 0 | 0 | 通过 |
-| W4 | AAC-LC 48k/16 | 48k/16 | 48k/16 | 240–320 kbps | 46% | +374 | 0 | 0 | 通过 |
-| W5 | SBC 48k/16 | 48k/16 | 48k/16 | bitpool 53 | 22% | +642 / 12s ≈ 48k 采样/s | 0 | 0 | 通过；不再有每包少 128 采样 |
+- **AAC-ELD 48k/16、256 kbps（A1）**：AutoHost 将主机切到 USB `48000/16`（alt2），
+  `rx≈191,976 B/s`、`tx≈33–34 包/s`、CPU1≈70–72%、CPU0≈3%、`slot_arena=11,520 B`、
+  `sram_free≈215.2 KiB`、`sram_largest=147,456 B`、PSRAM used≈102–105 KiB；
+  `tasks`：`eld_enc` HWM 6,692 B（16 KiB 栈）、`btstack` 12,980 B；稳态
+  `push_drops=0`、`send_fails=0`（总 `push_drops=46,208` 为 00:19:34 LDAC 瞬态遗留，
+  见下）。
+- **编码轮换（A6）**：逐个关闭优先级后重连验证：
+  - AAC-LC 48k/16 256 kbps：USB 48k/16，`rx≈191,976 B/s`、`tx≈47 包/s`、CPU1≈51–52%、
+    `slot_arena=65,536 B`、`sram_free=157,299 B`、`sram_largest=92,160 B`、PSRAM used≈100 KiB、
+    `aac_enc` HWM 11,700 B（20 KiB 栈），稳态丢样/失败=0。
+  - SBC 48k/16 bitpool 53：USB 48k/16，`rx≈192,000 B/s`、`tx≈51 包/s`、CPU1≈21–22%、
+    `slot_arena=8,192 B`、`sram_free=263,179 B`、`sram_largest=196,608 B`、PSRAM used=16,616 B、
+    `sbc_enc` HWM 6,444 B（8 KiB 栈），稳态丢样/失败=0。
+  - 再恢复 AAC-ELD：AAC-ELD→AAC-LC→SBC→AAC-ELD 四次重连均成功，未耗尽 stream
+    endpoint 池，`codec_dis` 已恢复为 0；并发 `metrics`/`tasks`/trace 轮询无崩溃。
+- **位深兜底（A7）**：AAC-ELD 播放中将主机切 48k/24（alt1）时 USB `rx≈287,964 B/s`，
+  编码仍 16-bit/48k、`tx≈33 包/s`、丢样/失败=0；切回 48k/16（alt2）恢复
+  `rx≈191,976 B/s`。AAC-LC 播放中将主机切 44.1k/16：USB `rx≈176,380 B/s`，编码保持
+  48k/16（内部重采样）、`tx≈47 包/s`、丢样/失败=0；切回 48k 正常。
+- **暂停/恢复（A1 10 s）**：用 `pw-cli send-command 132 1/2` 暂停 USBPods sink 10.03 s，
+  trace 出现 `SILENCE_ON`→`SILENCE_OFF`；暂停期间 USB `rx=0`、A2DP 仍以
+  `tx≈33–34 包/s` 保活，恢复后约 1 s 内 `rx` 回到 `191,976 B/s`，`push_drops/send_fails`
+  无新增。60 s 暂停尚未在本轮复测。
+- **LDAC 间歇瞬间无声观测（XM4，00:19:34）**：播放中捕获一次约 0.5 s 异常：
+  `push_drops` 0→46,208（361×128 样本，约 0.48 s）、`slot_ready` 峰值 32、CPU1 79→72%
+  后恢复，同时 WebUI 日志出现 `空闲 槽位 3 LDAC`；期间主机 monitor RMS 持续非零、USB
+  PCM 仍在送、链路仍 connected、`send_fails=0`，约 1 s 内恢复。该时刻接近用户取用
+  AirPods 的时间，需确认是否为其他耳机上电/回连干扰或 LDAC pipeline 短暂阻塞；待复现。
+- **听感确认**：上述编码轮换/位深/暂停测试期间主机 monitor 输出持续非零，计数器正常；
+  实际听感需用户确认。
 
-### 本轮观察
+## 5. 当前变更后必须复测的清单
 
-- SBC 48k 的发送节奏 = 每包 7 帧 × 128 采样，约 53.5 包/s，折算 47.9k 采样/s，`push_drops` 和 `send_fails` 均为 0；之前“每 2 秒停顿/振铃”的丢样根因（编码任务每包丢弃 1 个 slot）已消除。
-- LDAC 990 在 CPU1 约 77%（Controller 25 + BTstack 25 + 编码 ~27），与预算一致；330 档降到 48%。
-- **连接时序**：先 `connect` 再切主机 PipeWire 格式时连接稳定；如果先切主机格式、立刻 `connect`，LDAC 偶发 25 秒内无连接事件。TUI 正常流程是在 `EVT USBREQ` 后切格式，不受影响；手工测试时请先连接、再切主机格式，或连接失败后重试一次。
-- 听感确认：AAC-ELD、AAC、SBC、LDAC 各档测试者已确认有声；LHDC 待有设备后补测。
-
-## 2026-12-09 实测：槽位 3 MOONDROP MIRAGE（LHDC 专项）
-
-环境：当前 `main` + 本轮修复（96k/192k 的 16-bit 请求按 24-bit LHDC profile
-协商、LHDC 16-bit 去交织移入 IRAM、编码失败让出 CPU、ISR 栈提升到 4096、
-`metrics` 增加 USB RX/slot、新增 `rates` 命令）。TUI/WebUI 未运行，串口直接
-驱动；主机 PipeWire 由测试脚本切到对应格式；Edge 连续播放。
-
-每档用固件 `rates` 命令取 1 秒窗口（`ms≈1000`），`push`/`fail` 为窗口内增量。
-连接后先等 slot 池排空，再取稳态；重连/切格式后的前几秒可能有 8640–14400
-样本的启动排空，不计入结论。
-
-> 注意：下表的 192k/24 900/1000 行来自编码器在 CPU0 的旧布局；最终固件
-> 让全部 LHDC 编码跑在 CPU1。900/1000 仍开放，但链路包率/RF 余量不足时
-> 会出现规律丢样。
-
-| ID | 请求 | 实际 USB | 实际编码 | CPU0 | CPU1 | tx/s | push | fail | 结论 |
-|---|---|---|---|---|---|---|---|---|---|
-| M1 | LHDC 192k/24、1000 | 192k/24 | 192k/24 | 67% | 27% | 199 | 0 | 0 | 通过 |
-| M2 | LHDC 192k/24、900 | 192k/24 | 192k/24 | 65% | 27% | 191 | 0（稳态） | 0 | 通过；连接初期有启动排空 |
-| M3 | LHDC 192k/16、1000 | 192k/24 | 192k/24 | 67% | 27% | 208 | 0 | 0 | 通过；16-bit 请求按 192K 24-bit profile 协商 |
-| M4a | LHDC 192k/24、500 | 192k/24 | 192k/24 | 62% | 21% | 100 | 0 | 0 | 通过 |
-| M4b | LHDC 192k/24、400 | 192k/24 | 192k/24 | 62% | 20% | 100 | 0 | 0 | 通过 |
-| M4c | LHDC 192k/24、256 | 192k/24 | 192k/24 | 59% | 23% | 100 | 0 | 0 | 通过 |
-| M5a | LHDC 96k/24、1000 | 96k/24 | 96k/24 | 7% | 71% | 197 | 0 | 0 | 通过；编码在 CPU1 |
-| M5b | LHDC 96k/24、900 | 96k/24 | 96k/24 | 3% | 67% | 200 | 0 | 0 | 通过 |
-| M5c | LHDC 96k/24、500 | 96k/24 | 96k/24 | 3% | 58% | 100 | 0 | 0 | 通过 |
-| M6a | LHDC 48k/24、1000 | 48k/24 | 48k/24 | 7% | 63% | 190 | 0 | 0 | 通过 |
-| M6b | LHDC 48k/24、500 | 48k/24 | 48k/24 | 3% | 50% | 100 | 0 | 0 | 通过 |
-| M7 | LHDC 192k/24 热切 1000→500→1000 | 192k/24 | 192k/24 | 70/63/70% | 27/21/27% | 200/100/200 | 0 | 0 | 通过；不重连，码率运行中生效 |
-| M8 | 192k→96k→48k 切采样率 | 对应格式 | 对应格式 | 192k: CPU0；96/48k: CPU1 | — | — | 0 | 0 | 通过；编码任务核心自动切换 |
-| M9 | AAC-LC 48k/16 | 48k/16 | 48k/16 | 3% | 53% | 47 | 0 | 0 | 通过；live 165 kbps |
-| M10 | SBC 48k/16 | 48k/16 | 48k/16 | 3% | 27% | 76 | 0 | 0 | 通过；`sbc_bp=53` |
-| X1 | LHDC 96k/16、1000（请求） | 96k/24 | 96k/24 | 7% | 71% | 197 | 0 | 0 | 按策略协商为 24-bit；16-bit 仅用于 48k/44.1k |
-| X2 | LHDC 48k/16、1000 | 48k/16 | 48k/16 | 2% | 57% | 206 | 0 | 0 | 通过；16-bit profile 正常 |
-
-公共用例：
-
-- C1/C6/C7/C8：连接、重连、USB 格式切换均通过；稳态 `push_drops`、
-  `send_fails` 为 0。
-- C2 暂停 10 秒：恢复 0.14 秒。
-- C3 暂停 60 秒：本轮复测期间检测到另一实例在烧录固件（USB 重新枚举），
-  测试结果不可信；需在独占设备时复测。AirPods 的 AAC-ELD 场景此前为
-  0.18 秒恢复。
-- M7 热切不重连；M8 全部 LHDC 编码（含 192k）都在 CPU1。
-
-### 16-bit 高采样率结论
-
-- 上游 LHDC 编码器只调校 16-bit ≤48k 的量化表；16-bit 96k/192k 会落到
-  `offset_max=30` 的兜底表。修复前 192k/16 实测 CPU0≈99%，USB/控制台被
-  挤到失联，听感为低频无规律短音/底噪。
-- 尝试补齐 16-bit 高采样率量化表可把 192k/16 降到约 86%，但参数不是上游
-  调校值，未保留。
-- 最终策略：96k/192k 只协商 24-bit；耳机只在高采样率报 16-bit 时降级到
-  LHDC 48k/16（或 44.1k/16），由主机源侧重采样。48k/16 的 16-bit profile
-  正常。
-- 192k/24 的 ISR 栈需求较高，`CONFIG_FREERTOS_ISR_STACKSIZE` 已提升到
-  4096，避免 IDLE0 栈保护重启。
-
-### 听感记录
-
-- 测试者确认：192k/24 播放正常，近距离有轻微底噪，远距离（50 cm 外）底噪
-  略增；判断为链路/耳机侧噪声，不是格式错误。
-- 192k/16 修复前有短音、底噪和轻微加速感；最终策略下 192k/16 实际协商
-  24-bit。96k/16、48k/16 的听感待测试者复测确认。
-- 建议优先使用 24-bit；若现场仍遇到断音，可先确认主机/耳机是否支持 24-bit
-  并检查 ISR 栈配置。
-
-### 192k/24 900/1000 最终验证（2026-12-09，全部 LHDC CPU1）
-
-> 以下 2.4 秒启动排空、60 秒 0 丢样是早期 RF 窗口的数据；同一天最终固件的
-> 复测（16 包队列、AVRCP 延迟、启动 resync、900/1000 3-DH5、IRAM 补齐）见
-> 本节末尾的“优化复测”。链路余量会随 RF/距离变化，不能把某一次 0 丢样
-> 当成 1000 kbps 的长期保证。
-
-- 最终调度：`lhdc_enc` 固定在 CPU1、优先级 6，与 Controller/BTstack 同核；
-  CPU0 只跑 USB/控制台（4–7%）。`lhdc_enc_freq_shift`、
-  `lhdc_freq_shift_apply_encode` 等每帧热函数在 IRAM。
-- 关键条件：**连接/切格式后的前 2–4 秒是启动排空**，slot 池/发送队列在
-  这段时间会丢弃启动积压；排空完成后进入稳态。不要用刚连上时的窗口判定。
-- 稳态实测（不中途查询串口）：
-  - 192k/24/1000：启动排空 2.4 秒；随后 **60 秒** `tx=200.7/s`、
-    `push_drops=0`、`send_fails=0`、`slot_ready=0`，CPU0 4%、CPU1 83%。
-    暂停 2 秒再播放恢复 0.22 秒，恢复后 `push_drops=0`。
-  - 192k/24/900：30 秒 `tx=200.8/s`、`push=0`、`fail=0`，CPU1 82%。
-  - 192k/24/500：30 秒 `tx=100.7/s`、`push=0`、`fail=0`，CPU1 76%。
-- 192k/1000 最终使用 2-DH5（HCI 参数 0x2000；EDR 位为反码，实际禁用
-  3-DH5）。3-DH5（0x1000）实测更差，未采用；连接时仍会看到
-  `OLM_LMP: acl lmp unpack failed`，但不影响排空后的稳态。
-- 曾尝试的 320 KB PSRAM 抖动缓冲、CPU 让出限速均已回退：前者只推迟丢样，
-  后者打断 5 ms 发送节拍。最终没有任何人工降速或降码率。
-- 若排空后仍持续丢音，优先检查 RF/距离/耳机单元；500 kbps 仍有更大余量。
-
-### 2026-12-09 优化复测（历史阶段：当时函数名与实际包型混用）
-
-> 本节数据按当时的函数名记录，函数名与实际 HCI 掩码是反的；最终配置以
-> 下节“最终稳定验证”为准。实际位义：0x2000 禁用 3-DH5（只剩 2-DH5），
-> 0x1000 禁用 2-DH5（只剩 3-DH5）。
-
-本轮在最终固件上复测：主机 Edge 连续播放，192k/24，串口直连，TUI/WebUI
-不与测量脚本争用串口；每次重连后先等 8–15 秒，再取 30 秒稳态，期间不查询。
-
-- **900 kbps + 旧“3-DH5”名（实际 0x2000 = 2-DH5）**：30 秒
-  `push_drops=0`、`send_fails=0`，`tx≈197–202/s`，CPU1 79–82%，
-  `slot_ready` 4–8（队列有积压但不丢样）。
-- **1000 kbps + 旧“3-DH5”名（实际 0x2000 = 2-DH5）**：同一窗口
-  `push_drops` 增加约 212,160（≈7,072 样本/s），CPU1 78–79%；末秒可能
-  回到 199/0，但长窗口仍会周期性丢样。受控制器 ACL buffer、1021 B ACL
-  MTU 和 RF 余量限制，源端不能保证 0 丢样。
-- **1000 + 旧“2-DH5”名（实际 0x1000 = 3-DH5）**：30 秒 `push` 增加
-  240,000，明显更差；已回退。
-- **900 + 旧“2-DH5”名（实际 0x1000 = 3-DH5）**：30 秒 `push` 增加
-  127,680，明显更差。该阶段最终保留了 0x2000（2-DH5）掩码；0x1000
-  （3-DH5）更适合 LDAC 990，不用于 LHDC 192k/1000。
-- **500 kbps**：20 秒 `push=0`，CPU1 73–75%；作为低包率对照通过。
-- **启动瞬态**：1000 的前 ~20 秒会有启动积压/丢样。新的一次性 resync 在
-  发送率连续 3 个 200 ms 窗口 ≥190 包/s 时，丢弃积压的已编码包和 PCM
-  slot（保持 RTP 时间戳/序号，下一包打 marker），把持续断音变成一次有界
-  跳变；900 在 ~8 秒后 `push=0`。
-- **固件改动**：`LHDC_PKT_QUEUE` 8→16、条目 1200→704 B；AVRCP 连接延迟
-  1 s，避免与首批媒体包抢 ACL buffer；LHDC 启动 resync；该阶段 900/1000
-  用 3-DH5 掩码；`.iram1.lhdc` 补齐 `lhdcv5_encoder_encode`、FFI 入口和
-  `CircularBuffer::get/put`（0x51aa→0x4fea，约 20.0 KiB），并移出仅初始化
-  使用的 `lhdc_enc_lossy_frequency_overlap`。
-- **阶段结论**：在当时的 role-switch/ACL8 配置下，900 比 1000 稳；最终
-  加入 S31 保持 master、ACL credit 10、收紧 trim 后，1000 的长窗口也达到
-  0 丢样，见下节。
-
-### 最终稳定验证（2026-12-09，1000 kbps 60 秒）
-
-最终改动：**S31 保持 master**（`allow_role_switch=0`，默认 link policy 0）、
-控制器 ACL credit 8→10、启动 trim 收紧为“发送率≥198 且确实有积压/丢样
-才最多 trim 3 次”、发送侧零拷贝、EVT USBREQ 仅在主机格式不匹配时发送、
-LHDC CPU 热路径 bit-exact 优化、IRAM 补齐、16 包队列、AVRCP 延迟 1 秒。
-链路包型为 **2-DH5**（HCI 反码参数 0x2000，实际禁用 3-DH5）。
-
-| 档 | 窗口 | tx/s | push | fail | CPU1 | 结论 |
-|---|---|---|---|---|---|---|
-| LHDC 192k/24、1000 | 60 秒 | **200.8** | **0** | 0 | 77–88%（唤醒后约 77–79%） | **通过；最终目标达成** |
-| LHDC 192k/24、900 | 20 秒 | 202 | 0 | 0 | 77–79% | 通过 |
-| LHDC 192k/24、900 | 另一次 30 秒 RF 窗口 | 201 | 91,200 | 0 | 79% | 该窗口 RF 波动；非码率差异 |
-| LHDC 192k/24、500 | 20 秒 | 100–107 | 0 | 0 | 73–75% | 通过 |
-
-- 1000 的 60 秒窗口在连续两个干净秒后开始，期间不查询串口；`slot_ready=0`、
-  `send_fails=0`。此前 212,160/745,920 的丢样来自 role-switch/ACL8 阶段，
-  不能与最终配置混用。
-- **1000 kbps 的 CPU 与音频内容相关**：实际音乐下 `lhdc_enc` 约 47%、
-  CPU1 76–79%、0 丢样；纯 440Hz 单音会让 `lhdc_enc` 升到约 72%、CPU1
-  接近 100%，slot 会丢样。1000 是边界档，内容复杂或 CPU1 接近 100 时
-  应改用 900/500；900 仍有约 20% 余量。
-- 900 与 1000 都是 5 ms 一包、200 包/s；两者都走 2-DH5。900 某次 30 秒
-  窗口的 91,200 是 RF 瞬时窗口，并非 900 固定更稳；需以同一次连接的
-  60 秒结果为准。
-- 包型语义：HCI Change_Connection_Packet_Type 的 EDR 位是反码。
-  `0x2000` = 禁用 3-DH5（实际只留 2-DH5）；`0x1000` = 禁用 2-DH5
-  （实际只留 3-DH5）。`btinfo` 的 `usable_types=0xcc18` 是全允许。
-- WebUI 的 `_parse_usbreq` 缺失已修复（此前 `EVT USBREQ` 会打死轮询线程，
-  造成“HTTP 还在但界面不动”）。
-- 未改任务核心/优先级、采样率、码率、CPU 频率；编码输出 bit-exact。
-- **事件唤醒已落地**：slot commit 和 packet pop 唤醒 `lhdc_enc`，替代
-  1–2 ms 轮询；`lhdc_enc` 50%→47–48%，`tasks` 合计 CPU1 约 77%
-  （encoder 47 + btstack 15 + btdm 15）。1000 30 秒窗口仍 `push=0`。
-- **publish→can-send-now kick 已试并移除**：单独启用时 1000 的 60 秒
-  `push` 反而增加 229,440、CPU1 90%，判断为额外回调/request 打乱发送节拍；
-  最终只保留事件唤醒。
-- 剩余可选优化（AFH/host 时序、C2H buffer）不改变当前 60 秒 0 丢样的结论。
-
-### 2026-12-09 v1.0.1：AVRCP 按键回环修复
-
-- 现象：按一次耳机暂停/切歌，主机会反复暂停/播放或连续切歌；第一次有效后
-  后续按键全部无效。
-- 日志定位：耳机一次按键会发 `AVRCP op N p=1`（press）和 `p=0`（release）；
-  部分耳机（WF-1000XM4 实测）在第一次 press 后会以约 200 次/秒持续发
-  `op 68 p=0` 的 release 风暴，后续 press 发不出来。
-- 修复：
-  - 只把 `button_pressed=1` 转发为 USB HID 媒体键，release 忽略；
-  - 300 ms 内超过 20 个 release 判定为风暴，主动断开该 AVRCP 连接让耳机重连；
-  - HID 先释放上一键再发新键，并在启动 HID ready 时强制清空一次按键状态。
-- 验证：槽位 2 WF-1000XM4，LDAC 990/96k/24；连续暂停/播放/切歌各一次，
-  不再连跳或失效；设备 A2DP 流保持稳定。
-
-### 2026-12-09 v1.0.2：A2DP 暂停期静音 + 已知耳机按键限制
-
-- 进一步定位：耳机不按键时也会持续 `AVRCP op 68 p=0`；根因是主机暂停后
-  源端 A2DP 没有媒体包，耳机 A2DP sink 空载后自己进入 release 循环。
-- 修复：
-  - USB stream stop 不再 A2DP SUSPEND，保留流；
-  - 按实际 USB PCM 空闲时间（>20 ms）继续喂编码静音；
-  - release 风暴只记录，不再断开 AVRCP（断开期间会丢后续按键）。
-- **已知限制**：槽位 3 MOONDROP MIRAGE 正常；槽位 2 WF-1000XM4 仍会
-  偶发耳机按键不生效，尚未彻底解决。遇到时请重新连接该槽位或复测。
-
-### 2026-12-13 v1.0.5：AAC-ELD 实时性与遥测内存预算
-
-- 现象：AirPods Pro 2 AAC-ELD 显示播放中但无声；`eld_enc` 约 92%、CPU1
-  100%、`tx_pkts` 约 10/s，同时每 200 ms 出现 `SLOT_DROP`，`push_drops`
-  持续增长。
-- A/B 对照：干净 v1.0.4 同一测试音 CPU1 约 65%、`tx_pkts` 33/s、
-  `push_drops=0`；带 256 条 audio trace 的固件 CPU1 100%、约 62 AU/s。
-- 定位：`CONFIG_SPIRAM_USE_MALLOC=y` 且 `MALLOC_ALWAYSINTERNAL=16384`。
-  256 条 trace（约 5 KiB 静态 DRAM）把 AAC-ELD 工作时的内部最大连续块压到
-  16 KiB；缩小到 64 条（约 1.25 KiB）后最大块恢复到 31 KiB 以上，AAC-ELD
-  恢复实时（CPU1 65–83%，`push_drops=0`）。因此 trace 固定为 64 条，
-  不要再随意扩大；扩大前必须确认 AAC-ELD 会话期间 `sram_largest > 24 KiB`。
-- AAC-ELD 的 RTP 时间线保持 v1.0.4 的已知正常实现；不要用 AAC-LC 的样本
-  递增假设去替换 Apple AAC-ELD 的毫秒时间线。
-- v1.0.5 同时恢复 MEM2/IRAM/PSRAM 遥测和 64 条事件 trace；WebUI 诊断页
-  可标记/暂停/导出/清空。普通使用页提供断开和一键重连（断开后 650 ms 重连）。
-
-### 2026-12-13 内部 RAM 收敛（本地构建，未发布）
-
-- 目标：AAC-ELD 的安全指标是 `sram_largest`（最大连续块），不是总空闲；
-  v1.0.5 基线为 free 32,159 B、largest 31,744 B、min 32,016 B。
-- 落地：
-  1. 编码包队列：五个 codec 的独立队列 42,512 B 合并为一个 11,392 B 内部
-     共享池（`codec_pkt_pool`），owner 校验 + 各 codec release；SBC、AAC、
-     AAC-ELD 三种编码切换实测可播、持续 `push_drops=0`。LHDC/LDAC 路径
-     已编译，未在本机耳机上回归。`set_next_capablity_and_start_stream()`
-     在媒体重开和 SET_CONFIGURATION 拒绝回退前先 release 旧 codec，避免
-     旧 encoder 仍占池、新 codec acquire 失败后永久无声。
-  2. AAC-ELD `aacEncOpen` 0x03→0x01：SBR 模块未使用；实测内部工作区约
-     −51.8 KB，PSRAM −36,864 B；init 后读回 `AACENC_SBR_MODE`，非 0 则
-     fail-fast，避免低码率下 FDK 自动开 SBR 而 `hEnvEnc` 为空。
-  3. btstack 栈 32K→16K、eld_enc 20K→16K、status_led 4K→2K；实测 HWM
-     仍分别约 13.0K / 6.7K / 1.4K。
-  4. console `tasks` 快照从 .bss 2,304 B 改为按需 PSRAM（内部 fallback）。
-  5. WebUI 诊断页改为 512 KiB 可加分布 + heap_caps 口径说明 + 静态分类。
-- 回退（收益小、路径未验证）：CDC TX/RX 2K/512→4K/1K；usb/console/
-  settings 栈 3K→4K。评审指出 USB 24-bit/非 48k、UAC2 音量 NVS、console
-  `factory` 擦除等路径未被 AAC-ELD HWM 覆盖。
-- 实测（AAC-ELD 48k/16/256k，AirPods Pro）：free 32,159→140,119 B；
-  largest 31,744→73,728 B；min 32,016→108,040 B；static 182,960→149,568 B；
-  PSRAM 122,984→86,120 B；tx 33/s，持续 `push_drops=0`（连接瞬间主机已在
-  播放时累计值会增加，不是持续丢样）。
-- 未做：PCM arena 64K→48K（省 16K，但 LHDC 192k/24 slot 11→8、抖动余量
-  下降，风险高）；ISR 栈、UAC2 缓冲、FDK 大工作池保持不动。
-
-#### 2026-12-13 第二批（单耳机 / CDC PSRAM / LDAC 栈 / LHDC 冷 helper）
-
-- 假设同时只连接一副耳机：`MAX_NR_HCI_CONNECTIONS` 2→1，省 1,224 B；
-  A2DP/AVRCP 共用一条 ACL，AVRCP 逻辑连接仍保留 2。
-- CDC TX/RX 环（4,096 + 1,024 B）改为启动时 `heap_caps_malloc`
-  优先 PSRAM、内部 fallback；省 5,120 B 静态 SRAM，PSRAM 增加约 5.1 KB。
-- `ldac_enc` 栈 8,192→4,096；LDAC 990/96/24 实测 HWM 仍有 **2,144 B**
-  空闲，播放正常。
-- LHDC Rust 只保留 5 个热函数在 IRAM（`lhdc_enc_top`、
-  `lhdc_enc_freq_shift`、`lhdc_enc_lossy_frequency_operation`、
-  `lhdc_enc_nbyte_esti`、`kf_bfly5`），其余去掉
-  `#[link_section = ".iram1.lhdc"]`；`.iram1.lhdc` 20,458→14,754 B，
-  省 5,704 B IRAM（IRAM used 115,584→109,824）。`lhdcbench 96000 24 5`
-  实测 200 帧 278 ms（719 fps，5 ms 帧预算约 1.39 ms/帧），96k/24
-  余量充足；192k/24 未再验证（本版本不支持）。
-- 实测（LDAC 990/96/24，WF-1000XM4）：static 143,232 B，
-  IRAM 109,824 B，free 176,715 B，largest 110,592 B，min 144,636 B；
-  PSRAM used 5,224 B；CPU1 约 78%，`rates.push_drops=0`。
-- 注意：LHDC bench 会临时分配约 75 KB 内部工作区，会把 `sram_min`
-  拉低；这是诊断扰动，不是稳态占用。
-
-#### 2026-12-14 编码包共享池移到 PSRAM
-
-- `codec_pkt_pool` 首次 acquire 时用 `heap_caps_aligned_alloc` 优先从 PSRAM
-  分配 11,392 B，失败再回退内部 SRAM；队列只在编码/BTstack 任务上下文访问，
-  不走 ISR/DMA。
-- `sram_static` 143,232→131,840 B；PSRAM 增加约 11.4 KB。
-- AAC-ELD（AirPods）实测 33 包/s、`rates.push_drops=0`、CPU1 约 71%，
-  内部空闲 163,475 B、最大连续块 98,304 B。
-- LDAC/LHDC 未在这次改动后重新做耳机实测；队列代码与编码器无关，但高码率
-  路径仍建议复测。
+1. **LHDC 96k/24 连接/恢复**：耳机回来后首次连接确认 `slot2 auto` 协商到 96k/24 900
+   （USB `96000/24`、`codec=96000/24`、`slot_arena=46,080 B`），不出现 panic/堆损坏；
+   检查 `LHDC init stack HWM` 余量。
+2. **LHDC 96k/24 全码率/长时长**：256/400/500/900/1000/auto 与 44.1/48k 16/24 回归；
+   96k/24 900/1000 长时长/内容边界下 CPU1 与 `push_drops`；确认 192k 请求/旧 NVS code4
+   迁移及主机 USB 4 档时钟回归。
+3. **LDAC 暂停/发送失败**：已做 96k/24 990 活跃播放、热切 330/660/990 与 Pause→Start
+   （`push_drops=0`、`send_fails=0`）；发送失败重试路径仅在 ACL 忙时触发，建议后续用
+   弱信号/距离测试做故障注入确认。
+4. **AAC/AAC-ELD 重连与并发 `metrics`**：2026-12-15 已用 AirPods Pro 完成
+   AAC-ELD→AAC-LC→SBC→AAC-ELD 四次重连、并发 `metrics`/`tasks`/trace 轮询、主机
+   48k/24 与 44.1k/16 切换及 10 s 暂停恢复，计数无丢样/失败；60 s 暂停、听感确认与
+   ACL 忙时发送失败重试仍需补测。
+5. **USB 16/24-bit alt 切换**：24-bit 编码收到 16-bit 主机 PCM 时确认位深扩展兜底出声；
+   采样率不匹配时确认重同步/重连行为。
+6. **内存/调度回归**：`tasks`、`metrics`、`MEM2` 检查 CPU1 余量、`sram_largest` 和
+   `btstack`/编码任务栈 HWM 日志；验证 96k/24 稳定性，以及 VHCI 发送快速失败不会在 ACL
+   忙时破坏 BTstack 状态机；确认当前 `sram_static≈66.6 KiB` 与旧 NVS 兼容。
+7. **工具回归**：WebUI/TUI 的端口发现、重连、槽位/编码切换、trace 导出、`tasks` 命令。

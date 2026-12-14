@@ -14,7 +14,6 @@
 
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 #[allow(unused_imports)]
 use alloc::vec;
 pub mod cirbuf;
@@ -36,7 +35,6 @@ pub const LHDC_LOGMGR_LEVEL_CRIT: lhdc_log_level = 2;
 pub const LHDC_LOGMGR_LEVEL_ALERT: lhdc_log_level = 1;
 pub const LHDC_LOGMGR_LEVEL_EMERG: lhdc_log_level = 0;
 pub type __LHDC_SAMPLE_FREQ__ = core::ffi::c_uint;
-pub const LHDC_SR_192000HZ: __LHDC_SAMPLE_FREQ__ = 192000;
 pub const LHDC_SR_96000HZ: __LHDC_SAMPLE_FREQ__ = 96000;
 pub const LHDC_SR_48000HZ: __LHDC_SAMPLE_FREQ__ = 48000;
 pub const LHDC_SR_44100HZ: __LHDC_SAMPLE_FREQ__ = 44100;
@@ -119,8 +117,6 @@ pub static g_bitrate_table_44k: [u32; 15] =
 pub static g_bitrate_table_48k: [u32; 15] =
     [64, 160, 192, 256, 320, 400, 500, 900, 1000, 1100, 1200, 1300, 1400, 99999, 1536000];
 pub static g_bitrate_table_96k: [u32; 15] =
-    [64, 160, 192, 256, 320, 400, 500, 900, 1000, 1100, 1200, 1300, 1400, 99999, 1536000];
-pub static g_bitrate_table_192k: [u32; 15] =
     [64, 160, 192, 256, 320, 400, 500, 900, 1000, 1100, 1200, 1300, 1400, 99999, 1536000];
 
 #[derive(Debug, thiserror::Error)]
@@ -243,7 +239,6 @@ impl Context {
         if sampling_freq != LHDC_SR_44100HZ
             && sampling_freq != LHDC_SR_48000HZ
             && sampling_freq != LHDC_SR_96000HZ
-            && sampling_freq != LHDC_SR_192000HZ
         {
             error!("Invalid sampling frequency ({})!", sampling_freq);
             return Err(Error::InvalidInputParam);

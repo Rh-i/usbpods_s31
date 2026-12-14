@@ -11,6 +11,7 @@ int slot_ldac_kbps(uint8_t q);
 int slot_lhdc_kbps(uint8_t r);
 void slot_codec_text(uint8_t dis, char *buf, size_t len);
 bool parse_mac(const char *text, uint8_t mac[6]);
+bool console_parse_int(const char *text, long min, long max, long *out);
 void console_print_tasks(void);
 
 bool console_cmd_core(const char *line);

@@ -242,6 +242,10 @@
   .bar.thin { height: 6px; }
   .pro-note { margin: 0; padding: 0 16px 16px; color: var(--muted-2); font-size: 10.5px; line-height: 1.6; }
 
+  .host-log { padding: 8px 14px; font: 10.5px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--muted); max-height: 180px; overflow: auto; }
+  .host-log .t { color: var(--muted-2); margin-right: 6px; }
+  .diag-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+  .diag-pre { margin: 0; padding: 10px 14px; font: 10.5px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--text); max-height: 220px; overflow: auto; }
   .events { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
   .events-head { display: flex; align-items: center; gap: 9px; padding: 9px 14px; border-bottom: 1px solid var(--line); }
   .events-head .t { color: var(--muted); font-size: 10.5px; letter-spacing: .02em; line-height: 1.3; }
@@ -538,6 +542,30 @@
         </div>
         <div class="events-body" id="events"></div>
       </div>
+      <div class="events" style="margin-top:14px">
+        <div class="events-head">
+          <span class="t">固件诊断 <span class="en">Firmware diagnostics</span></span>
+          <span class="spacer"></span>
+        </div>
+        <div class="diag-actions">
+          <button class="btn small" type="button" data-diag="tasks">任务 <span class="en">Tasks</span></button>
+          <button class="btn small" type="button" data-diag="stats">统计 <span class="en">Stats</span></button>
+          <button class="btn small" type="button" data-diag="btinfo">蓝牙 <span class="en">BT info</span></button>
+          <button class="btn small" type="button" data-diag="codec">编码 <span class="en">Codec</span></button>
+          <button class="btn small" type="button" data-diag="store">存储 <span class="en">Store</span></button>
+          <button class="btn small" type="button" data-diag="slots">槽位 <span class="en">Slots</span></button>
+          <button class="btn small" type="button" data-diag="status">状态 <span class="en">Status</span></button>
+        </div>
+        <pre class="diag-pre" id="diag-text"></pre>
+      </div>
+      <div class="events" style="margin-top:14px">
+        <div class="events-head">
+          <span class="t">主机日志 <span class="en">Host log</span></span>
+          <span class="spacer"></span>
+          <button class="btn small" type="button" id="logs-clear">清空 <span class="en">Clear</span></button>
+        </div>
+        <div class="host-log" id="host-logs"></div>
+      </div>
     </div>
 
     <div data-pro-panel="codec" hidden>
@@ -615,14 +643,13 @@
   const LHDC_MODES = ["auto", 256, 400, 500, 900, 1000];
   const LDAC_HZ = ["auto", 44100, 48000, 88200, 96000];
   const LDAC_BITS = ["auto", 16, 24];
-  const LHDC_HZ = ["auto", 44100, 48000, 96000, 192000];
+  const LHDC_HZ = ["auto", 44100, 48000, 96000];
   const LHDC_BITS = ["auto", 16, 24];
   const TX_MODES = ["auto", 4, 8, 12, 14, 18];
   const HOST_FORMATS = [
     { label: "48k/16", rate: 48000, bits: 16 },
     { label: "48k/24", rate: 48000, bits: 24 },
     { label: "96k/24", rate: 96000, bits: 24 },
-    { label: "192k/24", rate: 192000, bits: 24 },
   ];
 
   const TRACE_EVENTS = {
@@ -668,6 +695,8 @@
   let lastTraceSig = "";
   let lastScanSig = "";
   let lastCodecSig = "";
+  let lastLogsSig = "";
+  let lastDiagText = "";
 
   let view = "simple";
   try { view = localStorage.getItem("usbpods.view") || "simple"; } catch (e) {}
@@ -694,7 +723,7 @@
   });
 
   // ---------------------------------------------------------------- helpers
-  const khz = (rate) => rate ? (rate / 1000).toFixed(0) + "k" : "--";
+  const khz = (rate) => rate ? (rate % 1000 ? (rate / 1000).toFixed(1) : String(rate / 1000)) + "k" : "--";
   const pct = (used, total) => total ? Math.round(used * 100 / total) : 0;
   const bytes = (n) => {
     if (n == null || Number.isNaN(Number(n))) return "--";
@@ -772,7 +801,7 @@
       if (rate === "auto" && hz === "auto" && bits === "auto") return "auto";
       const rateN = Number(rate), hzN = Number(hz), bitsN = Number(bits);
       if (prefix === "lhdc") {
-        if (rateN >= 900 && hzN >= 96000 && bitsN === 24) return "high";
+        if (rateN >= 900 && hzN === 96000 && bitsN === 24) return "high";
         if (rateN === 500 && hzN === 48000 && bitsN === 16) return "stable";
       } else {
         if (rateN >= 990 && hzN >= 96000 && bitsN === 24) return "high";
@@ -1305,6 +1334,7 @@
         <span><i class="free"></i>空闲 / free ${bytes(heapFree)}</span>
       </div>` +
       kvRow("最大连续块 / 历史最低", "Largest / minimum free", `${bytes(heapLargest)} / ${bytes(heapMin)}`) +
+      kvRow("PCM 槽位池（动态 heap）", "PCM slot arena (dynamic heap)", Number(mem2.slot_arena || 0) ? bytes(Number(mem2.slot_arena)) : "未连接/未分配") +
       kvRow("碎片", "Fragmentation", exactBytes(Math.max(0, heapFree - heapLargest))) +
       `<p class="mem-note"><span class="zh">总量含 LP SRAM、ROM 区与 32K DMA 预留池，口径与上方堆区不同，不能直接相减。判断 AAC-ELD 只看最大连续块。</span><span class="en">The total includes LP SRAM, the ROM region and the 32K DMA reserve pool, so it cannot be subtracted from the heap region above. Judge AAC-ELD by the largest contiguous block.</span></p>`,
       "mb0");
@@ -1335,14 +1365,15 @@
     const diagBytes = legacyLayout ? 5476 : 3172;
     const btstackBytes = legacyLayout ? 22192 : 20968;
     const usbBytes = legacyLayout ? 9856 : 4736;
-    const staticCategorized = 65536 + pktQueueBytes + btstackBytes + usbBytes + 8192 + diagBytes + 3600;
+    const staticCategorized = (legacyLayout ? 65536 + pktQueueBytes : 0) +
+      btstackBytes + usbBytes + 8192 + diagBytes + 3600;
     const staticOther = Math.max(0, staticUsed - staticCategorized);
     const consumerNote = legacyLayout
       ? `<p class="mem-note"><span class="zh">分类基于 v1.0.5 构建，“其他”= 静态总量 − 已分类；同一时刻只用一个编码器，PCM 槽位池由 USB ISR 写入，必须留在内部 SRAM。</span><span class="en">Categories reflect the v1.0.5 build; “Other” is the static total minus the classified items. Only one codec is active at a time; the PCM slot arena is written from the USB ISR and must stay in internal SRAM.</span></p>`
-      : `<p class="mem-note"><span class="zh">分类基于当前优化构建，“其他”= 静态总量 − 已分类；编码包池与 CDC 环已移到 PSRAM，PCM 池 64K 是最大单项，缩容会降低 LHDC 192k/24 的抖动余量。</span><span class="en">Categories reflect the current optimized build; “Other” is the static total minus the classified items. The codec packet pool and CDC rings now live in PSRAM; the 64K PCM arena is the largest remaining item, and shrinking it cuts LHDC 192k/24 jitter margin.</span></p>`;
+      : `<p class="mem-note"><span class="zh">分类基于当前优化构建，“其他”= 静态总量 − 已分类；编码包池与 CDC 环在 PSRAM，PCM 槽位池改为按 codec 从内部 heap 动态分配（AAC-ELD 约 11.5K，最大 64K），断开连接即释放，静态占用已减少 64K。</span><span class="en">Categories reflect the current optimized build; “Other” is the static total minus the classified items. Codec packet pool and CDC rings live in PSRAM; the PCM slot arena is now allocated dynamically from internal heap per codec (about 11.5K for AAC-ELD, 64K max) and freed on disconnect, removing 64K of static usage.</span></p>`;
     const consumers = groupHtml("主要静态占用", "Major static consumers",
-      kvRow("PCM 槽位池", "PCM slot arena", bytes(65536)) +
-      (legacyLayout ? kvRow("编码包队列", "Codec packet queues", bytes(42512)) : "") +
+      (legacyLayout ? kvRow("PCM 槽位池", "PCM slot arena", bytes(65536)) +
+          kvRow("编码包队列", "Codec packet queues", bytes(42512)) : "") +
       kvRow("BTstack 静态池", "BTstack pools & state", bytes(btstackBytes)) +
       kvRow("USB / CDC 缓冲", "USB / CDC buffers", bytes(usbBytes)) +
       kvRow("ISR 栈", "ISR stack", bytes(8192)) +
@@ -1355,8 +1386,36 @@
     el("memory-panels").innerHTML = hero + sramMap + heapGroup + psram + nvsGroup + consumers;
   }
 
+  function renderHostLogs(s) {
+    const box = el("host-logs");
+    if (!box) return;
+    const logs = Array.isArray(s.logs) ? s.logs : [];
+    const sig = logs.length + ":" + (logs.length ? `${logs[logs.length - 1].t}|${logs[logs.length - 1].text}` : "");
+    if (sig === lastLogsSig) return;
+    lastLogsSig = sig;
+    if (!logs.length) {
+      box.innerHTML = `<div class="empty"><span class="zh">暂无主机日志。</span><span class="en">No host log entries.</span></div>`;
+      return;
+    }
+    const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
+    box.innerHTML = logs.slice(-120).map((entry) =>
+      `<div><span class="t">${esc(entry.t || "")}</span>${esc(entry.text || "")}</div>`).join("");
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  function renderDiag(s) {
+    const box = el("diag-text");
+    if (!box) return;
+    const text = (s.diag && s.diag.text) ? String(s.diag.text) : "";
+    if (text === lastDiagText) return;
+    lastDiagText = text;
+    box.textContent = text || "点击上方按钮读取固件诊断输出 / Select a diagnostic command above.";
+  }
+
   // ---------------------------------------------------------------- trace / events
   function renderEvents(s) {
+    renderHostLogs(s);
+    renderDiag(s);
     const live = Array.isArray(s.trace) ? s.trace : [];
     if (!tracePaused) traceCache = live.slice();
     const list = tracePaused && traceCache.length ? traceCache : live;
@@ -1458,10 +1517,10 @@
       lhdcOn ? configField("LHDC 码率", "LHDC bitrate", "lhdc", LHDC_MODES, cfg.lhdc, true) : "",
       lhdcOn ? configField("LHDC 采样率", "LHDC sample rate", "lhdc_hz", LHDC_HZ, cfg.lhdc_hz, true,
         (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : khz(Number(v)),
-        (v) => lhdcBits === 16 && (Number(v) === 96000 || Number(v) === 192000)) : "",
+        (v) => lhdcBits === 16 && Number(v) === 96000) : "",
       lhdcOn ? configField("LHDC 位深", "LHDC bit depth", "lhdc_bits", LHDC_BITS, cfg.lhdc_bits, true,
         (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " bit",
-        (v) => lhdcHz >= 96000 && Number(v) === 16) : "",
+        (v) => lhdcHz === 96000 && Number(v) === 16) : "",
       ldacOn ? configField("LDAC 码率", "LDAC bitrate", "ldac", LDAC_MODES, cfg.ldac, true) : "",
       ldacOn ? configField("LDAC 采样率", "LDAC sample rate", "ldac_hz", LDAC_HZ, cfg.ldac_hz, true,
         (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : khz(Number(v))) : "",
@@ -1749,6 +1808,13 @@
     volumeTimer = setTimeout(() => api("volume", { pct: value }, true), 260);
   });
 
+  const logsClear = el("logs-clear");
+  if (logsClear) {
+    logsClear.addEventListener("click", () => {
+      api("clear_logs");
+      lastLogsSig = "";
+    });
+  }
   el("trace-mark").addEventListener("click", () => api("trace_mark"));
   el("trace-pause").addEventListener("click", () => {
     tracePaused = !tracePaused;
@@ -1810,6 +1876,11 @@
     const host = e.target.closest("[data-host-rate]");
     if (host) {
       api("host_format", { rate: Number(host.dataset.hostRate), bits: Number(host.dataset.hostBits) });
+      return;
+    }
+    const diag = e.target.closest("[data-diag]");
+    if (diag) {
+      api("diagnostics", { kind: diag.dataset.diag }, true);
       return;
     }
     const dev = e.target.closest("[data-device-action]");
