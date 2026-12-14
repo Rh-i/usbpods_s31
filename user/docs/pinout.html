@@ -629,13 +629,13 @@ const CARD_DEFS = [
   {side:"right",title:"TCA9535",sub:"16-bit 低速 IO",group:"TCA9535 低速 IO"}
 ];
 function renderCards(){
-  const svg=$('#card-svg'); const W=1220, rowH=23, headH=30, gap=14, cardW=330;
+  const svg=$('#card-svg'); const W=1600, rowH=23, headH=30, gap=14, cardW=360;
   const left=CARD_DEFS.filter(c=>c.side==='left');
   const right=CARD_DEFS.filter(c=>c.side==='right');
   const layout=(cards,side)=>{
     let y=55;
     cards.forEach(c=>{
-      c.x=side==='left'?20:870;
+      c.x=side==='left'?30:1210;
       c.y=y; c.rows=NETS.find(g=>g.g===c.group).rows; c.rowY=[]; c.cls=NETS.find(g=>g.g===c.group).cls;
       y+=headH;
       c.rows.forEach(()=>{c.rowY.push(y); y+=rowH;});
@@ -644,38 +644,71 @@ function renderCards(){
     return y;
   };
   const leftEnd=layout(left,'left'); const rightEnd=layout(right,'right');
-  const bodyBottom=Math.max(leftEnd,rightEnd)+10;
-  let out=`<rect class="s31" x="470" y="45" width="300" height="${bodyBottom-45}" rx="16"/>
-    <text class="t" x="620" y="${(bodyBottom+45)/2-6}" text-anchor="middle">ESP32-S31</text>
-    <text class="sub" x="620" y="${(bodyBottom+45)/2+14}" text-anchor="middle">MCU · 46 GPIO USED</text>
-    <text class="sub" x="620" y="${(bodyBottom+45)/2+30}" text-anchor="middle">HUSB 40/41 · EN</text>`;
-  const drawRow=(c,r,y)=>{
-    const isGpio=/^GPIO\d+$/.test(r[0]);
-    const s31x=c.side==='left'?470:770;
-    const cardEdge=c.side==='left'?c.x+cardW:c.x;
-    if(isGpio){
-      out += `<line class="wire ${c.cls}" x1="${cardEdge}" y1="${y-4}" x2="${s31x}" y2="${y-4}"/>
-        <circle class="dot ${c.cls}" cx="${s31x}" cy="${y-4}" r="2.5"/>
-        <text class="net" x="${c.side==='left'?410:820}" y="${y-9}" text-anchor="middle">${esc(r[1])}</text>
-        <text class="pin" x="${c.side==='left'?462:778}" y="${y}" text-anchor="${c.side==='left'?'end':'start'}">${esc(r[0])}</text>`;
-    }
-    if(isGpio){
-      out += `<text class="l" x="${c.x+14}" y="${y}">${esc(r[2])}</text>
-        <text class="w" x="${c.x+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
-    }else{
-      out += `<text class="l" x="${c.x+14}" y="${y}">${esc(r[0])}</text>
-        <text class="l" x="${c.x+92}" y="${y}">${esc(r[2])}</text>
-        <text class="w" x="${c.x+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
-    }
+  const bottom=Math.max(leftEnd,rightEnd)+20;
+  const chip={x:600,y:260,w:440,h:440};
+  const pinByGpio={}; SYMBOL.forEach(s=>{if(s.gpio!==null) pinByGpio[s.gpio]=s;});
+  const pos=(s)=>{
+    if(s.side==='left'){const y=280+(s.pin-1)*24; return {x:chip.x,y,stubX:560,stubY:y,side:'left'};}
+    if(s.side==='right'){const y=280+(48-s.pin)*24; return {x:chip.x+chip.w,y,stubX:1080,stubY:y,side:'right'};}
+    if(s.side==='top'){const x=640+(s.pin-49)*24; return {x,y:chip.y,stubX:x,stubY:220,side:'top'};}
+    const x=640+(s.pin-17)*24; return {x,y:chip.y+chip.h,stubX:x,stubY:740,side:'bottom'};
   };
+  let wifi=0, out='';
+  const wire=(c,r,y)=>{
+    if(!/^GPIO\d+$/.test(r[0])) return;
+    const s=pinByGpio[+r[0].slice(4)]; if(!s) return;
+    const p=pos(s); const edge=c.side==='left'?c.x+cardW:c.x;
+    const laneBase=p.side==='top'?164:p.side==='bottom'?800:(y<p.y?164:800);
+    const lane=laneBase+(wifi++%16)*3;
+    let d='';
+    if(c.side==='left'){
+      if(p.side==='left') d=`M${edge} ${y} H520 V${p.y} H${p.stubX}`;
+      else if(p.side==='right') d=`M${edge} ${y} H520 V${lane} H1120 V${p.y} H${p.stubX}`;
+      else d=`M${edge} ${y} H520 V${lane} H${p.x} V${p.stubY}`;
+    }else{
+      if(p.side==='right') d=`M${edge} ${y} H1120 V${p.y} H${p.stubX}`;
+      else if(p.side==='left') d=`M${edge} ${y} H1120 V${lane} H520 V${p.y} H${p.stubX}`;
+      else d=`M${edge} ${y} H1120 V${lane} H${p.x} V${p.stubY}`;
+    }
+    out += `<path class="wire ${c.cls}" d="${d}"/><circle class="dot ${c.cls}" cx="${p.stubX}" cy="${p.stubY}" r="2.2"/>`;
+    out += `<text class="net" x="${c.side==='left'?edge+10:edge-10}" y="${y-5}" text-anchor="${c.side==='left'?'start':'end'}">${esc(r[1])}</text>`;
+  };
+  [...left,...right].forEach(c=>c.rows.forEach((r,i)=>wire(c,r,c.rowY[i])));
+  out += `<rect class="s31" x="${chip.x}" y="${chip.y}" width="${chip.w}" height="${chip.h}" rx="12"/>
+    <text class="t" x="${chip.x+chip.w/2}" y="${chip.y+chip.h/2-6}" text-anchor="middle">WT0132S31-S1</text>
+    <text class="sub" x="${chip.x+chip.w/2}" y="${chip.y+chip.h/2+14}" text-anchor="middle">ESP32-S31 · 64-PIN SYMBOL</text>
+    <text class="sub" x="${chip.x+chip.w/2}" y="${chip.y+chip.h/2+30}" text-anchor="middle">REAL PIN POSITIONS</text>`;
+  SYMBOL.forEach(s=>{
+    const p=pos(s); const active=s.gpio!==null && s.gpio===selected;
+    if(s.side==='left'||s.side==='right'){
+      const ex=s.side==='left'?chip.x:chip.x+chip.w;
+      out += `<line class="${active?'wire':'wire'}" x1="${ex}" y1="${p.y}" x2="${p.stubX}" y2="${p.stubY}" style="stroke:${active?'#fff':'rgba(110,168,254,.35)'}"/>
+        <circle class="dot" cx="${ex}" cy="${p.y}" r="2"/>
+        <text class="pin" x="${s.side==='left'?ex-6:ex+6}" y="${p.y-4}" text-anchor="${s.side==='left'?'end':'start'}">${s.pin}</text>`;
+    }else{
+      out += `<line class="wire" x1="${p.x}" y1="${p.y}" x2="${p.stubX}" y2="${p.stubY}"/>
+        <circle class="dot" cx="${p.x}" cy="${p.y}" r="2"/>
+        <text class="pin" x="${p.x}" y="${s.side==='top'?p.y-6:p.y+13}" text-anchor="middle">${s.pin}</text>`;
+    }
+  });
   [...left,...right].forEach(c=>{
     out += `<rect class="card" x="${c.x}" y="${c.y}" width="${cardW}" height="${c.h}" rx="10"/>
       <rect class="head" x="${c.x}" y="${c.y}" width="${cardW}" height="${headH}" rx="10"/>
       <text class="t" x="${c.x+14}" y="${c.y+19}">${esc(c.title)}</text>
       <text class="sub" x="${c.x+cardW-14}" y="${c.y+19}" text-anchor="end">${esc(c.sub)}</text>`;
-    c.rows.forEach((r,i)=>drawRow(c,r,c.rowY[i]));
+    c.rows.forEach((r,i)=>{
+      const y=c.rowY[i], gpio=/^GPIO\d+$/.test(r[0]);
+      if(gpio){
+        out += `<text class="l" x="${c.x+14}" y="${y}">${esc(r[2])}</text>
+          <text class="w" x="${c.x+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
+      }else{
+        out += `<text class="l" x="${c.x+14}" y="${y}">${esc(r[0])}</text>
+          <text class="l" x="${c.x+94}" y="${y}">${esc(r[2])}</text>
+          <text class="w" x="${c.x+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
+      }
+    });
   });
-  svg.setAttribute('viewBox',`0 0 ${W} ${bodyBottom+20}`);
+  svg.setAttribute('viewBox',`0 0 ${W} ${bottom+20}`);
   svg.innerHTML=out;
 }
 
