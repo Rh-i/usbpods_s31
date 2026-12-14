@@ -43,7 +43,7 @@ h1 em{font-style:normal;color:var(--gold)}
 .hero-note b{color:var(--text);font-weight:550}
 .legend{display:flex;flex-wrap:wrap;gap:9px 16px;margin-top:20px;font-size:10px;color:var(--muted)}
 .legend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px}
-.section{padding:34px 0 6px;border-top:1px solid var(--line);margin-top:26px}
+.section{padding:34px 0 6px;border-top:1px solid var(--line);margin-top:26px;scroll-margin-top:70px}
 .sec-head{display:flex;align-items:end;gap:16px;margin-bottom:18px}
 .sec-num{font:10px var(--mono);color:var(--gold);letter-spacing:.16em}
 h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
@@ -51,6 +51,30 @@ h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
 .map-shell{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;align-items:start}
 .chip-panel{border:1px solid var(--line);border-radius:12px;background:linear-gradient(180deg,rgba(16,26,45,.82),rgba(8,13,24,.72));padding:12px;position:relative;overflow:hidden}
 .chip-panel:after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(circle at 50% 45%,rgba(110,168,254,.08),transparent 55%)}
+.pwr-note{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.pwr-note div{border:1px solid var(--line);border-radius:8px;background:rgba(11,18,32,.6);padding:10px 12px;font-size:10px;line-height:1.6;color:var(--muted)}
+.pwr-note b{display:block;font:9px var(--mono);letter-spacing:.12em;color:var(--gold);margin-bottom:4px}
+.topo-scroll{overflow:auto;border:1px solid var(--line);border-radius:12px;background:rgba(8,13,24,.55);padding:8px}
+.topo{display:block;width:100%;min-width:1000px;height:auto}
+.topo .box{fill:#0b1220;stroke:#263854;stroke-width:1.1}
+.topo .box.hot{fill:rgba(110,168,254,.07);stroke:rgba(110,168,254,.62)}
+.topo .box.soft{fill:rgba(16,26,45,.6)}
+.topo .t{font-family:var(--sans);fill:#dce7f8;font-size:13px;font-weight:600}
+.topo .sub{font-family:var(--mono);fill:#8b9bb8;font-size:8.5px;letter-spacing:.08em}
+.topo .l{font-family:var(--mono);fill:#a9b9d3;font-size:9px}
+.topo .w{font-family:var(--sans);fill:var(--gold);font-size:8.5px}
+.topo .wire{fill:none;stroke:rgba(110,168,254,.45);stroke-width:1.2}
+.topo .wire.bus{stroke:rgba(110,168,254,.75);stroke-width:1.8}
+.topo .wire.pwr{stroke:rgba(255,166,87,.65);stroke-width:1.5}
+.topo .wire.io{stroke:rgba(182,146,246,.65);stroke-width:1.2}
+.topo .wire.warn{stroke:rgba(242,193,78,.55);stroke-width:1}
+.topo .node{fill:var(--blue);stroke:#fff;stroke-width:.5}
+.topo .node.pwr{fill:var(--orange)}
+.topo .node.io{fill:var(--violet)}
+.topo .arrow{fill:none;stroke:rgba(110,168,254,.5);stroke-width:1.2;marker-end:none}
+.topo-note{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:10px;color:var(--muted2);font-size:9.5px}
+.topo-note b{color:var(--muted);font-weight:550}
+
 .chip-svg{width:100%;height:auto;display:block;position:relative;z-index:1}
 .chip-svg .pin{cursor:pointer}
 .chip-svg .pin text{font-family:var(--sans);fill:var(--muted);font-size:10px}
@@ -163,7 +187,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 <body>
 <header class="topbar"><div class="wrap">
   <div class="brand"><b>S31</b><span>COMPANION / PIN PLAN</span></div>
-  <nav class="nav"><a href="#mcu">01 GPIO</a><a href="#expander">02 扩展器</a><a href="#audit">03 检查</a><a href="#table">04 全表</a></nav>
+  <nav class="nav"><a href="#mcu">01 GPIO</a><a href="#topology">02 拓扑</a><a href="#expander">03 扩展器</a><a href="#audit">04 检查</a><a href="#table">05 全表</a></nav>
 </div></header>
 
 <main class="wrap">
@@ -183,6 +207,10 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
       <span><i style="background:var(--green)"></i>空闲</span>
       <span><i style="background:var(--gold)"></i>Strap / 预留</span>
       <span><i style="background:var(--red)"></i>Flash / NC</span>
+    </div>
+    <div class="pwr-note">
+      <div><b>PWR KEY · GPIO6 · 输入</b>电源键，内部上拉，LP 可唤醒；短按休眠/唤醒，长按关机。</div>
+      <div><b>PWR HOLD · GPIO7 · 输出</b>保持负载开关/PMIC 使能；开机后拉高，长按由固件释放。</div>
     </div>
   </div>
   <div class="hero-note">
@@ -204,8 +232,128 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
   <div class="pin-grid" id="pin-grid"></div>
 </section>
 
+<section class="section" id="topology">
+  <div class="sec-head"><span class="sec-num">02 / TOPOLOGY</span><h2>芯片与外设连接</h2><p>方框拓扑 · 每条线标出引脚与注意事项</p></div>
+  <div class="topo-scroll">
+    <svg class="topo" viewBox="0 0 1220 900" role="img" aria-label="ESP32-S31 外设拓扑图">
+      <rect class="box hot" x="470" y="290" width="300" height="300" rx="14"/>
+      <text class="t" x="620" y="420" text-anchor="middle">ESP32-S31</text>
+      <text class="sub" x="620" y="440" text-anchor="middle">MCU · 46 GPIO USED</text>
+      <text class="sub" x="620" y="458" text-anchor="middle">HUSB 40/41 · EN</text>
+
+      <rect class="box" x="40" y="40" width="330" height="180" rx="10"/>
+      <text class="t" x="60" y="67">RGB565 FPC</text>
+      <text class="sub" x="60" y="85">20 IOMUX SIGNALS + RESET</text>
+      <text class="l" x="60" y="108">D0–D15  GPIO8–19 · 33–36</text>
+      <text class="l" x="60" y="125">PCLK40 · DE43 · HS44 · VS45</text>
+      <text class="l" x="60" y="142">RESET ← TCA P03</text>
+      <text class="w" x="60" y="166">! 36 VDD_SPI strap · 40 boot strap</text>
+
+      <rect class="box" x="40" y="250" width="330" height="140" rx="10"/>
+      <text class="t" x="60" y="277">TOUCH</text>
+      <text class="sub" x="60" y="295">I2C0 + INT</text>
+      <text class="l" x="60" y="318">SCL2 · SDA3 · INT4</text>
+      <text class="l" x="60" y="335">RST ← TCA P04</text>
+      <text class="w" x="60" y="358">! I2C pull-ups</text>
+
+      <rect class="box" x="40" y="420" width="330" height="110" rx="10"/>
+      <text class="t" x="60" y="447">RTC</text>
+      <text class="sub" x="60" y="465">XTAL_32K</text>
+      <text class="l" x="60" y="488">GPIO0 / GPIO1</text>
+      <text class="w" x="60" y="510">! one crystal · load caps · guard</text>
+
+      <rect class="box" x="40" y="560" width="330" height="190" rx="10"/>
+      <text class="t" x="60" y="587">POWER / BATTERY</text>
+      <text class="sub" x="60" y="605">SOFT KEY + LATCH</text>
+      <text class="l" x="60" y="628">PWR KEY6 in · internal pull-up · LP</text>
+      <text class="l" x="60" y="645">PWR HOLD7 out · load switch</text>
+      <text class="l" x="60" y="662">BAT ADC47 · divider ≤3.3V</text>
+      <text class="l" x="60" y="679">CHG/PG → TCA P01/P02</text>
+      <text class="w" x="60" y="702">! hard switch separate · long press releases hold</text>
+
+      <rect class="box" x="850" y="40" width="330" height="260" rx="10"/>
+      <text class="t" x="870" y="67">TCA9535 / 16 IO</text>
+      <text class="sub" x="870" y="85">I2C1 + INT</text>
+      <text class="l" x="870" y="108">I2C 53/54 · INT57</text>
+      <text class="l" x="870" y="125">P00 back · P01 CHG · P02 PG</text>
+      <text class="l" x="870" y="142">P03 LCD RST · P04 Touch RST</text>
+      <text class="l" x="870" y="159">P05–P07 Encoder A/B/S</text>
+      <text class="l" x="870" y="176">P10 LED · P11/P12 buttons</text>
+      <text class="l" x="870" y="193">P13–P15 optional</text>
+      <text class="w" x="870" y="216">! 1 ms INT; fast spin fallback 5/42</text>
+      <text class="w" x="870" y="233">! P03/P04 need RC/pull at boot</text>
+
+      <rect class="box" x="850" y="330" width="330" height="110" rx="10"/>
+      <text class="t" x="870" y="357">MPU6050</text>
+      <text class="sub" x="870" y="375">I2C1 SHARED</text>
+      <text class="l" x="870" y="398">SDA53 · SCL54</text>
+      <text class="w" x="870" y="420">! shared bus · pull-ups</text>
+
+      <rect class="box" x="850" y="470" width="330" height="110" rx="10"/>
+      <text class="t" x="870" y="497">SD CARD</text>
+      <text class="sub" x="870" y="515">4-BIT SDIO</text>
+      <text class="l" x="870" y="538">20 D0 · 21 D1 · 22 D2 · 23 D3</text>
+      <text class="l" x="870" y="555">24 CLK · 25 CMD</text>
+      <text class="w" x="870" y="574">! CLK short / away from RTC</text>
+
+      <rect class="box" x="850" y="610" width="330" height="190" rx="10"/>
+      <text class="t" x="870" y="637">USB / FLASH</text>
+      <text class="sub" x="870" y="655">TWO INDEPENDENT PATHS</text>
+      <text class="l" x="870" y="678">CH343P  UART0 58/59 → USB-C</text>
+      <text class="l" x="870" y="695">HUSB    40/41 dedicated → USB-C</text>
+      <text class="w" x="870" y="718">! HUSB composite: UAC2+CDC+HID+OTA</text>
+      <text class="w" x="870" y="735">! 5V ORing · CC 5.1k Rd</text>
+
+      <rect class="box" x="440" y="700" width="180" height="150" rx="10"/>
+      <text class="t" x="460" y="727">I2S IN</text>
+      <text class="sub" x="460" y="745">192k / 24</text>
+      <text class="l" x="460" y="768">48 BCLK · 49 WS</text>
+      <text class="l" x="460" y="785">50 DIN</text>
+      <text class="w" x="460" y="808">! GPIO matrix</text>
+
+      <rect class="box" x="640" y="700" width="180" height="150" rx="10"/>
+      <text class="t" x="660" y="727">UART1</text>
+      <text class="sub" x="660" y="745">EXTERNAL DEVICE</text>
+      <text class="l" x="660" y="768">51 TX · 52 RX</text>
+      <text class="w" x="660" y="808">! 3.3V level</text>
+
+      <path class="wire bus" d="M370 120 H420 V350 H470"/>
+      <path class="wire" d="M370 320 H420 V420 H470"/>
+      <path class="wire" d="M370 475 H420 V490 H470"/>
+      <path class="wire pwr" d="M370 650 H420 V540 H470"/>
+      <path class="wire bus" d="M850 150 H800 V360 H770"/>
+      <path class="wire" d="M850 385 H800 V430 H770"/>
+      <path class="wire" d="M850 525 H800 V500 H770"/>
+      <path class="wire bus" d="M850 705 H800 V560 H770"/>
+      <path class="wire" d="M560 590 V700"/>
+      <path class="wire" d="M680 590 V700"/>
+      <text class="sub" x="390" y="108">D0–D15</text>
+      <text class="sub" x="390" y="310">I2C0</text>
+      <text class="sub" x="390" y="465">32K</text>
+      <text class="sub" x="390" y="640">PWR</text>
+      <text class="sub" x="810" y="138">I2C1 / INT</text>
+      <text class="sub" x="810" y="376">I2C1</text>
+      <text class="sub" x="810" y="516">SDIO</text>
+      <text class="sub" x="810" y="694">UART0 / HUSB</text>
+      <text class="sub" x="548" y="690">I2S</text>
+      <text class="sub" x="668" y="690">UART1</text>
+      <circle class="node" cx="470" cy="350" r="2.5"/>
+      <circle class="node" cx="470" cy="420" r="2.5"/>
+      <circle class="node" cx="470" cy="490" r="2.5"/>
+      <circle class="node pwr" cx="470" cy="540" r="2.5"/>
+      <circle class="node" cx="770" cy="360" r="2.5"/>
+      <circle class="node" cx="770" cy="430" r="2.5"/>
+      <circle class="node" cx="770" cy="500" r="2.5"/>
+      <circle class="node" cx="770" cy="560" r="2.5"/>
+      <circle class="node" cx="560" cy="590" r="2.5"/>
+      <circle class="node" cx="680" cy="590" r="2.5"/>
+    </svg>
+  </div>
+  <div class="topo-note"><span><b>PWR KEY / HOLD</b>：KEY 是输入，HOLD 是输出，不是重复功能。</span><span><b>双烧录</b>：UART0+CH343P / HUSB ROM USB-OTG。</span><span><b>Strap</b>：GPIO36、37、38、39、40、60、61 复位电平需检查。</span></div>
+</section>
+
 <section class="section" id="expander">
-  <div class="sec-head"><span class="sec-num">02 / EXPANDER</span><h2>TCA9535 低速 IO</h2><p>I2C 53/54 · INT 57</p></div>
+  <div class="sec-head"><span class="sec-num">03 / EXPANDER</span><h2>TCA9535 低速 IO</h2><p>I2C 53/54 · INT 57</p></div>
   <div class="exp-shell">
     <div class="exp-card">
       <div class="exp-head"><b>TCA<br>9535</b><div><strong>16-bit I²C expander</strong><span>ADDR 0x20–0x27 · INT → GPIO57</span></div></div>
@@ -225,7 +373,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 </section>
 
 <section class="section" id="audit">
-  <div class="sec-head"><span class="sec-num">03 / CHECK</span><h2>分配检查</h2><p>46 + 08 + 08 = 62</p></div>
+  <div class="sec-head"><span class="sec-num">04 / CHECK</span><h2>分配检查</h2><p>46 + 08 + 08 = 62</p></div>
   <div class="audit">
     <div class="card"><span class="tag ok">PASS</span><h3>数量与 IOMUX</h3><p>46 个 MCU 已分配，8 个空闲，8 个 Flash/NC；RGB565 使用固定 IOMUX，时序路径正确。</p></div>
     <div class="card"><span class="tag ok">PASS</span><h3>双烧录路径</h3><p>UART0 58/59 → CH343P；HUSB 专用 40/41 → ROM USB-OTG。两条路径互不占 GPIO，可互为备份。</p></div>
@@ -237,7 +385,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 </section>
 
 <section class="section" id="table">
-  <div class="sec-head"><span class="sec-num">04 / TABLE</span><h2>全部引脚</h2><p>62 个编号，包含 Flash/NC</p></div>
+  <div class="sec-head"><span class="sec-num">05 / TABLE</span><h2>全部引脚</h2><p>62 个编号，包含 Flash/NC</p></div>
   <div class="toolbar"><input id="table-search" class="search" placeholder="筛选 GPIO / 功能 / 备注…"></div>
   <div class="table-wrap"><table><thead><tr><th>GPIO</th><th>状态</th><th>分配</th><th>备注</th></tr></thead><tbody id="pin-table"></tbody></table></div>
 </section>
