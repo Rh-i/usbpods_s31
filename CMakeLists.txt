@@ -222,9 +222,30 @@ set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_LIST_DIR}/user/components"
     "${CMAKE_CURRENT_LIST_DIR}/user/src")
 
+# ESP-IDF 6.1's component_validation.cmake checks its own wpa_supplicant /
+# esp_wifi private include directories and emits CMake warnings. Those are
+# IDF-internal findings, not project errors and not fixable from this tree.
+# Raise the message threshold while IDF configures; restore it afterwards so
+# project warnings still show. This hides CMake warnings/status only, never
+# compiler errors or FATAL_ERROR.
+option(USBPODS_QUIET_IDF_CMAKE
+       "Suppress ESP-IDF-internal CMake validation warnings" ON)
+if(USBPODS_QUIET_IDF_CMAKE)
+    set(_usbpods_saved_cmake_log_level "${CMAKE_MESSAGE_LOG_LEVEL}")
+    set(CMAKE_MESSAGE_LOG_LEVEL ERROR)
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 project(usbpods_s31)
+
+if(USBPODS_QUIET_IDF_CMAKE)
+    if(DEFINED _usbpods_saved_cmake_log_level)
+        set(CMAKE_MESSAGE_LOG_LEVEL "${_usbpods_saved_cmake_log_level}")
+    else()
+        unset(CMAKE_MESSAGE_LOG_LEVEL)
+    endif()
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/verify_locked_config.cmake")
 
