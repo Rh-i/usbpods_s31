@@ -98,6 +98,10 @@ h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
 .net-svg .dot.audio{fill:var(--violet)}
 .net-svg .dot.usb{fill:var(--orange)}
 .net-svg .dot.pwr{fill:var(--gold)}
+.card-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.card-tabs button{border:1px solid var(--line);background:rgba(16,26,45,.65);color:var(--muted);border-radius:7px;padding:7px 10px;font:10px var(--mono);cursor:pointer}
+.card-tabs button:hover{color:var(--text);border-color:var(--line-strong)}
+.card-tabs button.on{color:var(--blue);border-color:rgba(110,168,254,.6);background:rgba(110,168,254,.1)}
 .card-scroll{overflow:auto;border:1px solid var(--line);border-radius:12px;background:rgba(8,13,24,.55);padding:8px}
 .card-svg{display:block;width:100%;min-width:1100px;height:auto}
 .card-svg .card{fill:#0b1220;stroke:#263854;stroke-width:1.1}
@@ -234,7 +238,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 <body>
 <header class="topbar"><div class="wrap">
   <div class="brand"><b>S31</b><span>COMPANION / PIN PLAN</span></div>
-  <nav class="nav"><a href="#mcu">01 GPIO</a><a href="#topology">02 连接</a><a href="#cards">03 卡片</a><a href="#expander">04 扩展器</a><a href="#audit">05 检查</a><a href="#table">06 全表</a></nav>
+  <nav class="nav"><a href="#mcu">01 GPIO</a><a href="#cards">02 模块</a><a href="#expander">03 扩展器</a><a href="#audit">04 检查</a><a href="#table">05 全表</a></nav>
 </div></header>
 
 <main class="wrap">
@@ -279,20 +283,16 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
   <div class="pin-grid" id="pin-grid"></div>
 </section>
 
-<section class="section" id="topology">
-  <div class="sec-head"><span class="sec-num">02 / NETS</span><h2>逐 IO 连接</h2><p>每个引脚一条网络 · 类似原理图</p></div>
-  <div class="net-scroll"><svg id="net-svg" class="net-svg" viewBox="0 0 1240 2000" role="img" aria-label="ESP32-S31 逐 IO 连接图"></svg></div>
-  <div class="topo-note"><span><b>SPARE</b>：GPIO5 / 37 / 38 / 39 / 42 / 46 / 56 / 60。</span><span><b>未连接</b>：GPIO26–32 Flash，GPIO41 NC。</span><span><b>HUSB</b>：专用 40/41，不是 GPIO40/41。</span></div>
-</section>
 
 <section class="section" id="cards">
-  <div class="sec-head"><span class="sec-num">03 / SYSTEM</span><h2>模块卡片连接</h2><p>外设卡片 + 真实逐 IO 走线</p></div>
-  <div class="card-scroll"><svg id="card-svg" class="card-svg" viewBox="0 0 1220 1200" role="img" aria-label="ESP32-S31 模块卡片连接图"></svg></div>
-  <div class="topo-note"><span><b>左侧</b>：RGB565、触摸、RTC、电源。</span><span><b>右侧</b>：I2C、SD、I2S、UART、USB、TCA9535。</span><span><b>每根线</b>对应一个 GPIO 网络。</span></div>
+  <div class="sec-head"><span class="sec-num">02 / MODULE</span><h2>模块卡片连接</h2><p>选择一个模块 · 只显示它的真实引脚与网络</p></div>
+  <div class="card-tabs" id="card-tabs"></div>
+  <div class="card-scroll"><svg id="card-svg" class="card-svg" viewBox="0 0 1600 1000" role="img" aria-label="ESP32-S31 模块卡片连接图"></svg></div>
+  <div class="topo-note"><span><b>选择上方模块</b>：芯片上高亮的引脚就是该模块用到的 GPIO。</span><span><b>卡片列表</b>的 GPIO 与网络一一对应；同名网络即连接。</span><span><b>其他引脚</b>淡显，位置仍按真实 64-pin 符号。</span></div>
 </section>
 
 <section class="section" id="expander">
-  <div class="sec-head"><span class="sec-num">04 / EXPANDER</span><h2>TCA9535 低速 IO</h2><p>I2C 53/54 · INT 57</p></div>
+  <div class="sec-head"><span class="sec-num">03 / EXPANDER</span><h2>TCA9535 低速 IO</h2><p>I2C 53/54 · INT 57</p></div>
   <div class="exp-shell">
     <div class="exp-card">
       <div class="exp-head"><b>TCA<br>9535</b><div><strong>16-bit I²C expander</strong><span>ADDR 0x20–0x27 · INT → GPIO57</span></div></div>
@@ -312,7 +312,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 </section>
 
 <section class="section" id="audit">
-  <div class="sec-head"><span class="sec-num">05 / CHECK</span><h2>分配检查</h2><p>46 + 08 + 08 = 62</p></div>
+  <div class="sec-head"><span class="sec-num">04 / CHECK</span><h2>分配检查</h2><p>46 + 08 + 08 = 62</p></div>
   <div class="audit">
     <div class="card"><span class="tag ok">PASS</span><h3>数量与 IOMUX</h3><p>46 个 MCU 已分配，8 个空闲，8 个 Flash/NC；RGB565 使用固定 IOMUX，时序路径正确。</p></div>
     <div class="card"><span class="tag ok">PASS</span><h3>双烧录路径</h3><p>UART0 58/59 → CH343P；HUSB 专用 40/41 → ROM USB-OTG。两条路径互不占 GPIO，可互为备份。</p></div>
@@ -324,7 +324,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 </section>
 
 <section class="section" id="table">
-  <div class="sec-head"><span class="sec-num">06 / TABLE</span><h2>全部引脚</h2><p>62 个编号，包含 Flash/NC</p></div>
+  <div class="sec-head"><span class="sec-num">05 / TABLE</span><h2>全部引脚</h2><p>62 个编号，包含 Flash/NC</p></div>
   <div class="toolbar"><input id="table-search" class="search" placeholder="筛选 GPIO / 功能 / 备注…"></div>
   <div class="table-wrap"><table><thead><tr><th>GPIO</th><th>状态</th><th>分配</th><th>备注</th></tr></thead><tbody id="pin-table"></tbody></table></div>
 </section>
@@ -427,8 +427,8 @@ function renderSvg(){
     const stub = side==='left'?bodyEdge-30:bodyEdge+30;
     const nodeX = bodyEdge;
     const numX = side==='left'?bodyEdge-8:bodyEdge+8;
-    const nameX = side==='left'?bodyEdge-40:bodyEdge+40;
-    const labelX = side==='left'?20:860;
+    const nameX = side==='left'?20:bodyEdge+40;
+    const labelX = side==='left'?118:860;
     const anchor = 'start';
     out += `<g class="pin ${s.status} ${s.strap?'strap':''} ${mapped&&s.gpio===selected?'selected':''}" ${attrs}>
       <title>symbol pin ${s.pin} · ${esc(s.name)}${mapped?' · GPIO'+s.gpio:''}</title>
@@ -628,91 +628,64 @@ const CARD_DEFS = [
   {side:"right",title:"USB / 烧录",sub:"双路径",group:"USB / 烧录"},
   {side:"right",title:"TCA9535",sub:"16-bit 低速 IO",group:"TCA9535 低速 IO"}
 ];
-function renderCards(){
-  const svg=$('#card-svg'); const W=1600, rowH=23, headH=30, gap=14, cardW=360;
-  const left=CARD_DEFS.filter(c=>c.side==='left');
-  const right=CARD_DEFS.filter(c=>c.side==='right');
-  const layout=(cards,side)=>{
-    let y=55;
-    cards.forEach(c=>{
-      c.x=side==='left'?30:1210;
-      c.y=y; c.rows=NETS.find(g=>g.g===c.group).rows; c.rowY=[]; c.cls=NETS.find(g=>g.g===c.group).cls;
-      y+=headH;
-      c.rows.forEach(()=>{c.rowY.push(y); y+=rowH;});
-      c.h=y-c.y+8; y+=gap;
-    });
-    return y;
-  };
-  const leftEnd=layout(left,'left'); const rightEnd=layout(right,'right');
-  const bottom=Math.max(leftEnd,rightEnd)+20;
-  const chip={x:600,y:260,w:440,h:440};
-  const pinByGpio={}; SYMBOL.forEach(s=>{if(s.gpio!==null) pinByGpio[s.gpio]=s;});
+let activeCard=0;
+function renderCardTabs(){
+  $('#card-tabs').innerHTML=CARD_DEFS.map((c,i)=>`<button data-card="${i}" class="${i===activeCard?'on':''}">${esc(c.title)}</button>`).join('');
+  document.querySelectorAll('#card-tabs button').forEach(b=>b.addEventListener('click',()=>renderCards(+b.dataset.card)));
+}
+function renderCards(idx=activeCard){
+  activeCard=idx;
+  const card=CARD_DEFS[idx]; const rows=NETS.find(g=>g.g===card.group).rows;
+  const svg=$('#card-svg'); const W=1340, cardY=140, cardW=650, rowH=26, headH=30;
+  const chip={x:100,y:280,w:420,h:420};
+  const cardX=650;
+  const gpios=new Set(); rows.forEach(r=>{if(/^GPIO\d+$/.test(r[0])) gpios.add(+r[0].slice(4));});
   const pos=(s)=>{
-    if(s.side==='left'){const y=280+(s.pin-1)*24; return {x:chip.x,y,stubX:560,stubY:y,side:'left'};}
-    if(s.side==='right'){const y=280+(48-s.pin)*24; return {x:chip.x+chip.w,y,stubX:1080,stubY:y,side:'right'};}
-    if(s.side==='top'){const x=640+(s.pin-49)*24; return {x,y:chip.y,stubX:x,stubY:220,side:'top'};}
-    const x=640+(s.pin-17)*24; return {x,y:chip.y+chip.h,stubX:x,stubY:740,side:'bottom'};
+    if(s.side==='left'){const y=300+(s.pin-1)*22; return {x:chip.x,y,stubX:60,stubY:y};}
+    if(s.side==='right'){const y=300+(48-s.pin)*22; return {x:chip.x+chip.w,y,stubX:560,stubY:y};}
+    if(s.side==='top'){const x=130+(s.pin-49)*22; return {x,y:chip.y,stubX:x,stubY:250};}
+    const x=130+(s.pin-17)*22; return {x,y:chip.y+chip.h,stubX:x,stubY:730};
   };
-  let wifi=0, out='';
-  const wire=(c,r,y)=>{
-    if(!/^GPIO\d+$/.test(r[0])) return;
-    const s=pinByGpio[+r[0].slice(4)]; if(!s) return;
-    const p=pos(s); const edge=c.side==='left'?c.x+cardW:c.x;
-    const laneBase=p.side==='top'?164:p.side==='bottom'?800:(y<p.y?164:800);
-    const lane=laneBase+(wifi++%16)*3;
-    let d='';
-    if(c.side==='left'){
-      if(p.side==='left') d=`M${edge} ${y} H520 V${p.y} H${p.stubX}`;
-      else if(p.side==='right') d=`M${edge} ${y} H520 V${lane} H1120 V${p.y} H${p.stubX}`;
-      else d=`M${edge} ${y} H520 V${lane} H${p.x} V${p.stubY}`;
-    }else{
-      if(p.side==='right') d=`M${edge} ${y} H1120 V${p.y} H${p.stubX}`;
-      else if(p.side==='left') d=`M${edge} ${y} H1120 V${lane} H520 V${p.y} H${p.stubX}`;
-      else d=`M${edge} ${y} H1120 V${lane} H${p.x} V${p.stubY}`;
-    }
-    out += `<path class="wire ${c.cls}" d="${d}"/><circle class="dot ${c.cls}" cx="${p.stubX}" cy="${p.stubY}" r="2.2"/>`;
-    out += `<text class="net" x="${c.side==='left'?edge+10:edge-10}" y="${y-5}" text-anchor="${c.side==='left'?'start':'end'}">${esc(r[1])}</text>`;
-  };
-  [...left,...right].forEach(c=>c.rows.forEach((r,i)=>wire(c,r,c.rowY[i])));
-  out += `<rect class="s31" x="${chip.x}" y="${chip.y}" width="${chip.w}" height="${chip.h}" rx="12"/>
+  let out=`<rect class="s31" x="${chip.x}" y="${chip.y}" width="${chip.w}" height="${chip.h}" rx="12"/>
     <text class="t" x="${chip.x+chip.w/2}" y="${chip.y+chip.h/2-6}" text-anchor="middle">WT0132S31-S1</text>
     <text class="sub" x="${chip.x+chip.w/2}" y="${chip.y+chip.h/2+14}" text-anchor="middle">ESP32-S31 · 64-PIN SYMBOL</text>
-    <text class="sub" x="${chip.x+chip.w/2}" y="${chip.y+chip.h/2+30}" text-anchor="middle">REAL PIN POSITIONS</text>`;
+    <text class="sub" x="${chip.x+chip.w/2}" y="${chip.y+chip.h/2+30}" text-anchor="middle">${esc(card.title)} · ${gpios.size} GPIO</text>`;
   SYMBOL.forEach(s=>{
-    const p=pos(s); const active=s.gpio!==null && s.gpio===selected;
+    const p=pos(s); const on=s.gpio!==null && gpios.has(s.gpio);
     if(s.side==='left'||s.side==='right'){
       const ex=s.side==='left'?chip.x:chip.x+chip.w;
-      out += `<line class="${active?'wire':'wire'}" x1="${ex}" y1="${p.y}" x2="${p.stubX}" y2="${p.stubY}" style="stroke:${active?'#fff':'rgba(110,168,254,.35)'}"/>
-        <circle class="dot" cx="${ex}" cy="${p.y}" r="2"/>
-        <text class="pin" x="${s.side==='left'?ex-6:ex+6}" y="${p.y-4}" text-anchor="${s.side==='left'?'end':'start'}">${s.pin}</text>`;
+      const tx=s.side==='left'?ex-8:ex+8;
+      const anchor=s.side==='left'?'end':'start';
+      out += `<line class="wire" x1="${ex}" y1="${p.y}" x2="${p.stubX}" y2="${p.stubY}" style="opacity:${on?1:.14};stroke:${on?'#6ea8fe':'rgba(110,168,254,.35)'}"/>
+        <circle class="dot" cx="${ex}" cy="${p.y}" r="${on?3:1.8}" style="opacity:${on?1:.18}"/>
+        <text class="pin" x="${tx}" y="${p.y-4}" text-anchor="${anchor}" style="opacity:${on?1:.2}">${s.pin}</text>`;
     }else{
-      out += `<line class="wire" x1="${p.x}" y1="${p.y}" x2="${p.stubX}" y2="${p.stubY}"/>
-        <circle class="dot" cx="${p.x}" cy="${p.y}" r="2"/>
-        <text class="pin" x="${p.x}" y="${s.side==='top'?p.y-6:p.y+13}" text-anchor="middle">${s.pin}</text>`;
+      out += `<line class="wire" x1="${p.x}" y1="${p.y}" x2="${p.stubX}" y2="${p.stubY}" style="opacity:${on?1:.14};stroke:${on?'#6ea8fe':'rgba(110,168,254,.35)'}"/>
+        <circle class="dot" cx="${p.x}" cy="${p.y}" r="${on?3:1.8}" style="opacity:${on?1:.18}"/>
+        <text class="pin" x="${p.x}" y="${s.side==='top'?p.y-6:p.y+13}" text-anchor="middle" style="opacity:${on?1:.2}">${s.pin}</text>`;
     }
   });
-  [...left,...right].forEach(c=>{
-    out += `<rect class="card" x="${c.x}" y="${c.y}" width="${cardW}" height="${c.h}" rx="10"/>
-      <rect class="head" x="${c.x}" y="${c.y}" width="${cardW}" height="${headH}" rx="10"/>
-      <text class="t" x="${c.x+14}" y="${c.y+19}">${esc(c.title)}</text>
-      <text class="sub" x="${c.x+cardW-14}" y="${c.y+19}" text-anchor="end">${esc(c.sub)}</text>`;
-    c.rows.forEach((r,i)=>{
-      const y=c.rowY[i], gpio=/^GPIO\d+$/.test(r[0]);
-      if(gpio){
-        out += `<text class="l" x="${c.x+14}" y="${y}">${esc(r[2])}</text>
-          <text class="w" x="${c.x+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
-      }else{
-        out += `<text class="l" x="${c.x+14}" y="${y}">${esc(r[0])}</text>
-          <text class="l" x="${c.x+94}" y="${y}">${esc(r[2])}</text>
-          <text class="w" x="${c.x+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
-      }
-    });
+  out += `<rect class="card" x="${cardX}" y="${cardY}" width="${cardW}" height="${headH+rows.length*rowH+12}" rx="10"/>
+    <rect class="head" x="${cardX}" y="${cardY}" width="${cardW}" height="${headH}" rx="10"/>
+    <text class="t" x="${cardX+14}" y="${cardY+19}">${esc(card.title)}</text>
+    <text class="sub" x="${cardX+cardW-14}" y="${cardY+19}" text-anchor="end">${esc(card.sub)}</text>
+    <text class="sub" x="${cardX+14}" y="${cardY+45}">GPIO</text>
+    <text class="sub" x="${cardX+96}" y="${cardY+45}">NET</text>
+    <text class="sub" x="${cardX+230}" y="${cardY+45}">外设目标</text>
+    <text class="sub" x="${cardX+cardW-14}" y="${cardY+45}" text-anchor="end">注意</text>`;
+  rows.forEach((r,i)=>{
+    const y=cardY+62+i*rowH;
+    out += `<text class="l" x="${cardX+14}" y="${y}">${esc(r[0])}</text>
+      <text class="net" x="${cardX+96}" y="${y}">${esc(r[1])}</text>
+      <text class="l" x="${cardX+230}" y="${y}">${esc(r[2])}</text>
+      <text class="w" x="${cardX+cardW-14}" y="${y}" text-anchor="end">${esc(r[3])}</text>`;
   });
-  svg.setAttribute('viewBox',`0 0 ${W} ${bottom+20}`);
+  svg.setAttribute('viewBox',`0 0 ${W} 800`);
   svg.innerHTML=out;
+  renderCardTabs();
 }
 
-renderSvg(); renderNets(); renderCards(); renderGrid(); renderExp(); renderTable(); selectPin(selected);
+renderSvg(); renderCards(0); renderGrid(); renderExp(); renderTable(); selectPin(selected);
 </script>
 </body>
 </html>
