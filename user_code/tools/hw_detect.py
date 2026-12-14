@@ -5,8 +5,8 @@ The JSON is consumed by the top-level CMakeLists.txt. It is a local,
 git-ignored build input; it does not modify sdkconfig.defaults.
 
 Examples:
-    python3 tools/hw_detect.py --port /dev/serial/by-id/usb-Espressif_USB_JTAG_...
-    python3 tools/hw_detect.py --profile N32R16V
+    python3 user_code/tools/hw_detect.py --port /dev/serial/by-id/usb-Espressif_USB_JTAG_...
+    python3 user_code/tools/hw_detect.py --profile N32R16V
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 PROFILES = {
     "N16R32": {"flash_mb": 16, "psram_mb": 32},
     "N32R16V": {"flash_mb": 32, "psram_mb": 16},
@@ -107,7 +107,7 @@ def main() -> int:
         choices=sorted(PROFILES),
         help="skip hardware detection and select a known module",
     )
-    parser.add_argument("--output", type=Path, default=ROOT / "hw_profile.json")
+    parser.add_argument("--output", type=Path, default=ROOT / "user_code" / "config" / "hw_profile.json")
     args = parser.parse_args()
 
     if args.profile:

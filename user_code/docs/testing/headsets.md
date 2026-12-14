@@ -5,7 +5,7 @@
 ## 测试环境
 
 - 固件：当前 `main` 构建（LHDC 热代码在 IRAM；BTstack+Controller 与全部编码器在 CPU1；USB/控制台在 CPU0）。
-- 主机：PipeWire，TUI `python3 tools/usbpods_tui/usbpods_tui.py`。
+- 主机：PipeWire，TUI `python3 user_code/tools/usbpods_tui/usbpods_tui.py`。
 - 三副耳机分别放在槽位 1/2/3，槽位 4 留空。
 - 每次切换编码/格式前确认槽位配置：`Enter/空格` 开关编码，`←/→` 改 LDAC/LHDC 码率、采样率、位深；编码开关和格式下次连接生效，码率运行中生效。
 - 每次测试前记录 TUI 顶部：`USB 速率/位深`、`编码 速率/位深`、`流 kbps`、`CPU0/CPU1`、`RAM`。

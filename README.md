@@ -10,9 +10,9 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 >
 > v1.0.4：隔离 VS Code 的 CMake Tools，避免它用系统 CMake 在没有 `IDF_PATH` 的情况下配置本工程。
 
-> **换模组前必读**：[docs/development.md](docs/development.md) 的「5.1 目标与配置锁定」。
+> **换模组前必读**：[user_code/docs/development.md](user_code/docs/development.md) 的「5.1 目标与配置锁定」。
 > N16R32（16 MB Flash + 32 MB PSRAM）和 N32R16V（32 MB Flash + 16 MB PSRAM）的 Flash 配置不同。
-> 不要手动改 menuconfig，也不要用 ESP-IDF 扩展的 Set Target；先运行 `tools/hw_detect.py`，
+> 不要手动改 menuconfig，也不要用 ESP-IDF 扩展的 Set Target；先运行 `user_code/tools/hw_detect.py`，
 > 再执行 `idf.py reconfigure`，随后正常 Build/Flash。
 
 ## 主要功能
@@ -39,7 +39,7 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 
 ## 引脚图
 
-完整、可交互的静态页面：[docs/pinout.html](docs/pinout.html)。直接在浏览器打开这个文件即可；GitHub 的文件页只显示源码，不是渲染页。也可以运行 `python3 -m http.server` 后访问 `/docs/pinout.html`。
+完整、可交互的静态页面：[user_code/docs/pinout.html](user_code/docs/pinout.html)。直接在浏览器打开这个文件即可；GitHub 的文件页只显示源码，不是渲染页。也可以运行 `python3 -m http.server` 后访问 `/user_code/docs/pinout.html`。
 
 当前固件只占用 WS2812（GPIO19/37，兼容当前板和旧板）和调试 USB Serial/JTAG（GPIO33/34）；产品 USB 是专用 USB_DP/DM（模块 40/41），不占 GPIO。Flash 使用模块内部 GPIO26–32；32 MB PSRAM 在封装内，不占 GPIO。GPIO29/41 不可用，其余 50 个 GPIO 当前空闲。WROOM-3 排针实际引出 54 个 GPIO：0–25、33–40、42–61。
 
@@ -57,15 +57,15 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 ```sh
 git submodule update --init --recursive
 rustup target add riscv32imafc-unknown-none-elf
-cp tools/env/env_idf.example.sh tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
-. tools/env/env_idf.sh
+cp user_code/tools/env/env_idf.example.sh user_code/tools/env/env_idf.sh   # 首次；按需改 IDF_PATH
+. user_code/tools/env/env_idf.sh
 idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-仓库根目录就是 ESP-IDF 工程根，VS Code 的 ESP-IDF 扩展直接打开仓库根（不需要进入子目录）。`tools/env/env_idf.example.sh` 是可移植的环境脚本模板；本机的 `tools/env/env_idf.sh` 已被 `.gitignore` 忽略。
+仓库根目录就是 ESP-IDF 工程根，VS Code 的 ESP-IDF 扩展直接打开仓库根（不需要进入子目录）。`user_code/tools/env/env_idf.example.sh` 是可移植的环境脚本模板；本机的 `user_code/tools/env/env_idf.sh` 已被 `.gitignore` 忽略。
 
-串口权限（Linux 的 `dialout`/`uucp`/udev）、Windows 工具链、VS Code/clangd 生成和所有“每台机器不同、不要提交”的配置见 [docs/development.md](docs/development.md)。
+串口权限（Linux 的 `dialout`/`uucp`/udev）、Windows 工具链、VS Code/clangd 生成和所有“每台机器不同、不要提交”的配置见 [user_code/docs/development.md](user_code/docs/development.md)。
 
 调试口是 USB Serial/JTAG（`303a:1001`）。产品 USB 是 `cafe:7015`，承载 UAC2、CDC 和 HID。
 
@@ -75,36 +75,36 @@ Python 标准库实现的跨平台浏览器界面，零第三方依赖（Windows
 ctypes），功能与 TUI 一致并增加主机格式按钮、诊断面板和日志面板：
 
 ```sh
-python3 tools/usbpods_webui/usbpods_webui.py
-python3 tools/usbpods_webui/usbpods_webui.py --list
-python3 tools/usbpods_webui/usbpods_webui.py --demo   # 无设备预览界面
+python3 user_code/tools/usbpods_webui/usbpods_webui.py
+python3 user_code/tools/usbpods_webui/usbpods_webui.py --list
+python3 user_code/tools/usbpods_webui/usbpods_webui.py --demo   # 无设备预览界面
 ```
 
 启动后打开 `http://127.0.0.1:8765/`。Windows 上同样直接运行，不需要
 pyserial / windows-curses。WebUI 与 TUI **二选一**运行，避免同时占用
 CDC 控制台。普通使用页只放设备、音质、音量和连接；详细参数页为
 「概览 / 诊断 / 编码设置」三页。详见
-[tools/usbpods_webui/README.md](tools/usbpods_webui/README.md)。
+[user_code/tools/usbpods_webui/README.md](user_code/tools/usbpods_webui/README.md)。
 
 ## TUI
 
 Linux：
 
 ```sh
-python3 tools/usbpods_tui/usbpods_tui.py
-python3 tools/usbpods_tui/usbpods_tui.py --list
+python3 user_code/tools/usbpods_tui/usbpods_tui.py
+python3 user_code/tools/usbpods_tui/usbpods_tui.py --list
 ```
 
 Windows（TUI 需要 pyserial 和 windows-curses；更推荐上面的 WebUI）：
 
 ```powershell
-py -m pip install -r tools\usbpods_tui\requirements.txt
-py tools\usbpods_tui\usbpods_tui.py
-py tools\usbpods_tui\usbpods_tui.py --list
-py tools\usbpods_tui\usbpods_tui.py --port COM5
+py -m pip install -r user_code\tools\usbpods_tui\requirements.txt
+py user_code\tools\usbpods_tui\usbpods_tui.py
+py user_code\tools\usbpods_tui\usbpods_tui.py --list
+py user_code\tools\usbpods_tui\usbpods_tui.py --port COM5
 ```
 
-Windows 上没有 PipeWire：TUI 不会自动切主机格式，会按 `EVT USBREQ` 提示到系统声音设置里改采样率/位深；主机音量同步也不可用，TUI 的 `+/-` 仍通过 AVRCP 调耳机。详见 [tools/usbpods_tui/README.md](tools/usbpods_tui/README.md)。
+Windows 上没有 PipeWire：TUI 不会自动切主机格式，会按 `EVT USBREQ` 提示到系统声音设置里改采样率/位深；主机音量同步也不可用，TUI 的 `+/-` 仍通过 AVRCP 调耳机。详见 [user_code/tools/usbpods_tui/README.md](user_code/tools/usbpods_tui/README.md)。
 
 按键：
 
@@ -125,12 +125,11 @@ Windows 上没有 PipeWire：TUI 不会自动切主机格式，会按 `EVT USBRE
 ```text
 CMakeLists.txt / main/ / components/ / src/ / third_party/   ESP-IDF 工程根
 partitions.csv, sdkconfig.defaults*, dependencies.lock       构建配置
-docs/      当前目录/布局/开发环境/测试文档
-tools/     WebUI、curses TUI、环境脚本、udev 规则
-LICENSES/  许可文本和第三方声明
+user_code/                                                    用户文档、WebUI/TUI、环境脚本、板型配置
+LICENSES/                                                    许可文本和第三方声明
 ```
 
-更详细说明见 `docs/README.md` 和 `docs/layout.md`。
+更详细说明见 `user_code/docs/README.md` 和 `user_code/docs/layout.md`。
 
 ## 当前限制
 
@@ -159,7 +158,7 @@ AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 也未做距离标定。
 
 ## 路线图
 
-硬件编解码/加速器可行性与“空闲核心跑 LVGL/交互/IO”的待办见 [docs/roadmap.md](docs/roadmap.md)。
+硬件编解码/加速器可行性与“空闲核心跑 LVGL/交互/IO”的待办见 [user_code/docs/roadmap.md](user_code/docs/roadmap.md)。
 
 ## 致谢与许可
 
@@ -190,8 +189,8 @@ root with ESP-IDF 6.1.x:
 ```sh
 git submodule update --init --recursive
 rustup target add riscv32imafc-unknown-none-elf
-cp tools/env/env_idf.example.sh tools/env/env_idf.sh
-. tools/env/env_idf.sh
+cp user_code/tools/env/env_idf.example.sh user_code/tools/env/env_idf.sh
+. user_code/tools/env/env_idf.sh
 idf.py set-target esp32s31
 idf.py build
 ```

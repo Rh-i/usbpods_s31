@@ -6,8 +6,8 @@ clangd 不能完整解析 ESP-IDF GCC 的 -f/-m、响应文件和 picolibc specs
 写入 .clangd。不同开发者工具链版本不同，所以 .clangd 不提交仓库。
 
 用法：
-  python3 tools/env/gen_clangd.py
-  IDF_TOOLS_PATH=/opt/esp/tools python3 tools/env/gen_clangd.py
+  python3 user_code/tools/env/gen_clangd.py
+  IDF_TOOLS_PATH=/opt/esp/tools python3 user_code/tools/env/gen_clangd.py
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def main(argv: list[str]) -> int:
         if len(argv) > 1
         else os.environ.get("IDF_TOOLS_PATH", str(Path.home() / ".espressif"))
     )
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[3]
     picolibc = find_picolibc(tools_root)
     if picolibc is None:
         print(
@@ -59,8 +59,8 @@ def main(argv: list[str]) -> int:
         includes += [cxx, cxx / "riscv32-esp-elf", cxx / "backward"]
 
     lines = [
-        "# 由 tools/env/gen_clangd.py 自动生成；不要提交。",
-        "# 重新生成：python3 tools/env/gen_clangd.py",
+        "# 由 user_code/tools/env/gen_clangd.py 自动生成；不要提交。",
+        "# 重新生成：python3 user_code/tools/env/gen_clangd.py",
         "CompileFlags:",
         "  Remove: [-f*, -m*, \"@*\", \"-specs=*\"]",
         "  Add:",

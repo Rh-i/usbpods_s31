@@ -7,7 +7,7 @@ the git-ignored target_override.cmake, and runs `idf.py set-target`.
 
 Run it in the VS Code ESP-IDF terminal (or any terminal with IDF_PATH set).
 After it finishes, the extension's Build/Flash/Debug buttons use the new
-target. Re-lock with: python3 tools/target_switch.py esp32s31
+target. Re-lock with: python3 user_code/tools/target_switch.py esp32s31
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 LOCKED = "esp32s31"
 OVERRIDE = ROOT / "target_override.cmake"
 
@@ -66,7 +66,7 @@ def main() -> int:
         OVERRIDE.unlink(missing_ok=True)
     else:
         OVERRIDE.write_text(
-            "# Created by tools/target_switch.py after explicit confirmation.\n"
+            "# Created by user_code/tools/target_switch.py after explicit confirmation.\n"
             "# Gitignored. Delete this file or run target_switch.py esp32s31 to re-lock.\n"
             f'set(USBPODS_TARGET "{target}")\n',
             encoding="utf-8",

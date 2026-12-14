@@ -8,8 +8,8 @@ Python 3.10+ 终端界面，通过产品 USB CDC（`cafe:7015`）控制四个配
 # 可选：装了 pyserial 会优先使用；没有则自动退回 termios
 python3 -m pip install pyserial
 
-python3 tools/usbpods_tui/usbpods_tui.py
-python3 tools/usbpods_tui/usbpods_tui.py --list
+python3 user_code/tools/usbpods_tui/usbpods_tui.py
+python3 user_code/tools/usbpods_tui/usbpods_tui.py --list
 ```
 
 - 主机格式切换和音量同步依赖 PipeWire 的 `pw-cli` / `pw-metadata` / `wpctl`。
@@ -22,10 +22,10 @@ Windows 推荐使用零依赖的 [WebUI](../usbpods_webui/README.md)。如果仍
 TUI，需要 pyserial 和 windows-curses：
 
 ```powershell
-py -m pip install -r tools\usbpods_tui\requirements.txt
-py tools\usbpods_tui\usbpods_tui.py
-py tools\usbpods_tui\usbpods_tui.py --list
-py tools\usbpods_tui\usbpods_tui.py --port COM5
+py -m pip install -r user_code\tools\usbpods_tui\requirements.txt
+py user_code\tools\usbpods_tui\usbpods_tui.py
+py user_code\tools\usbpods_tui\usbpods_tui.py --list
+py user_code\tools\usbpods_tui\usbpods_tui.py --port COM5
 ```
 
 - 需要 `pyserial` 和 `windows-curses`；用 Windows Terminal（推荐）或新版 conhost，终端字体选支持中文的等宽字体。

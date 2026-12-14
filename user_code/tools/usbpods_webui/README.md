@@ -17,17 +17,17 @@ CPU、MEM2/IRAM/PSRAM/NVS、流码率、丢包计数和 64 条音频事件 trace
 Linux：
 
 ```sh
-python3 tools/usbpods_webui/usbpods_webui.py
-python3 tools/usbpods_webui/usbpods_webui.py --list
-python3 tools/usbpods_webui/usbpods_webui.py --port /dev/ttyACM1
+python3 user_code/tools/usbpods_webui/usbpods_webui.py
+python3 user_code/tools/usbpods_webui/usbpods_webui.py --list
+python3 user_code/tools/usbpods_webui/usbpods_webui.py --port /dev/ttyACM1
 ```
 
 Windows：
 
 ```powershell
-py tools\usbpods_webui\usbpods_webui.py
-py tools\usbpods_webui\usbpods_webui.py --list
-py tools\usbpods_webui\usbpods_webui.py --port COM5
+py user_code\tools\usbpods_webui\usbpods_webui.py
+py user_code\tools\usbpods_webui\usbpods_webui.py --list
+py user_code\tools\usbpods_webui\usbpods_webui.py --port COM5
 ```
 
 启动后浏览器会自动打开 `http://127.0.0.1:8765/`。常用参数：

@@ -9,9 +9,9 @@
   底部  3 行日志 + 一行快捷键
 
 用法：
-  python3 tools/usbpods_tui/usbpods_tui.py
-  python3 tools/usbpods_tui/usbpods_tui.py --port /dev/ttyACM1
-  python3 tools/usbpods_tui/usbpods_tui.py --list
+  python3 user_code/tools/usbpods_tui/usbpods_tui.py
+  python3 user_code/tools/usbpods_tui/usbpods_tui.py --port /dev/ttyACM1
+  python3 user_code/tools/usbpods_tui/usbpods_tui.py --list
 """
 
 from __future__ import annotations
