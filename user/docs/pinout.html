@@ -514,15 +514,16 @@ function renderSvg(){
     const yStub = side==='bottom'?yEdge+110:yEdge-110;
     const mapped=s.gpio!==null;
     const attrs=mapped?`data-n="${s.gpio}" tabindex="0"`:`data-sp="${s.pin}" tabindex="0"`;
-    const labelY = side==='bottom'?yStub+10:yStub-10;
+    const nameY = side==='bottom'?895:65;
+    const labelY = side==='bottom'?840:120;
     const rot = side==='bottom'?90:-90;
     out += `<g class="pin ${s.status} ${s.strap?'strap':''} ${!mapped?'dedicated':''} ${(mapped&&s.gpio===selected)||(!mapped&&s.pin===selectedDedicated)?'selected':''}" ${attrs}>
       <title>symbol pin ${s.pin} · ${esc(s.name)}${mapped?' · GPIO'+s.gpio:''}</title>
       <line class="wire" x1="${px}" y1="${yEdge}" x2="${px}" y2="${yStub}"/>
       <circle class="node" cx="${px}" cy="${yEdge}" r="3.2"/>
       <text class="num" x="${px}" y="${side==='bottom'?yEdge+15:yEdge-9}" text-anchor="middle">${s.pin}</text>
-      <text class="lab" x="${px-6}" y="${labelY}" transform="rotate(${rot} ${px-6} ${labelY})" text-anchor="start">${esc(s.name)}</text>
-      <text class="lab" x="${px+8}" y="${labelY}" transform="rotate(${rot} ${px+8} ${labelY})" text-anchor="start" style="fill:${s.status==='spare'?'#5dd39e':s.status==='dedicated'?'#c7b3fa':'#b8c6df'}"><tspan class="mtag ${moveTag(s.gpio)}">${moveTag(s.gpio)}</tspan> ${esc(s.label)}</text>
+      <text class="lab" x="${px}" y="${nameY}" transform="rotate(${rot} ${px} ${nameY})" text-anchor="middle">${esc(s.name)}</text>
+      <text class="lab" x="${px}" y="${labelY}" transform="rotate(${rot} ${px} ${labelY})" text-anchor="middle" style="fill:${s.status==='spare'?'#5dd39e':s.status==='dedicated'?'#c7b3fa':'#b8c6df'}"><tspan class="mtag ${moveTag(s.gpio)}">${moveTag(s.gpio)}</tspan> ${esc(s.label)}</text>
     </g>`;
   };
   bottom.forEach(s=>drawTB(s,'bottom'));
