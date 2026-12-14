@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ESP32-S31 圆形副机引脚图</title>
+<title>ESP32-S31 方屏副机引脚图</title>
 <style>
 :root{
   --bg:#05070d; --bg2:#080d18; --panel:#0b1220; --panel2:#101a2d;
@@ -190,8 +190,7 @@ h2{font:400 22px var(--serif);margin:0;letter-spacing:-.01em}
 .pin-grid button.strap{border-left:2px solid var(--gold)}
 .pin-grid button.dim{display:none}
 .tca-layout{display:block}
-.tca-layout.tca-mode{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:14px;align-items:center}
-.tca-layout.tca-mode .card-scroll{border:0;background:transparent;padding:0}
+.tca-layout.tca-mode{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:14px;align-items:start}
 .tca-layout.tca-mode .card-svg{min-width:0;width:100%}
 .tca-layout.tca-mode .tca-tables{grid-template-columns:1fr}
 .tca-tables{display:grid;grid-template-columns:1fr 1fr;gap:14px}
@@ -283,7 +282,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
 <main class="wrap">
 <section class="hero">
   <div>
-    <div class="kicker">ESP32-S31 · 圆形副机 · PIN ATLAS</div>
+    <div class="kicker">ESP32-S31 · 方屏副机 · PIN ATLAS</div>
     <h1>每个引脚，<br><em>都有去处。</em></h1>
     <p class="lede">RGB565 IOMUX、SD、I2S、触摸、RTC、双路 USB 烧录与 TCA9555 低速 IO 的完整分配。</p>
     <div class="stats">
@@ -411,7 +410,7 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding:20px 0 34px;colo
   <div class="table-wrap"><table><thead><tr><th>引脚</th><th>状态</th><th>矩阵</th><th>分配</th><th>备注</th></tr></thead><tbody id="pin-table"></tbody></table></div>
 </section>
 
-<footer>ESP32-S31 圆形副机 · 方案文档见 <a href="companion-board-plan.md">companion-board-plan.md</a> · HUSB 40/41 专用，EN 专用复位。</footer>
+<footer>ESP32-S31 方屏副机 · 方案文档见 <a href="companion-board-plan.md">companion-board-plan.md</a> · HUSB 40/41 专用，EN 专用复位。</footer>
 </main>
 
 <script>
