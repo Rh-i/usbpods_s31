@@ -267,6 +267,7 @@ pub fn lhdc_enc_lossy_frequency_operation(
         }
     }
 }
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_lossy_frequency_overlap(repeating: core::ffi::c_int, win_hann: &mut [i32]) {
     for (i, hann) in win_hann.iter_mut().take(repeating as usize).enumerate() {
         let sin_tmp =

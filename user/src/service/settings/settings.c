@@ -34,6 +34,7 @@ static volatile bool    s_dirty;
 static volatile uint32_t s_generation;
 static TickType_t       s_dirty_tick;
 static SemaphoreHandle_t s_lock;
+static SemaphoreHandle_t s_save_lock;
 static portMUX_TYPE     s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void settings_lock(void)
@@ -121,6 +122,10 @@ void settings_init(void)
     {
         s_lock = xSemaphoreCreateMutex();
     }
+    if (s_save_lock == NULL)
+    {
+        s_save_lock = xSemaphoreCreateMutex();
+    }
 
     size_t len = sizeof(s_cur);
     err = nvs_get_blob(s_nvs, SETTINGS_NVS_KEY, &s_cur, &len);
@@ -159,9 +164,22 @@ bool settings_flush(void)
         return false;
     }
 
+    /* NVS 写/erase 会阻塞数毫秒到数百毫秒并关 cache；绝不能持有
+       settings_lock（BTstack/编码热路径也会取它）。这里只在锁内复制
+       快照，flash 写在锁外完成；保存期间的新修改会推高 generation，
+       脏标志保持到下一次写入。 */
+    if (s_save_lock != NULL)
+    {
+        (void)xSemaphoreTake(s_save_lock, portMAX_DELAY);
+    }
+    user_settings_t snapshot;
+    uint32_t generation;
     settings_lock();
-    const uint32_t generation = s_generation;
-    esp_err_t err = nvs_set_blob(s_nvs, SETTINGS_NVS_KEY, &s_cur, sizeof(s_cur));
+    snapshot = s_cur;
+    generation = s_generation;
+    settings_unlock();
+
+    esp_err_t err = nvs_set_blob(s_nvs, SETTINGS_NVS_KEY, &snapshot, sizeof(snapshot));
     if (err == ESP_OK)
     {
         err = nvs_commit(s_nvs);
@@ -169,7 +187,10 @@ bool settings_flush(void)
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "nvs write failed: %s", esp_err_to_name(err));
-        settings_unlock();
+        if (s_save_lock != NULL)
+        {
+            (void)xSemaphoreGive(s_save_lock);
+        }
         return false;
     }
 
@@ -179,7 +200,10 @@ bool settings_flush(void)
         s_dirty = false;
     }
     taskEXIT_CRITICAL(&s_state_mux);
-    settings_unlock();
+    if (s_save_lock != NULL)
+    {
+        (void)xSemaphoreGive(s_save_lock);
+    }
     return true;
 }
 

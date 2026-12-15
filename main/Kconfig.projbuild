@@ -24,8 +24,11 @@ menu "USBPods S31 Board"
         default 1
 
     config USBPODS_LED_PERIOD_MS
-        int "Status LED step period (ms)"
+        int "Status LED step period (ms) (legacy, currently unused)"
         range 100 10000
         default 1000
+        help
+            Kept for compatibility with existing sdkconfig files. The current
+            status LED task always updates every 1 ms with a 3 s rainbow cycle.
 
 endmenu

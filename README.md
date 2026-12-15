@@ -22,9 +22,9 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - ESP32-S31-WROOM-3（N16R32），双核 RISC-V，USB High Speed，16 MB Flash，32 MB PSRAM
 - BTstack A2DP Source，BR/EDR
 - SBC、AAC-LC、Apple AAC-ELD、LDAC 330/660/990
-- LHDC V5：256/400/500/900/1000 kbps；最高 96k/24（192k/24 已移除；全部编码在 CPU1）
+- LHDC V5：256/400/500/900/1000 kbps；最高 96k/24（192k/24 已移除；全部编码任务在 CPU1）
 - LDAC 可选 44.1/48/88.2/96k 和 16/24-bit；LHDC 44.1/48k 可选 16/24-bit，96k 固定 24-bit
-- SBC/AAC-LC/AAC-ELD 从 USB 固定收 48k/16-bit；耳机需要 44.1k 时固件内部重采样
+- SBC/AAC-LC/AAC-ELD 从 USB 接收主机 PCM（固件固定请求 48k/16-bit）；编码器输出 44.1k 或主机采样率不一致时优先用 S31 硬件 ASRC（88.2/96k 走软件线性回退）
 - 格式选择只显示耳机实际支持的编码，不显示无关配置
 - 4 个配对槽位，同一时间只连接一副耳机
 - 每个槽位独立保存编码开关、LDAC 档位/格式、LHDC 码率/格式、TX 功率
@@ -33,10 +33,10 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - 音频事件 trace 固定 64 条，避免挤占 FDK/AAC-ELD 的内部工作区；串口控制台支持 `trace` / `trace 48` / `mark` / `trace clear`
 - Linux curses TUI（Windows 也可运行，但推荐 WebUI），与 WebUI 功能一致
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
-- 16-bit 编码内部做 48k↔44.1k 线性重采样（64 位插值防溢出）；24-bit 主机 PCM 先截成 16-bit；24-bit 编码遇同采样率 16-bit 主机 PCM 时做 S16→S24 位深扩展兜底
-- 统一双核布局：Controller、BTstack 与全部编码器（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0
-- LHDC 最高 96k/24 支持 900/1000 kbps；全部 LHDC 编码都在 CPU1；Rust workspace 上限收敛到 96k（编码器堆占用约从 111.5 KiB 降到 58.6 KiB，详见 review.md），大块上下文已 Box 到堆，btstack 保持 16 KiB 栈（句柄初始化主构造链栈帧约 6.6 KiB）；96k/24 全码率实测 CPU1 约 60–69%
-- 内部 RAM 优化：PCM 槽位池由 64 KiB 静态数组改为按 codec 从内部 heap 动态分配（AAC-ELD 约 11.5 KiB、LHDC 最大 46,080 B，上限 64 KiB 仍归 AAC-LC），ACL 断开即释放；Rust LHDC workspace 以 96k/24 为上限后 heap 显著下降；静态 DRAM 66.6 KiB（减少约 64 KiB），USB ISR 访问缓冲仍是内部 SRAM、拷贝路径和实时性能不变
+- 16-bit 编码的采样率转换优先走 **ESP32-S31 硬件 ASRC**（`espressif/esp_asrc`，支持 8/16/24/32/44.1/48k ↔ 44.1/48k、16-bit 立体声；专用 `asrc` 任务在 CPU1，非阻塞环 + 失败自动回退软件重采样）；88.2/96k 主机采样率保留原 64 位线性插值回退。24-bit 主机 PCM 先截成 16-bit；24-bit 编码遇同采样率 16-bit 主机 PCM 时做 S16→S24 位深扩展兜底
+- 统一双核布局：Controller、BTstack、全部编码任务（含 LHDC）与硬件 ASRC 任务在 CPU1；USB、控制台、设置和 LED 在 CPU0
+- LHDC 最高 96k/24 支持 900/1000 kbps；全部编码任务仍在 CPU1，为降低 CPU1 干扰：LHDC 每帧热路径（编码/FFT/算术编码/环形缓冲等）全量放 `.iram1.lhdc`，编码任务改事件唤醒（10 ms 兜底）消除 1 kHz 轮询，发送队列扩为 64 包（PSRAM，约 320 ms 余量）；Rust workspace 上限收敛到 96k（编码器堆占用约从 111.5 KiB 降到 58.6 KiB，详见 review.md），大块上下文已 Box 到堆，btstack 保持 16 KiB 栈（句柄初始化主构造链栈帧约 6.6 KiB）
+- 内部 RAM 优化：PCM 槽位池由 64 KiB 静态数组改为按 codec 从内部 heap 动态分配（AAC-ELD 约 11.5 KiB、LHDC 最大 46,080 B，上限 64 KiB 仍归 AAC-LC），ACL 断开即释放；Rust LHDC workspace 以 96k/24 为上限后 heap 显著下降；静态 DRAM 67,840 B（bss 53,400 + data 14,440 B；较 192k 版减少约 64 KiB），USB ISR 访问缓冲仍是内部 SRAM、拷贝路径和实时性能不变；硬件 ASRC 空闲时约多占 8 KiB 内部 heap（3 KiB 任务栈 + 4 KiB 输入环 + TCB，打开句柄时临时约 2–3 KiB），最大连续块仍约 79–102 KiB
 - 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
 - 诊断页的 trace 覆盖 USB、AVDTP、PCM slot、编码超预算、静音和心跳事件；WebUI 可标记、暂停、导出和清空
 
@@ -140,10 +140,10 @@ LICENSES/                                                    许可文本和第�
 
 ## 当前限制
 
-- LHDC 最高 96k/24；900/1000 为 200 包/s，编码器与 Controller、BTstack 同在 CPU1；实测 96k/24 全码率 CPU1 约 60–69%（音乐类信号），属于高负载但可用的组合
+- LHDC 最高 96k/24；900/1000 为 200 包/s；LHDC 编码任务与其他编码器、BTstack、Controller 同在 CPU1，热路径全量 IRAM + 事件唤醒优化；编码包队列 64 包（PSRAM，约 320 ms 发送余量）
 - LDAC/LHDC 的手动格式不会超过编解码器理论上限，不做主机源流自动检测
 - LHDC 96k 协商只保留 24-bit（编码器的 16-bit 量化表只调到 48k）；16-bit 仅用于 44.1/48k。耳机只在高采样率报 16-bit 时，固件按 LHDC 48k/16 连接，由主机源侧重采样到 48k；24-bit 编码遇到同采样率 16-bit 主机 PCM 时固件做 S16→S24 位深扩展兜底，但音质仍以主机提供 24-bit 为准
-- LHDC 96k/24 的 900/1000 kbps 是 200 包/s（每 5 ms 一包），连接/切格式后前 2–4 秒为启动排空，排空后稳态 0 丢样；若排空后仍持续丢音，再检查 RF/距离/耳机，500 kbps 余量更大
+- LHDC 96k/24 的 900/1000 kbps 是 200 包/s（每 5 ms 一包，1000 单包约 630 B），接近 2-DH5 空口余量。固件已强制 2-DH5/18 dBm、播放期间关闭 page scan、使用 64 包 LHDC 发送队列、全量热路径 IRAM 与 slot 低水位 trim；但耳机低电量、弱信号或 2.4 GHz 干扰导致空口完成率持续低于 200 包/s 时仍会丢样，此时应检查耳机电量/RF 距离，或临时降低 LHDC 码率
 - I2S + UART 模式只有模式选择和 NVS 持久化，I2S/UART 驱动和 P4 格式协商尚未实现
 - 显示屏尚未实现
 - USB 复合模式与 I2S+UART 模式互斥
@@ -161,7 +161,7 @@ LICENSES/                                                    许可文本和第�
 
 AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 未做距离标定；192k/24 已移除，当前最高 96k/24，耳机回归按 [user/docs/testing/headsets.md](user/docs/testing/headsets.md) 执行。
 
-统一双核布局下，Controller、BTstack 与全部编码任务（含 LHDC）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。LHDC 最高 96k/24，支持 900/1000，编码器与 Controller/BTstack 同核，96k/24 全码率实测 CPU1 约 60–69%；连接/切格式后前 2–4 秒为启动排空。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
+统一双核布局下，Controller、BTstack、全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC）与硬件 ASRC 任务在 CPU1；USB、控制台、设置和 LED 在 CPU0。16-bit 编码的采样率转换优先用 S31 硬件 ASRC，88.2/96k 走软件线性回退；LHDC 最高 96k/24，支持 900/1000；LHDC 热路径全量 IRAM、编码任务事件唤醒、64 包发送队列。连接/切格式后前 2–4 秒为启动排空。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
 
 ## 路线图
 
@@ -182,14 +182,18 @@ AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 未做距离标定；192k/24 �
 USBPods S31 is an ESP32-S31 USB Bluetooth audio adapter. It exposes a USB
 UAC2 sound card and streams A2DP to one headset at a time. Supported codecs:
 SBC, AAC-LC, Apple AAC-ELD, LDAC 330/660/990 and LHDC V5 at
-256/400/500/900/1000 kbps. Controller, BTstack and every encoder, including
-LHDC, run on CPU1; USB, console and settings run on CPU0. LHDC is capped at
-96 kHz/24-bit (192 kHz/24 has been removed) and supports 900/1000 kbps on
-CPU1 as a high-load configuration.
+256/400/500/900/1000 kbps. Controller, BTstack, every encoder (including LHDC),
+and the hardware-ASRC task run on CPU1; USB, console, settings, and the status LED run on CPU0. LHDC is
+capped at 96 kHz/24-bit (192 kHz/24 has been removed) and supports 900/1000 kbps
+with its full per-frame hot path in IRAM, an event-driven encoder task, and a
+64-packet (PSRAM) transmit queue with page scan disabled while streaming; 16-bit codec
+paths use the S31 hardware ASRC for 44.1/48 kHz conversions with a software
+linear fallback for 88.2/96 kHz host rates.
 The TUI reports the
 active PipeWire LHDC/LDAC accept per-slot manual sample rate and bit depth.
 SBC/AAC/AAC-ELD take 48 kHz/16-bit from USB and resample internally when the
-headset needs 44.1 kHz. No automatic host-source detection.
+headset needs 44.1 kHz (hardware ASRC when supported, software fallback
+otherwise). No automatic host-source detection.
 A zero-dependency browser WebUI and a curses TUI handle scanning, pairing,
 four slots, per-slot codec and TX settings, and volume. Build at the repository
 root with ESP-IDF 6.1.x:

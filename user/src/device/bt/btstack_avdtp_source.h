@@ -32,6 +32,20 @@ void a2dp_source_queue_jitter(uint8_t ms);   /* AACP jitter, pushed post-START *
 void audio_slot_queue_configure(uint16_t samples_per_slot);
 void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count);
 
+/* 两段式 push：begin 只在 slot spinlock 内拷贝/提交，finish 在调用方
+   释放自己的串行锁后再触发 trace 与编码任务唤醒（供 ASRC 任务把
+   “gen 校验 + 入槽”与 ISR flush 串行化）。 */
+typedef struct {
+    bool     committed;
+    bool     dropped;
+    uint32_t drop_before;
+    uint16_t slot_count;
+} audio_slot_push_result_t;
+
+void audio_slot_push_samples_begin(const int16_t *src, uint16_t stereo_pair_count,
+                                   audio_slot_push_result_t *result);
+void audio_slot_push_samples_finish(const audio_slot_push_result_t *result);
+
 /* HCI Flush Occurred events: incremented by the HCI event handler
    (HCI event counters), consumed by the source pump as the universal
    link-damage signal that arms the recovery kick. */
@@ -116,9 +130,10 @@ typedef void (*a2dp_source_scan_cb_t)(const uint8_t mac[6], const char *name,
                                       uint8_t cod_major);
 void a2dp_source_set_scan_callback(a2dp_source_scan_cb_t callback);
 void a2dp_source_read_rssi(void);   /* async: logs GAP_EVENT_RSSI_MEASUREMENT */
-/* 历史命名，实际按 HCI 反码语义发送掩码：
-   force_2dh5 -> 0x1000，禁用 2-DH5（实际 3-DH5）；LDAC 990、LHDC 44.1/1000。
-   force_3dh5 -> 0x2000，禁用 3-DH5（实际 2-DH5）；LHDC 48k+ 的 900/1000。 */
+/* 历史命名，实际按 HCI 反码语义发送合法掩码（BR DM1 占位）：
+   force_2dh5 -> 0x130E，仅允许 3-DH5（LDAC 990、LHDC 44.1/1000）；
+   force_3dh5 -> 0x230E，仅允许 2-DH5（LHDC 48k+ 的 900/1000）。
+   历史值 0x1000/0x2000 因 BR 位全 0 被控制器以 0x1A 拒绝。 */
 void a2dp_source_force_2dh5(void);
 void a2dp_source_force_3dh5(void);
 /* 按当前 LHDC 采样率/码率选择上述包型（实时改码率后调用）。 */

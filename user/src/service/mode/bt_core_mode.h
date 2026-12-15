@@ -14,8 +14,8 @@ typedef enum
     BT_CORE_LHDC = 1,
 } bt_core_mode_t;
 
-/* 统一双核布局：Controller、BTstack 与全部编码任务（含 LHDC 96k
-   所有码率）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。曾经的
+/* 统一双核布局：Controller、BTstack、全部编码任务（含 LHDC）与硬件 ASRC
+   在 CPU1；USB、控制台、设置和 LED 在 CPU0。曾经的
    normal / lhdc-high 模式已合并，LHDC 最高 96k/24，900/1000 可用；
    返回值保留 BT_CORE_LHDC 以兼容旧调用点。 */
 bt_core_mode_t bt_core_mode_load(void);

@@ -75,6 +75,7 @@ const char *audio_trace_name(uint16_t ev)
         "SILENCE_ON", "SILENCE_OFF", "AVDTP_START", "AVDTP_START_OK",
         "AVDTP_SUSPEND", "AVDTP_RELEASE", "ENC_OVER_BUDGET", "SLOT_DROP",
         "PKTQ_FULL", "SEND_FAIL", "RESUME_ATTEMPT", "MARK", "HEARTBEAT",
+        "PKT_TYPE",
     };
     return (ev < AUDIO_TRACE_EVENT_MAX) ? names[ev] : "?";
 }

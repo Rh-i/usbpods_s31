@@ -60,16 +60,13 @@
 #include "hci.h"
 #include "hci_cmd.h"
 
-/* upstream 把该命令放在 #if 0 内（由 hci.c 手工组包）；transport 需要
-   在丢包时单独归还 credit，这里保留一份本地命令模板。 */
-static const hci_cmd_t s_hci_host_completed_packets = {
-    HCI_OPCODE_HCI_HOST_NUMBER_OF_COMPLETED_PACKETS, "1H2"
-};
 #include "hci_dump.h"
 #include "esp_bt.h"
 #include "btstack_debug.h"
 #include "btstack_audio.h"
 #include "hci_transport_esp32_vhci.h"
+#include "service/system/audio_trace.h"
+#include "esp_timer.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -95,9 +92,18 @@ static void (*transport_packet_handler)(uint8_t packet_type, uint8_t *packet, ui
 #define MAX_NR_HOST_EVENT_PACKETS 4
 static uint8_t hci_ringbuffer_storage[HCI_HOST_ACL_PACKET_NUM   * (2 + 1 + HCI_ACL_HEADER_SIZE + HCI_HOST_ACL_PACKET_LEN) +
                                       HCI_HOST_SCO_PACKET_NUM   * (2 + 1 + HCI_SCO_HEADER_SIZE + HCI_HOST_SCO_PACKET_LEN) +
-                                      MAX_NR_HOST_EVENT_PACKETS * (2 + 1 + HCI_EVENT_BUFFER_SIZE)];
+                                      (2U * MAX_NR_HOST_EVENT_PACKETS) * (2 + 1 + HCI_EVENT_BUFFER_SIZE)];
 
 static btstack_ring_buffer_t hci_ringbuffer;
+
+/* 给 HCI 事件预留空间：ACL 数据包（尤其发送完成事件之后的连续音频包）
+   不能用满整个 ring，否则 Number_Of_Completed_Packets / Command_Complete
+   等事件一旦被丢弃会让 credit 或状态机永久卡死。ring 额外容纳
+   2*MAX_NR_HOST_EVENT_PACKETS 个最大事件：最多 4 个事件已在队列里时，
+   仍为后续 4 个事件预留空间，同时 4 个最大 ACL 包不会被拒绝。 */
+#define HCI_EVENT_RING_RESERVE ((uint32_t)(2U + 1U + HCI_EVENT_BUFFER_SIZE) * MAX_NR_HOST_EVENT_PACKETS)
+static volatile uint32_t s_ring_drop_acl;
+static volatile uint32_t s_ring_drop_event;
 
 // incoming packet buffer
 static uint8_t hci_packet_with_pre_buffer[HCI_INCOMING_PRE_BUFFER_SIZE + HCI_INCOMING_PACKET_BUFFER_SIZE]; // packet type + max(acl header + acl payload, event header + event data)
@@ -121,34 +127,122 @@ static btstack_context_callback_registration_t packet_receive_callback_context =
    必须通过 Host_Number_of_Completed_Packets 归还，否则 4 次丢弃就会
    永久卡死 controller->host ACL 流控。VHCI 回调在控制器任务里，归还
    命令通过 main-thread callback 发回 BTstack。 */
+#define HCI_DROP_CREDIT_SLOTS 4U
+typedef struct {
+    uint16_t handle;
+    uint32_t count;
+} hci_drop_credit_entry_t;
+
 static portMUX_TYPE s_drop_credit_mux = portMUX_INITIALIZER_UNLOCKED;
-static uint16_t   s_drop_credit_handle;
-static uint32_t   s_drop_credit_count;
+static hci_drop_credit_entry_t s_drop_credits[HCI_DROP_CREDIT_SLOTS];
 static bool       s_drop_credit_scheduled;
+
+static btstack_timer_source_t s_credit_retry_timer;
+static void transport_return_dropped_acl_credit(void *context);
+static int transport_send_packet(uint8_t packet_type, uint8_t *packet, int size);
+
+static void transport_credit_retry_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    transport_return_dropped_acl_credit(NULL);
+}
+
+/* 手工发送 Host_Number_Of_Completed_Packets(0x0C35)，不经过 hci_send_cmd：
+   该命令成功时没有 Command Complete/Status 事件，走 hci_send_cmd 会永久
+   扣掉一个 HCI command credit，最终导致后续命令全部发不出去。上游
+   hci_host_num_completed_packets() 也是在命令流控之外手工组包。 */
+static int transport_send_host_completed_packets(uint16_t handle, uint16_t count)
+{
+    uint8_t raw[1U + 8U];
+    raw[0] = HCI_COMMAND_DATA_PACKET;
+    uint8_t *packet = &raw[1];
+    packet[0] = 0x35;   /* HCI_OPCODE_HOST_NUMBER_OF_COMPLETED_PACKETS (OGF 0x03, OCF 0x0035) */
+    packet[1] = 0x0c;
+    packet[2] = 5;      /* param len: num_handles + 1 * (handle, count) */
+    packet[3] = 1;
+    little_endian_store_16(packet, 4, handle);
+    little_endian_store_16(packet, 6, count);
+    return transport_send_packet(HCI_COMMAND_DATA_PACKET, packet, 8);
+}
 
 static void transport_return_dropped_acl_credit(void *context)
 {
     (void)context;
-    uint16_t handle = 0U;
-    uint32_t count = 0U;
-    portENTER_CRITICAL(&s_drop_credit_mux);
-    handle = s_drop_credit_handle;
-    count = s_drop_credit_count;
-    s_drop_credit_handle = 0U;
-    s_drop_credit_count = 0U;
-    s_drop_credit_scheduled = false;
-    portEXIT_CRITICAL(&s_drop_credit_mux);
-    while (handle != 0U && count > 0U)
+    bool retry = false;
+    for (;;)
     {
-        const uint16_t chunk = (count > 0xFFFFU) ? 0xFFFFU : (uint16_t)count;
-        const int rc = hci_send_cmd(&s_hci_host_completed_packets,
-                                    1, handle, chunk);
-        if (rc != 0)
+        uint16_t handle = 0U;
+        uint32_t count = 0U;
+        portENTER_CRITICAL(&s_drop_credit_mux);
+        for (uint32_t i = 0U; i < HCI_DROP_CREDIT_SLOTS; ++i)
         {
-            log_error("return ACL credit failed rc=%d count=%u", rc, (unsigned)count);
+            if (s_drop_credits[i].count > 0U)
+            {
+                handle = s_drop_credits[i].handle;
+                count = s_drop_credits[i].count;
+                break;
+            }
+        }
+        if (handle == 0U)
+        {
+            s_drop_credit_scheduled = false;
+        }
+        portEXIT_CRITICAL(&s_drop_credit_mux);
+        if (handle == 0U)
+        {
             break;
         }
-        count -= chunk;
+
+        const uint16_t chunk = (count > 0xFFFFU) ? 0xFFFFU : (uint16_t)count;
+        const int rc = transport_send_host_completed_packets(handle, chunk);
+        if (rc != 0)
+        {
+            log_error("return ACL credit failed rc=%d handle=0x%04x remaining=%u",
+                      rc, (unsigned)handle, (unsigned)count);
+            retry = true;
+            break;
+        }
+
+        bool more = false;
+        portENTER_CRITICAL(&s_drop_credit_mux);
+        for (uint32_t i = 0U; i < HCI_DROP_CREDIT_SLOTS; ++i)
+        {
+            if (s_drop_credits[i].handle == handle && s_drop_credits[i].count > 0U)
+            {
+                s_drop_credits[i].count -= chunk;
+                if (s_drop_credits[i].count == 0U)
+                {
+                    s_drop_credits[i].handle = 0U;
+                }
+                break;
+            }
+        }
+        for (uint32_t i = 0U; i < HCI_DROP_CREDIT_SLOTS; ++i)
+        {
+            if (s_drop_credits[i].count > 0U)
+            {
+                more = true;
+                break;
+            }
+        }
+        if (!more)
+        {
+            s_drop_credit_scheduled = false;
+        }
+        portEXIT_CRITICAL(&s_drop_credit_mux);
+        if (!more)
+        {
+            break;
+        }
+    }
+
+    if (retry)
+    {
+        btstack_run_loop_remove_timer(&s_credit_retry_timer);
+        btstack_run_loop_set_timer_handler(&s_credit_retry_timer,
+                                           transport_credit_retry_handler);
+        btstack_run_loop_set_timer(&s_credit_retry_timer, 10);
+        btstack_run_loop_add_timer(&s_credit_retry_timer);
     }
 }
 
@@ -170,18 +264,39 @@ static void host_recv_note_dropped_acl(const uint8_t *data, uint16_t len)
     }
     bool schedule = false;
     portENTER_CRITICAL(&s_drop_credit_mux);
-    if (s_drop_credit_count == 0U)
+    uint32_t slot = HCI_DROP_CREDIT_SLOTS;
+    for (uint32_t i = 0U; i < HCI_DROP_CREDIT_SLOTS; ++i)
     {
-        s_drop_credit_handle = handle;
+        if (s_drop_credits[i].count > 0U && s_drop_credits[i].handle == handle)
+        {
+            slot = i;
+            break;
+        }
     }
-    if (s_drop_credit_count < 0xFFFFFFFFU)
+    if (slot == HCI_DROP_CREDIT_SLOTS)
     {
-        ++s_drop_credit_count;
+        for (uint32_t i = 0U; i < HCI_DROP_CREDIT_SLOTS; ++i)
+        {
+            if (s_drop_credits[i].count == 0U)
+            {
+                s_drop_credits[i].handle = handle;
+                s_drop_credits[i].count = 0U;
+                slot = i;
+                break;
+            }
+        }
     }
-    if (!s_drop_credit_scheduled)
+    if (slot < HCI_DROP_CREDIT_SLOTS)
     {
-        s_drop_credit_scheduled = true;
-        schedule = true;
+        if (s_drop_credits[slot].count < 0xFFFF0000U)
+        {
+            ++s_drop_credits[slot].count;
+        }
+        if (!s_drop_credit_scheduled)
+        {
+            s_drop_credit_scheduled = true;
+            schedule = true;
+        }
     }
     portEXIT_CRITICAL(&s_drop_credit_mux);
     if (schedule)
@@ -230,11 +345,34 @@ static int host_recv_pkt_cb(uint8_t *data, uint16_t len){
 
     // check space: 2-byte length tag + payload
     const uint32_t need = (uint32_t)len + 2U;
+    const bool is_acl = (len >= 1U && data[0] == HCI_ACL_DATA_PACKET);
+    const uint32_t reserve = is_acl ? HCI_EVENT_RING_RESERVE : 0U;
     uint16_t space = btstack_ring_buffer_bytes_free(&hci_ringbuffer);
-    if ((uint32_t)space < need){
+    if ((uint32_t)space < need + reserve){
         xSemaphoreGive(ring_buffer_mutex);
-        log_error("transport_recv_pkt_cb packet %u (need %u), space %u -> dropping packet", len, (unsigned)need, space);
-        host_recv_note_dropped_acl(data, len);
+        if (is_acl){
+            s_ring_drop_acl++;
+            host_recv_note_dropped_acl(data, len);
+        } else {
+            s_ring_drop_event++;
+            log_error("transport_recv_pkt_cb dropped event type 0x%02x len %u space %u",
+                      (len >= 2U) ? data[1] : 0U, len, space);
+        }
+        {
+            static uint32_t last_drop_trace_ms;
+            const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+            if (now_ms - last_drop_trace_ms >= 500U) {
+                last_drop_trace_ms = now_ms;
+                audio_trace_add(AUDIO_TRACE_SEND_FAIL, is_acl ? 0x0100U : 0x0200U,
+                                is_acl ? s_ring_drop_acl : s_ring_drop_event,
+                                (uint32_t)space);
+            }
+        }
+        if (((s_ring_drop_acl + s_ring_drop_event) & 0x3FU) == 1U){
+            ULOG_LITE("VHCI ring drop acl=%lu event=%lu\n",
+                      (unsigned long)s_ring_drop_acl,
+                      (unsigned long)s_ring_drop_event);
+        }
         return 0;
     }
 

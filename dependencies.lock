@@ -1,4 +1,33 @@
 dependencies:
+  espressif/esp_asrc:
+    component_hash: 2c571d5c6648e78775c56bfcaf905781a3269939c11cd343c2b978596c11e08a
+    dependencies:
+    - name: espressif/esp_audio_effects
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.4
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.2.0
+  espressif/esp_audio_effects:
+    component_hash: fee5de9f83ff3bae36b43b022c2aaadbd8127040876c35931fb70b4fb481ef1e
+    dependencies:
+    - name: espressif/gmf_fft
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.1
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.4.6
+  espressif/gmf_fft:
+    component_hash: de42f5953b90989ca6588bacd69b0908c7265f4f1eaea8b1d3f163e705661bd4
+    dependencies: []
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.1.0
   espressif/led_strip:
     component_hash: 027f68f2b57b0dca1d68dff6cc1139d9093825aa808c2bc3ca42bb2ce530fce9
     dependencies:
@@ -30,8 +59,9 @@ dependencies:
       type: idf
     version: 6.1.1
 direct_dependencies:
+- espressif/esp_asrc
 - espressif/led_strip
 - espressif/tinyusb
-manifest_hash: 7cfcc12f1946a6bbe19d9ee674e4dc1b4b3ae365d7b9d79eddd52ff8e50af4e2
+manifest_hash: 2a5e5c278b6dcaea9d78689dc76eabfa6bb04e52f338da9cd9df96ad937a67d7
 target: esp32s31
 version: 3.0.0

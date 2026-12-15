@@ -8,6 +8,7 @@
 #include "service/settings/settings.h"
 #include "service/settings/bt_volume.h"
 #include "service/settings/pair_slots.h"
+#include "service/settings/tx_power.h"
 #include "service/system/cpu_stats.h"
 
 #include "freertos/FreeRTOS.h"
@@ -26,6 +27,7 @@ void settings_task(void *arg)
         settings_tick();
         bt_volume_tick();
         pair_slots_tick();
+        tx_power_tick();
         cpu_stats_tick();
         vTaskDelay(pdMS_TO_TICKS(50));
     }

@@ -16,9 +16,9 @@ _Static_assert(CODEC_PKT_POOL_BYTES % 8U == 0U,
                "packet pool must stay 8-byte aligned");
 
 /* The queues are written by the encoder task and read by BTstack, never by
-   an ISR or DMA.  Keeping the pool in PSRAM frees 11.4 KiB of internal SRAM;
-   the access rate is one packet per 5-10 ms, so cache latency is negligible.
-   Fall back to internal SRAM on boards without PSRAM. */
+   an ISR or DMA.  Keeping the 45,568-byte pool in PSRAM keeps it out of
+   internal SRAM; the access rate is one packet per 5-10 ms, so cache latency
+   is negligible.  Fall back to internal SRAM on boards without PSRAM. */
 static uint8_t *s_pool;
 static portMUX_TYPE s_pool_mux = portMUX_INITIALIZER_UNLOCKED;
 static codec_pkt_owner_t s_owner = CODEC_PKT_OWNER_NONE;

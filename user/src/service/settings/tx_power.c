@@ -10,6 +10,7 @@
 
 #include "esp_bt.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
@@ -35,7 +36,11 @@ static tx_power_cfg_t s_cfg;
 static nvs_handle_t   s_nvs;
 static bool           s_ready;
 static SemaphoreHandle_t s_lock;
+static SemaphoreHandle_t s_save_lock;
 static volatile uint32_t s_apply_gen;
+static volatile bool     s_dirty;
+static volatile int64_t  s_dirty_us;
+#define TX_POWER_SAVE_DEBOUNCE_US (300LL * 1000LL)
 
 static void tx_lock(void)
 {
@@ -56,13 +61,13 @@ static void set_defaults(void)
     s_cfg.dbm     = TX_POWER_DEFAULT_DBM;
 }
 
-static bool save_locked(void)
+static bool save_blob(const tx_power_cfg_t *cfg)
 {
     if (!s_ready)
     {
         return false;
     }
-    esp_err_t err = nvs_set_blob(s_nvs, TX_POWER_KEY, &s_cfg, sizeof(s_cfg));
+    esp_err_t err = nvs_set_blob(s_nvs, TX_POWER_KEY, cfg, sizeof(*cfg));
     if (err == ESP_OK)
     {
         err = nvs_commit(s_nvs);
@@ -75,11 +80,70 @@ static bool save_locked(void)
     return true;
 }
 
+static void mark_dirty_locked(void)
+{
+    s_dirty    = true;
+    s_dirty_us = esp_timer_get_time();
+}
+
+bool tx_power_flush(void)
+{
+    if (!s_ready)
+    {
+        return false;
+    }
+    if (s_save_lock != NULL)
+    {
+        (void)xSemaphoreTake(s_save_lock, portMAX_DELAY);
+    }
+    bool dirty;
+    tx_power_cfg_t snap;
+    tx_lock();
+    dirty = s_dirty;
+    snap = s_cfg;
+    s_dirty = false;
+    tx_unlock();
+    if (!dirty)
+    {
+        if (s_save_lock != NULL) (void)xSemaphoreGive(s_save_lock);
+        return true;
+    }
+    const bool ok = save_blob(&snap);
+    if (!ok)
+    {
+        tx_lock();
+        mark_dirty_locked();
+        tx_unlock();
+    }
+    if (s_save_lock != NULL) (void)xSemaphoreGive(s_save_lock);
+    return ok;
+}
+
+void tx_power_tick(void)
+{
+    if (!s_ready)
+    {
+        return;
+    }
+    tx_lock();
+    const bool dirty = s_dirty;
+    const int64_t dirty_us = s_dirty_us;
+    tx_unlock();
+    if (dirty && (esp_timer_get_time() - dirty_us) >= TX_POWER_SAVE_DEBOUNCE_US)
+    {
+        (void)tx_power_flush();
+    }
+}
+
 void tx_power_init(void)
 {
     if (s_lock == NULL)
     {
         s_lock = xSemaphoreCreateMutex();
+    }
+    if (s_save_lock == NULL)
+    {
+        s_save_lock = xSemaphoreCreateMutex();
     }
     set_defaults();
 
@@ -98,9 +162,7 @@ void tx_power_init(void)
         s_cfg.magic != TX_POWER_MAGIC || s_cfg.version != TX_POWER_VERSION)
     {
         set_defaults();
-        tx_lock();
-        (void)save_locked();
-        tx_unlock();
+        (void)save_blob(&s_cfg);
     }
 
     ESP_LOGI(TAG, "tx power: %s%s", (s_cfg.mode == TX_POWER_MODE_AUTO) ? "auto" : "fixed",
@@ -172,7 +234,7 @@ void tx_power_set_auto(void)
     {
         s_cfg.mode = TX_POWER_MODE_AUTO;
         ++s_apply_gen;
-        (void)save_locked();
+        mark_dirty_locked();
     }
     tx_unlock();
     tx_power_apply();
@@ -190,7 +252,7 @@ bool tx_power_set_dbm(int8_t dbm)
         s_cfg.mode = TX_POWER_MODE_FIX;
         s_cfg.dbm  = dbm;
         ++s_apply_gen;
-        (void)save_locked();
+        mark_dirty_locked();
     }
     tx_unlock();
     tx_power_apply();

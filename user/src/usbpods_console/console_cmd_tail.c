@@ -145,6 +145,7 @@ bool console_cmd_tail(const char *line)
         vTaskDelay(pdMS_TO_TICKS(100));
         bt_volume_flush();
         pair_slots_flush();
+        (void)tx_power_flush();
         (void)settings_flush();
         esp_restart();
         return true;

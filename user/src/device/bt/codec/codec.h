@@ -108,7 +108,7 @@ void codec_lhdc_get_encode_stats(uint32_t *calls, uint32_t *avg_us,
                                  uint32_t *over_5000);
 int  codec_lhdc_setting_kbps(void);   /* effective persisted choice */
 int  codec_lhdc_setting_mode_kbps(void); /* 0 = auto, else 256/400/500/900 */
-void codec_lhdc_request_rate(uint8_t r);  /* 1/2/3 = 256/400/500 — live via tick */
+void codec_lhdc_request_rate(uint8_t r);  /* 1..5 = 256/400/500/900/1000 — live via tick */
 void codec_lhdc_tick(void);           /* pump tick: apply a requested bitrate */
 bool codec_lhdc_bench(uint32_t rate, uint8_t bits, uint8_t bitrate_inx);
 void codec_lhdc_lock_init(void);

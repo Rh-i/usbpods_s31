@@ -204,6 +204,7 @@ fn get_hdr_info(hdr_info: &u16, index: HeaderInfoIndex) -> core::ffi::c_int {
         >> HEADER_INFO_OFFSETS[index as usize]
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn enc_process_header(
     hdr: &mut Header,
     _ch: i32,

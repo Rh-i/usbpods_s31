@@ -673,6 +673,7 @@
     SLOT_DROP: { zh: "PCM 丢样", en: "PCM slot drop", tag: "drop", short: "DROP" },
     PKTQ_FULL: { zh: "发送队列满", en: "Packet queue full", tag: "drop", short: "QUEUE" },
     SEND_FAIL: { zh: "发送失败", en: "Send failure", tag: "drop", short: "SEND" },
+    PKT_TYPE: { zh: "包型/协商", en: "Packet type", tag: "bt", short: "PKT" },
     RESUME_ATTEMPT: { zh: "恢复尝试", en: "Resume attempt", tag: "bt", short: "RESUME" },
     MARK: { zh: "用户标记", en: "User mark", tag: "enc", short: "MARK" },
     HEARTBEAT: { zh: "心跳", en: "Heartbeat", tag: "usb", short: "HB" },
@@ -780,6 +781,14 @@
     if (ev === "PUMP_START" || ev === "SILENCE_ON" || ev === "SILENCE_OFF") return `rate=${e.b}`;
     if (ev === "USB_START") return `flags=0x${Number(e.a || 0).toString(16)}`;
     if (ev === "AVDTP_START_OK") return `codec=${codecName(e.a)}`;
+    if (ev === "PKT_TYPE") {
+      if (e.a === 1) return `choice kbps=${e.b} rate=${e.c}`;
+      if (e.a === 2) return `cmd status=0x${Number(e.b || 0).toString(16)}`;
+      if (e.a === 3) return `changed mask=0x${Number(e.b || 0).toString(16)} status=${e.c}`;
+      if (e.a === 5) return `payload raw=${e.b} mtu=${e.c}`;
+      if (e.a === 0x100 || e.a === 0x200) return e.a === 0x100 ? `vhci drop acl=${e.b} free=${e.c}` : `vhci drop event=${e.b} free=${e.c}`;
+      return `mask=0x${Number(e.a || 0).toString(16)} rc/status=${e.b}`;
+    }
     return `a=${e.a} b=${e.b} c=${e.c}`;
   }
 

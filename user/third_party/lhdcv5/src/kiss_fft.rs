@@ -66,6 +66,7 @@ impl State {
     }
 }
 
+#[link_section = ".iram1.lhdc"]
 fn kf_bfly2(f_out: &mut [Complex], fstride: usize, st: &mut State, mut m: i32) {
     let tw = &mut st.twiddles;
     let mm = m as usize;
@@ -101,6 +102,7 @@ fn kf_bfly2(f_out: &mut [Complex], fstride: usize, st: &mut State, mut m: i32) {
         }
     }
 }
+#[link_section = ".iram1.lhdc"]
 fn kf_bfly4(f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
     let mut scratch: [Complex; 6] = [Complex { r: 0, i: 0 }; 6];
     let tw = &mut st.twiddles;
@@ -173,6 +175,7 @@ fn kf_bfly4(f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
         }
     }
 }
+#[link_section = ".iram1.lhdc"]
 fn kf_bfly3(f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
     let mut k = m;
     let m2 = 2 * m;
@@ -360,6 +363,7 @@ fn kf_bfly5(f_out: &mut [Complex], fstride: usize, st: &mut State, m: usize) {
     }
 }
 
+#[link_section = ".iram1.lhdc"]
 fn kf_work_120(f_out: &mut [Complex], f: &[Complex], st: &mut State) {
     let mut counter_0: core::ffi::c_int = 0 as core::ffi::c_int;
     let mut counter_1: core::ffi::c_int = 0 as core::ffi::c_int;
@@ -397,6 +401,7 @@ fn kf_work_120(f_out: &mut [Complex], f: &[Complex], st: &mut State) {
     }
 }
 
+#[link_section = ".iram1.lhdc"]
 fn kf_work_240(f_out: &mut [Complex], f: &[Complex], st: &mut State) {
     let mut counter_0: core::ffi::c_int = 0 as core::ffi::c_int;
     let mut counter_1: core::ffi::c_int = 0 as core::ffi::c_int;
@@ -474,6 +479,7 @@ fn kf_factor(mut n: i32, facbuf: &mut [i32]) {
     }
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_fft(cfg: &mut State, f_in: &[Complex], f_out: &mut [Complex]) {
     match cfg.nfft {
         120 => {

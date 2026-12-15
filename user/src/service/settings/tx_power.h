@@ -22,6 +22,8 @@ bool   tx_power_is_auto(void);
 int8_t tx_power_dbm(void);           /* fixed value when mode = FIXED */
 void   tx_power_set_auto(void);      /* persist; new ACL connections use full range */
 bool   tx_power_set_dbm(int8_t dbm); /* persist; new ACL connections use this value */
+void   tx_power_tick(void);          /* debounced NVS commit (settings task) */
+bool   tx_power_flush(void);         /* commit any pending change now */
 uint32_t tx_power_blob_size(void);
 
 #ifdef __cplusplus

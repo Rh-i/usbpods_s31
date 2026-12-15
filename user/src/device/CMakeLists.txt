@@ -18,6 +18,7 @@ idf_component_register(
         ldac
         lhdc
         espressif__tinyusb
+        espressif__esp_asrc
         nvs_flash
         esp_timer
         spi_flash

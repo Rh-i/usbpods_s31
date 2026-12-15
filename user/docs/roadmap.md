@@ -3,8 +3,8 @@
 ## 当前状态（2026-12-15，v1.0.7）
 
 - 产品：USB UAC2 → BTstack A2DP Source（SBC / AAC-LC / AAC-ELD / LDAC / LHDC V5）。
-- 统一双核布局：Controller 任务 + 中断、BTstack、全部编码器在 CPU1；USB、控制台、设置、
-  状态灯在 CPU0。
+- 统一双核布局：Controller 任务 + 中断、BTstack、全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC）
+  与硬件 ASRC 任务在 CPU1；USB、控制台、设置、状态灯在 CPU0。
 - 本轮已修复（详见 [review.md](review.md)）：
   - LHDC Rust `Context` 大字段 Box 化，句柄初始化主构造链约 6.6 KiB，`btstack` 保持
     16 KiB 栈；FDK/LHDC/LDAC 互斥锁提前在 `app_init()` 创建；AAC/ELD 任务持锁删除。
@@ -47,11 +47,28 @@
   256/400/500/900/1000/auto，稳态 `push_drops=0`、`send_fails=0`）；高采样率 16-bit 策略
   降级为 24-bit；旧 192k/24 纯单音边界已随该档位移除。当前 96k 上限变更无耳机，只做构建、
   Rust 单测、静态检索与可选 `lhdcbench`。
-- 尚未完成：MIRAGE 的 LHDC 96k/24 全码率/长时长回归、legacy NVS `lhdc_hz=4` 迁移与
-  UAC2 4 档时钟拒绝 192k 上板确认（AirPods Pro 已完成 2026-12-15 回归）；`factory`
-  实际擦除未在真机执行；LDAC 弱信号注入发送失败重试路径；AAC-LC/SBC 60 s 暂停恢复与
-  多档位（若后续需要）；各耳机偶发短暂无声的复现定位已记录于
-  [testing/headsets.md](testing/headsets.md)（暂缓处理）。
+- 2026-12-15 MIRAGE LHDC 96k/24 回归完成：auto 96k/24 900、六档码率热切、
+  96k/16→96k/24、48/44.1k 16/24、900/1000 各 50 s 多音压力、10 s 暂停恢复、
+  192k/176.4k 拒绝与 legacy NVS `lhdc_hz=4` 实测迁移通过（详见
+  [testing/headsets.md](testing/headsets.md)）。
+- 2026-12-15 后续修复（未发布，见 [testing/headsets.md](testing/headsets.md)）：
+  - 16-bit 编码硬件 ASRC 集成（`espressif/esp_asrc` 1.2.0，44.1/48k 等→44.1/48k；
+    88.2/96k 软件线性回退；硬件失败自动回退并 2 s 重试）；已在 MIRAGE AAC-LC 48k/16
+    实测 44.1k/16、44.1k/24、96k/16 主机输入，`push_drops/send_fails=0`、ASRC 比值正确。
+  - 发送停滞修复：NVS 写移出热路径锁（settings/pair_slots/tx_power 快照+锁外 commit，
+    槽位表/TX dirty 防抖）；断链/重拨前 `audio_link_quiesce` 停泵清队列、`cancel_link_timers`
+    清旧定时器；START 请求检查返回值；CAN_SEND 请求返回状态 + pump TX 看门狗；VHCI 事件
+    预留与 credit 重试；BTstack L2CAP/HCI/RTP 错误路径修复；slot 低水位 trim；播放时关闭
+    page scan。
+  - LHDC 96k/24 1000 抖动定位与 CPU1 优化：MIRAGE remote MTU=679、仅支持 2-DH5；
+    900/1000 固定 200 包/s（1 帧/包），500 两帧/包 100 包/s；旧包型掩码 0x2000/0x1000
+    非法被控制器 0x1A 拒绝，现改为合法 0x230E/0x130E。临时把 `lhdc_enc` 移到 CPU0 时
+    150 s 长播稳态 200 包/s、零新增丢样；按用户要求恢复 CPU1，改用全量热路径 IRAM
+    （约 20 KiB，编码 bench 200 帧 385.5 ms）、编码任务事件唤醒（10 ms 兜底）与
+    64 包 PSRAM 发送队列；MIRAGE 恢复可连接后复测 1000 稳态。
+- 尚未完成：LHDC 96k/24 1000 >1 h 长播/MIRAGE 实际听感/弱信号；ASRC 活跃栈余量；
+  `factory` 实际擦除未在真机执行；LDAC 弱信号注入发送失败重试路径；AAC-LC/SBC 60 s
+  暂停恢复与多档位（若后续需要）；播放中重连/切槽/扫描停滞注入回归。
 
 ## 待办优先级
 
@@ -59,10 +76,14 @@
 
 1. LDAC 96k/24 990、热切 330/660/990、Pause→Start 已测通过；补测弱信号/ACL 忙时发送失败
    重试、48k/16 与 96k/16 档位回归。
-2. LHDC 192k/24 已移除，不再回归；96k/24 全码率旧构建已测通过，耳机回来后补测
-   96k/24 900/1000 长时长/内容边界、legacy NVS code4 迁移和 WebUI/TUI 主机格式清理。
-3. 长播 AAC-ELD / AAC-LC / SBC / LHDC 96k/24（>1 小时）与多次重连，确认之前偶发的
-   `push_drops=16320` 不再出现。
+2. LHDC 192k/24 已移除，不再回归；2026-12-15 已在 MIRAGE 完成当前 v1.0.7 的
+   96k/24 全档位/采样率位深组合/900·1000 长播与内容边界/legacy NVS code4 迁移/192k 拒绝
+   回归；>1 h 长播和实际听感可后续补测。
+3. **LHDC 96k/24 1000 常态长播与播放中重连/切槽/扫描回归**：CPU0 临时方案曾完成
+   150 s 零丢样；最终 CPU1 + 全量热路径 IRAM + 事件唤醒 + 64 包队列方案需在 MIRAGE
+   恢复可连接后复测 1000（当前仅槽位 1 AirPods 可连接）；仍待 >1 h 长播、弱信号/低电
+   条件与播放中重连/切槽/扫描停滞注入回归；同时复测硬件 ASRC 的 CPU1 `asrc` 任务
+   3 KiB 栈余量与 16-bit 重采样路径。
 4. 如需验证 `factory`：先备份 NVS 分区，再执行 factory 并确认启动后 NVS 清空、重新配对正常。
 5. 跑 USB 16/24-bit 主机格式不匹配/恢复、24-bit codec 收到 16-bit 主机 PCM 的兜底与重连；
    确认主机时钟范围只有 4 档且 192k 请求被拒绝。

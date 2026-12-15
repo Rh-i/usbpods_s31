@@ -110,7 +110,9 @@ static SemaphoreHandle_t s_mutex;
    于 BTstack/console 上下文触发多次 flash commit。 */
 static volatile bool     s_audio_dirty;
 static volatile bool     s_caps_dirty;
+static volatile bool     s_table_dirty;
 static volatile int64_t  s_dirty_us;
+static SemaphoreHandle_t s_save_mutex;
 #define PAIR_SLOTS_SAVE_DEBOUNCE_US (300LL * 1000LL)
 
 static void pair_lock(void)
@@ -206,13 +208,13 @@ static void load_caps(void)
     }
 }
 
-static bool save_caps(void)
+static bool save_caps_blob(const uint8_t *caps)
 {
     if (!s_ready)
     {
         return false;
     }
-    if (nvs_set_blob(s_nvs, PAIR_CAPS_KEY, s_caps, sizeof(s_caps)) != ESP_OK)
+    if (nvs_set_blob(s_nvs, PAIR_CAPS_KEY, caps, sizeof(s_caps)) != ESP_OK)
     {
         return false;
     }
@@ -243,13 +245,13 @@ static void audio_set_defaults(void)
     }
 }
 
-static bool save_audio(void)
+static bool save_audio_blob(const pair_audio_table_t *audio)
 {
     if (!s_ready)
     {
         return false;
     }
-    if (nvs_set_blob(s_nvs, PAIR_AUDIO_KEY, &s_audio, sizeof(s_audio)) != ESP_OK)
+    if (nvs_set_blob(s_nvs, PAIR_AUDIO_KEY, audio, sizeof(*audio)) != ESP_OK)
     {
         return false;
     }
@@ -314,7 +316,7 @@ static void load_audio(void)
             s_audio.slot[i].tx_dbm       = v3.slot[i].tx_dbm;
         }
         sanitize_audio_lhdc_hz();
-        (void)save_audio();
+        (void)save_audio_blob(&s_audio);
         return;
     }
 
@@ -339,7 +341,7 @@ static void load_audio(void)
             s_audio.slot[i].tx_dbm       = v2.slot[i].tx_dbm;
         }
         sanitize_audio_lhdc_hz();
-        (void)save_audio();
+        (void)save_audio_blob(&s_audio);
         return;
     }
 
@@ -362,22 +364,22 @@ static void load_audio(void)
             s_audio.slot[i].tx_dbm       = v1.slot[i].tx_dbm;
         }
         sanitize_audio_lhdc_hz();
-        (void)save_audio();
+        (void)save_audio_blob(&s_audio);
         return;
     }
 
     audio_set_defaults();
-    (void)save_audio();
+    (void)save_audio_blob(&s_audio);
 }
 
-static bool save_to_nvs(void)
+static bool save_table_blob(const pair_slot_table_t *table)
 {
     if (!s_ready)
     {
         return false;
     }
 
-    esp_err_t err = nvs_set_blob(s_nvs, PAIR_SLOTS_KEY, &s_table, sizeof(s_table));
+    esp_err_t err = nvs_set_blob(s_nvs, PAIR_SLOTS_KEY, table, sizeof(*table));
     if (err == ESP_OK)
     {
         err = nvs_commit(s_nvs);
@@ -388,6 +390,76 @@ static bool save_to_nvs(void)
         return false;
     }
     return true;
+}
+
+/* 持锁快照并在 NVS 写前清脏标志；锁外执行 flash 写入。写失败重新标脏；
+   写入期间的新修改会把脏标志重新置位，由下一次 tick/flush 保存。 */
+static bool pair_slots_save_pending(void)
+{
+    if (!s_ready)
+    {
+        return false;
+    }
+    if (s_save_mutex != NULL)
+    {
+        (void)xSemaphoreTake(s_save_mutex, portMAX_DELAY);
+    }
+    bool do_table = false, do_caps = false, do_audio = false;
+    pair_slot_table_t t_snap;
+    pair_audio_table_t a_snap;
+    uint8_t c_snap[PAIR_SLOT_COUNT];
+    pair_lock();
+    do_table = s_table_dirty;
+    do_caps  = s_caps_dirty;
+    do_audio = s_audio_dirty;
+    if (do_table)
+    {
+        t_snap = s_table;
+        s_table_dirty = false;
+    }
+    if (do_caps)
+    {
+        memcpy(c_snap, s_caps, sizeof(c_snap));
+        s_caps_dirty = false;
+    }
+    if (do_audio)
+    {
+        a_snap = s_audio;
+        s_audio_dirty = false;
+    }
+    pair_unlock();
+
+    bool ok = true;
+    bool failed = false;
+    if (do_caps && !save_caps_blob(c_snap))
+    {
+        ok = false;
+        failed = true;
+    }
+    if (do_audio && !save_audio_blob(&a_snap))
+    {
+        ok = false;
+        failed = true;
+    }
+    if (do_table && !save_table_blob(&t_snap))
+    {
+        ok = false;
+        failed = true;
+    }
+    if (failed)
+    {
+        pair_lock();
+        if (do_caps) s_caps_dirty = true;
+        if (do_audio) s_audio_dirty = true;
+        if (do_table) s_table_dirty = true;
+        s_dirty_us = esp_timer_get_time();
+        pair_unlock();
+    }
+    if (s_save_mutex != NULL)
+    {
+        (void)xSemaphoreGive(s_save_mutex);
+    }
+    return ok;
 }
 
 /* First boot after the upgrade: import the existing MRU list so the user's
@@ -438,14 +510,16 @@ void pair_slots_init(void)
     s_ready = true;
     s_audio_dirty = false;
     s_caps_dirty = false;
+    s_table_dirty = false;
     s_dirty_us = 0;
     if (s_mutex == NULL) s_mutex = xSemaphoreCreateMutex();
+    if (s_save_mutex == NULL) s_save_mutex = xSemaphoreCreateMutex();
 
     if (!load_from_nvs())
     {
         set_defaults();
         migrate_from_saved();
-        (void)save_to_nvs();
+        (void)save_table_blob(&s_table);
     }
     load_caps();
     load_audio();
@@ -546,17 +620,16 @@ bool pair_slots_set(uint8_t slot, const uint8_t mac[6], const char *name)
     {
         pair_slots_audio_defaults(&s_audio.slot[slot - 1U]);
     }
-    const bool caps_ok = save_caps();
-    if (caps_ok) s_caps_dirty = false;
-    else { s_caps_dirty = true; s_dirty_us = esp_timer_get_time(); }
-    const bool audio_ok = save_audio();
-    if (audio_ok) s_audio_dirty = false;
-    else { s_audio_dirty = true; s_dirty_us = esp_timer_get_time(); }
+    s_caps_dirty  = true;
+    s_audio_dirty = true;
+    s_table_dirty = true;
+    s_dirty_us    = esp_timer_get_time();
 
     (void)recount();
-    const bool table_ok = save_to_nvs();
     pair_unlock();
-    return table_ok && caps_ok && audio_ok;
+    /* NVS 提交交给 settings_task 防抖写，避免在 BTstack 配对事件里
+       同步 flash commit 阻塞音频发送。 */
+    return true;
 }
 
 bool pair_slots_clear(uint8_t slot)
@@ -570,20 +643,17 @@ bool pair_slots_clear(uint8_t slot)
     memset(&s_table.slot[slot - 1U], 0, sizeof(s_table.slot[0]));
     s_caps[slot - 1U] = 0U;
     pair_slots_audio_defaults(&s_audio.slot[slot - 1U]);
-    const bool caps_ok = save_caps();
-    if (caps_ok) s_caps_dirty = false;
-    else { s_caps_dirty = true; s_dirty_us = esp_timer_get_time(); }
-    const bool audio_ok = save_audio();
-    if (audio_ok) s_audio_dirty = false;
-    else { s_audio_dirty = true; s_dirty_us = esp_timer_get_time(); }
+    s_caps_dirty  = true;
+    s_audio_dirty = true;
+    s_table_dirty = true;
+    s_dirty_us    = esp_timer_get_time();
     if (s_table.cur == slot)
     {
         s_table.cur = 0U;
     }
     (void)recount();
-    const bool table_ok = save_to_nvs();
     pair_unlock();
-    return table_ok && caps_ok && audio_ok;
+    return true;
 }
 
 bool pair_slots_rename(uint8_t slot, const char *name)
@@ -601,9 +671,11 @@ bool pair_slots_rename(uint8_t slot, const char *name)
         return false;
     }
     copy_name(dst->name, sizeof(dst->name), name);
-    const bool ok = save_to_nvs();
+    s_table_dirty = true;
+    s_dirty_us    = esp_timer_get_time();
     pair_unlock();
-    return ok;
+    /* 控制台命令：立即锁外落盘，保持“OK 即持久化”的语义。 */
+    return pair_slots_save_pending();
 }
 
 void pair_slots_mark_used(uint8_t slot)
@@ -621,7 +693,8 @@ void pair_slots_mark_used(uint8_t slot)
     if (s_table.cur != slot)
     {
         s_table.cur = slot;
-        (void)save_to_nvs();
+        s_table_dirty = true;
+        s_dirty_us    = esp_timer_get_time();
     }
     pair_unlock();
 }
@@ -727,19 +800,14 @@ void pair_slots_tick(void)
         return;
     }
     pair_lock();
-    if ((s_audio_dirty || s_caps_dirty) &&
-        (esp_timer_get_time() - s_dirty_us) >= PAIR_SLOTS_SAVE_DEBOUNCE_US)
-    {
-        if (s_audio_dirty && save_audio())
-        {
-            s_audio_dirty = false;
-        }
-        if (s_caps_dirty && save_caps())
-        {
-            s_caps_dirty = false;
-        }
-    }
+    const bool dirty = (s_audio_dirty || s_caps_dirty || s_table_dirty);
+    const int64_t dirty_us = s_dirty_us;
     pair_unlock();
+    if (!dirty || (esp_timer_get_time() - dirty_us) < PAIR_SLOTS_SAVE_DEBOUNCE_US)
+    {
+        return;
+    }
+    (void)pair_slots_save_pending();
 }
 
 void pair_slots_flush(void)
@@ -748,16 +816,9 @@ void pair_slots_flush(void)
     {
         return;
     }
-    pair_lock();
-    if (s_audio_dirty && save_audio())
-    {
-        s_audio_dirty = false;
-    }
-    if (s_caps_dirty && save_caps())
-    {
-        s_caps_dirty = false;
-    }
-    pair_unlock();
+    /* 即使脏标志已被正在进行的保存清掉，也要进入 save_pending：
+       它会等待 s_save_mutex，确保重启前在途的 NVS commit 已完成。 */
+    (void)pair_slots_save_pending();
 }
 
 uint32_t pair_slots_blob_size(void)

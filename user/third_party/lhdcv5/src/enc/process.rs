@@ -49,6 +49,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 /// * The leftmost output just uses a window size of 1 (e.g. just itself)
 /// * The second-to-last output uses a window size of 3 (left, itself, right).
 /// * The last output uses a window size of 1, pointed at the value one to the left.
+#[link_section = ".iram1.lhdc"]
 fn moving_average(input: &[i32], output: &mut [i32]) {
     const WINDOW: usize = 4;
     output[0] = input[0];
@@ -73,6 +74,7 @@ static JUMP_TABLE: [i32; 64] = [
     2662, 2829, 3002, 3187, 3386, 3603, 3840, 4096,
 ];
 
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_symbol_generation_step_1(
     idx: &mut i32,
     queue1: &[u32],
@@ -94,6 +96,7 @@ fn lhdc_enc_symbol_generation_step_1(
     *idx = data2_idx as i32;
 }
 
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_symbol_generation_step_2(
     idx: i32,
     queue1: &[u32],
@@ -225,6 +228,7 @@ fn coef_calc(level: &mut fdata_buffer_struct, init_bn: i32, enc_pixel_size_byte:
         level.symbol_flag = 1;
     }
 }
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_symbol_generation(
     queue1: &[u32],
     codeing_step_0: i32,
@@ -237,6 +241,7 @@ fn lhdc_enc_symbol_generation(
     data2_idx = if data2_idx < size as i32 - codeing_step_0 { size as i32 } else { data2_idx };
     lhdc_enc_symbol_generation_step_2(data2_idx, queue1, queue2, lossy_symbol_size_top)
 }
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_symbol_calc(enc_text: &mut fdata_all_buffer_struct) -> i32 {
     let umem8 = enc_text.fdata_enc_buffer.level.fdata_q_quant_bit_num.as_bytes();
     let size1 = enc_text.fdata_enc_buffer.level.valid;
@@ -248,6 +253,7 @@ fn lhdc_enc_symbol_calc(enc_text: &mut fdata_all_buffer_struct) -> i32 {
     total = (enc_text.esti_diff_value * total) >> 16;
     total
 }
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_nbyte_out(
     enc_text: &mut fdata_all_buffer_struct,
     enc_arith_base: &mut arith::EncoderBase,
@@ -338,6 +344,7 @@ fn lhdc_enc_nbyte_esti(enc_text: &mut fdata_all_buffer_struct) -> i32 {
     total = total.wrapping_add(enc_text.fdata_enc_buffer.level.fdata_q_esti_len as u32);
     total as i32
 }
+#[link_section = ".iram1.lhdc"]
 fn index_calc(idx: i32, max_idx: i32, compare: i32, first_idx: i32) -> i32 {
     let mut index: i32 = idx;
     while index <= max_idx && JUMP_TABLE[index as usize] < compare {
@@ -346,6 +353,7 @@ fn index_calc(idx: i32, max_idx: i32, compare: i32, first_idx: i32) -> i32 {
     index = if index > first_idx { index - 1_i32 } else { index };
     index
 }
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_lossy_jump_adust_process(
     in_0: &[i32],
     out: &mut [i32],
@@ -580,6 +588,7 @@ pub fn lhdc_enc_freq_shift(
     avg
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_freq_shift_apply_encode(
     segment: &mut SegmentSettings,
     power_of_2_tbl: &mut [i32],
@@ -844,6 +853,7 @@ pub fn lhdc_enc_lossy_frame_length_program(
 pub fn lhdc_enc_lossy_frame_size_program(ctx: &mut Context) -> i32 {
     ctx.ebuffer().pixel_num
 }
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_lossy_freq_process(fdata_all_buffer: &mut fdata_all_buffer_struct, channel: i32) {
     let lossy_fdata_buf = &mut fdata_all_buffer.fdata_enc_buffer.lossy_fdata_buf;
     let pixel_num = fdata_all_buffer.pixel_num;
@@ -902,6 +912,7 @@ fn lhdc_enc_lossy_freq_process(fdata_all_buffer: &mut fdata_all_buffer_struct, c
         }
     }
 }
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_lossy_freq_level(fdata_all_buffer: &mut fdata_all_buffer_struct, level: f32) -> i32 {
     let in_0 = &mut fdata_all_buffer.fdata_enc_buffer.lossy_fdata_buf;
     let cutoff = fdata_all_buffer.segment_cutoff;
@@ -939,6 +950,7 @@ fn lhdc_enc_lossy_freq_level(fdata_all_buffer: &mut fdata_all_buffer_struct, lev
     };
     pixel_num as i32 - index as i32 + (index as i32 & 1_i32)
 }
+#[link_section = ".iram1.lhdc"]
 fn fast_calc_step(
     jump: f32,
     per_pixel_number: i32,
@@ -955,6 +967,7 @@ fn fast_calc_step(
         (-sign_tmp1 / -sign_tmp2) as f32 * 0.2f32
     }) + tmp
 }
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_lossy_nbyte_estimation(
     fdata_all_buffer: &mut fdata_all_buffer_struct,
     channel: usize,
@@ -1050,6 +1063,7 @@ fn lhdc_enc_lossy_nbyte_estimation(
     fdata_ch_buffer.offset_step = offset;
     pixel_number
 }
+#[link_section = ".iram1.lhdc"]
 fn bit_write_uint(
     nbyte_program: &mut BitOutputter,
     fdata_enc_buffer: &mut fdata_enc_buffer_struct,
@@ -1077,6 +1091,7 @@ fn bit_write_uint(
         .write_bits(fdata_buffer.fdata_q_quant_rem[0] as u32, fdata_quant_rem_data_size as u32)?;
     Ok(())
 }
+#[link_section = ".iram1.lhdc"]
 fn lhdc_enc_lossy_nbyte_out(
     fdata_all_buffer: &mut fdata_all_buffer_struct,
     enc_arith: &mut arith::EncoderBase,
@@ -1331,6 +1346,7 @@ pub fn lhdc_enc_set_bitrate(bitrate: i32, ctx: &mut Context) -> Result<()> {
 
 static XOR_MASK: [u8; 8] = [0xff, 0xe7, 0x7a, 0xb3, 0xda, 0xe5, 0xcd, 0x73];
 static SCRAMBLE_ORDER: [[u8; 8]; 2] = [[4, 0, 1, 5, 7, 3, 2, 6], [6, 3, 7, 0, 2, 1, 4, 5]];
+#[link_section = ".iram1.lhdc"]
 fn encoded_data_encrypt(encoded_data: &mut [u32]) {
     let mut index: i32;
     let byte = encoded_data.as_mut_bytes();
@@ -1349,6 +1365,7 @@ fn encoded_data_encrypt(encoded_data: &mut [u32]) {
     }
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_encode(
     input_buffer_top: &mut [i32],
     mut output_buffer_top: &mut [u8],

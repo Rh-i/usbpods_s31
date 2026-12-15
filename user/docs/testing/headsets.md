@@ -31,7 +31,7 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 
 | 编码 | 采样率 | 位深 | 参数/备注 |
 |---|---|---|---|
-| LDAC | 44.1 / 48 / 88.2 / 96 kHz | 16 / 24 | 330 / 660 / 990 kbps，支持运行中热切；990 使用 3-DH5 掩码（0x1000） |
+| LDAC | 44.1 / 48 / 88.2 / 96 kHz | 16 / 24 | 330 / 660 / 990 kbps，支持运行中热切；990 使用合法 3-DH5 掩码（0x130E；历史值 0x1000 被拒） |
 | AAC-LC | 44.1 / 48 kHz | 16 | CBR |
 | SBC | 44.1 / 48 kHz | 16 | JOINT_STEREO，bitpool 53；曾重点回归 2 秒停顿/振铃问题 |
 
@@ -117,7 +117,7 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 - 48k/24 1000/500：CPU1≈63/50%，通过。
 - **以下 192k/24 条目为已移除功能的历史记录**：192k/24 500/400/256：CPU1≈21–23%，
   100 包/s，通过；192k/24 900/1000 在“S31 保持 master + ACL credit 10 + 16 包队列 +
-  2-DH5（0x2000）+ startup trim/resync”等条件下曾测得 60 秒 200.8 包/s、`push=0`、
+  2-DH5（合法掩码 0x230E）+ startup trim/resync”等条件下曾测得 60 秒 200.8 包/s、`push=0`、
   CPU1≈77–88%；1000 kbps 与内容/RF 相关：纯 440 Hz 单音 CPU1 接近 100%，真实音乐约
   76–79%，边界档不保证所有内容/距离 0 丢样。当前版本已不支持 192k/24。
 - 44.1k/1000：编码帧约 682 B + 2 B 头，超过 `LHDC_MTU_FOR_PACKING=656` 与常见 sink
@@ -258,14 +258,115 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 - **听感确认**：上述编码轮换/位深/暂停测试期间主机 monitor 输出持续非零，计数器正常；
   实际听感需用户确认。
 
+### 2026-12-15 MOONDROP MIRAGE（槽位 2）LHDC 96k/24 回归（v1.0.7 `0x155550`）
+
+- **协商/恢复**：MIRAGE 能力上报 `rates 0x35 fmt/br 0x86`（含历史 192k 位）；源端只公告
+  `rates 0x34`，auto 配置协商为 `96000 Hz / 24-bit / 900 kbps`（config `rate 0x04 fmt 0x82`，
+  block 480，bitrate index 7），未出现 192k。调试日志 `LHDC init stack HWM: 8716 words`；
+  `tasks`：`lhdc_enc` 栈余量 15,272 B（16 KiB 栈）、`btstack` 余量 8,520 B。
+  `slot_arena=46,080 B`，活跃 `sram_free=176,351 B`（≈172.2 KiB）、`sram_largest=110,592 B`
+  （≈108 KiB），PSRAM used≈36 KiB；静态 DRAM 66,560 B。
+- **启动瞬态**：主机音频与建链同时触发时 `push_drops` 有 1,440–1,920 样本（3–4 slot，
+  startup resync/trim），稳态播放窗口内无新增丢样/失败；主机无流时连接保持 LHDC 200 包/s
+  静音保活。
+- **96k/24 长播 + 内容压力**：
+  - 密集多音（3 分量/声道，mean -14.6 dBFS）96k/24 900 连续 50 s + 运行中切 1000 连续 50 s：
+    `rx=575,928–576,000 B/s`、`tx=199–201 包/s`、CPU1 77–80%、`push_drops/send_fails=0`、
+    `slot_ready=0–1`、`pktq=0–1`、`enc_avg≈1.7–1.9 ms`。
+  - 纯 1 kHz 单音 96k/24 1000 连续 12 s：CPU1 72–73%、`tx=200 包/s`、丢样/失败=0。
+- **96k/24 热切码率**（运行中 `slotcfg 2 lhdc`）：256/400/500/900/1000/auto 实际 `kbps`
+  与 `tx` 分别为 256/400/500/900/1000/900、100/100/101/199/200/200 包/s；CPU1≈53/58/62/
+  79/80/78%；热切响应约 1.3–2.0 s（编码器延迟生效），期间及之后 `push_drops/send_fails=0`。
+- **采样率/位深组合**（每次改配置后重连，主机随 EVT USBREQ 自动切格式）：
+  | 槽位配置 | 协商结果 | USB 速率 | 稳态 tx/CPU1 | arena | sram_free |
+  |---|---|---|---|---|---|
+  | 96k/16 | 回退 **96k/24** | 96k/24 `rx≈576 KB/s` | 200/s, 78% | 46,080 | 176,363 |
+  | 48k/24 | 48k/24 | 48k/24 `rx≈288 KB/s` | 200/s, 61% | 46,080 | 176,363 |
+  | 48k/16 | 48k/16 | 48k/16 `rx≈192 KB/s` | 199/s, 62% | 30,720 | 191,723 |
+  | 44.1k/24 | 44.1k/24 | 44.1k/24 `rx≈264.5 KB/s` | 183–184/s, 57–58% | 46,080 | 176,363 |
+  | 44.1k/16 | 44.1k/16 | 44.1k/16 `rx≈176.4 KB/s` | 184/s, 58% | 30,720 | 191,723 |
+  所有组合播放稳态 `push_drops=0`、`send_fails=0`。
+- **44.1k 码率表/钳制**：运行中设置 256/400/500/900/1000/auto，实际 `kbps` 为
+  240/400/480/900/900/900，`1000` 自动钳制到 900；热切响应约 1.8–2.0 s，丢样/失败=0。
+- **暂停/恢复（10 s）**：PipeWire 节点 Pause 10.03 s 触发 `SILENCE_ON`→`SILENCE_OFF`；
+  暂停期间 `rx=0`、A2DP 200 包/s 保活，恢复后约 1.2 s 回到 `rx≈576 KB/s`；丢样/失败=0。
+- **192k/176.4k 拒绝**：WebUI `slotcfg lhdc_hz 192000/176400` 返回 400
+  `LHDC 采样率无效`；`host_format 192000/176400` 返回 400 `不支持的主机格式`；
+  `/proc/asound/.../stream0` 仅列 `44100, 48000, 88200, 96000`。
+- **legacy NVS `lhdc_hz=4` 实测迁移**：备份 64 KiB NVS 后临时写入原始
+  `usbpods/audiocfg` 槽位 2 `lhdc_hz=4`，恢复/烧录 v1.0.7 `0x155550`。启动后
+  `slotcfg 2` 读取显示 `lhdc_hz=96000`（仅内存归一化），MIRAGE 自动连接并协商
+  96k/24 900、`tx=200 包/s`、丢样/失败=0；重启后 NVS 转储中旧值 4 保留（启动未额外写
+  flash）。测试后已通过 WebUI 恢复槽位 2 为 `lhdc=auto lhdc_hz=auto lhdc_bits=auto`。
+- **观察**：一次测试脚本配置参数错误但仍执行重连的迭代中出现短暂发送停滞
+  （累计 `push_drops` 1,440→322,560，`pktq=15`、CPU1 48% 后恢复），对应 2026-12-15 的
+  偶发无声现象；现已按用户要求完成定位与修复（见下节）。
+
+### 2026-12-15 硬件 ASRC、发送停滞修复与 LHDC 1000 稳定性验证（未发布构建）
+
+- **硬件 ASRC 集成实机测试**（MIRAGE 槽位 2 临时关闭 LHDC 后连接 AAC-LC 48k/16；下列 CPU0 数字为当时 asrc 任务临时在 CPU0 的记录，最终任务固定在 CPU1）：
+  - 主机 44.1k/16（`auto_host off`，避免 WebUI 约 10 s 后把主机拉回 48k）：
+    USB 44100/16，`rx=176,356–176,376 B/s`，codec 48k/16，`tx=46–47 包/s`，
+    CPU0 18–22%、CPU1 60–62%，`push_drops=0`、`send_fails=0`；`asrcstat` 10.34 s 累计
+    `in=456,000 out=496,326`（比值 1.0884），`drops=0 errors=0`；`tasks`：`asrc` 约 3% CPU，
+    栈余量 3,092/4,096 B（当次配置；最终栈改为 3,072 B，理论余量约 2 KiB，待复测）。
+  - 主机 44.1k/24：USB 44100/24，`rx=264,570 B/s`，codec 48k/16，`tx=47 包/s`，
+    CPU0 16%、CPU1 61%，`push_drops=0`、`send_fails=0`；ASRC `in/out` 增量比值正确。
+  - 主机 96k/16：USB 96000/16，`rx=383,904 B/s`，codec 48k/16，`tx=47 包/s`，
+    CPU0 13–16%、CPU1 57–58%，`push_drops=0`、`send_fails=0`（走原软件线性回退）。
+  - AAC 活跃 + 硬件 ASRC 打开：`sram_free=145,475 B`、`sram_largest=79,872 B`；
+    当前最终构建空闲（未开 codec/ASRC 句柄）：`sram_free=271,551 B`、`largest=204,800 B`，
+    静态 DRAM 67,840 B，`usbpods_s31.bin` 0x161ad0（主要增量为 `espressif/esp_asrc` 及其
+    依赖；硬件 ASRC 常驻约 8 KiB 内部 heap）。
+  - 说明：ESP-IDF 6.1.1 只内置 ASRC 寄存器 HAL 与 GDMA adapter，实际驱动为组件管理器
+    `espressif/esp_asrc` 1.2.0（`HW_ONLY`）；支持 8/16/24/32/44.1/48k→44.1/48k、16-bit
+    立体声，88.2/96k 由调用方保留软件线性回退；硬件打开/处理失败时自动回退软件并在 2 s
+    后重试。
+- **发送停滞修复（已落地，静态/启动烟测通过）**：
+  - NVS 写入移出热路径锁：`settings_flush`、`pair_slots_save_pending`、`tx_power_flush`
+    均在锁内复制快照/清 dirty、锁外执行 `nvs_set_blob/nvs_commit`；槽位表/能力/音频配置与
+    TX 功率统一 dirty + 300 ms 防抖，`reboot`/`mode` 前 flush。多次重启后槽位/音频配置保持。
+  - 断链/重拨/切槽/rate-resync 前 `audio_link_quiesce()` 停泵并清 ASRC/slot/预编码包；
+    新链路、释放和断开统一 `cancel_link_timers()` 取消旧一次性定时器；修复 false idle；
+    START 请求检查返回值并短定时重试；CAN_SEND 请求先置标志、返回状态并在 pump 加 100 ms
+    TX 看门狗；VHCI RX 环为事件预留空间、丢 ACL credit 归还失败用 10 ms 定时重试；
+    BTstack L2CAP buffer 错误路径释放、HCI 失败回滚 credit、RTP seq 仅成功后递增、缺失
+    endpoint/CID 返回错误。
+  - 烟测：空载与串口重连稳定；连续 6 轮不同 TX 功率 disconnect/connect 无 panic；重启后
+    配置持久。播放中重连/切槽/扫描的音频静默注入复现未完成（见下）。
+- **LHDC 96k/24 1000 kbps 观察与缓解**：
+  - 首次基线（v1.0.7 代码 + 当次未提交 ASRC 集成，耳机状态正常）：音乐类 96k/24 文件
+    150 s，`rx≈576 KB/s`、`tx≈200 包/s`、`push_drops/send_fails=0` 大多数时间；
+    约 104 s 处出现一次空口掉落（`push_drops` +3,840 = 8 slot，`pktq=15`、`slot_ready=11`、
+    CPU1 81–82%）数秒后自行恢复，说明 200 包/s 已紧贴 2-DH5 空口完成率。
+  - 后续测试中耳机进入低电/弱信号状态：18 dBm 平均 `tx≈195 包/s` 仍有批次丢样，
+    12 dBm≈182 包/s、8 dBm≈165 包/s（更低功率显著恶化，说明固定 18 dBm 已生效、瓶颈在
+    空口重传），关闭 page scan 对吞吐无改善；随后 MIRAGE 无法再分页（启动连接状态
+    0x04 Page Timeout，疑为电量耗尽/关机），最终 1000 kbps 长测与 ASRC 栈复测因此阻塞。
+  - 已实现缓解并构建：播放期间关闭 page scan（stop 恢复）；slot 池溢出改为一次 trim
+    到 75% 低水位；LHDC live kbps 改为无锁缓存；CAN_SEND/TX 看门狗与 SEND_FAIL/PKTQ_FULL
+    trace；LHDC 发送队列由 16→32→**64 包**（PSRAM 共享池 45,568 B，约 320 ms 余量）。
+  - **2026-12-15 后续定位（合法包型 + CPU1 热路径优化）**：MIRAGE 恢复连接后实测
+    remote MTU=679（payload=667）：1 帧 626 B+头=644 B 只能走 2-DH5，2 帧 1266 B
+    无法装入；500 kbps 两帧一包 100 包/s，900/1000 固定 200 包/s。旧包型掩码
+    0x2000/0x1000 因 BR 允许位全 0 非法、被控制器 0x1A 拒绝；改为合法掩码 0x230E
+    （BR DM1 占位 + 仅 2-DH5）/0x130E 后 MIRAGE 返回 status=0 并 Packet Type Changed；
+    MIRAGE 不支持 EDR3（0xCC18/0xCF1E 均被 0x1A 拒绝）。临时将 `lhdc_enc` 放 CPU0
+    时 96k/24/1000 150 s 音乐长播稳态 200 包/s、pktq 0–1、无新增丢样；按用户要求
+    最终恢复全部编码任务/ASRC 在 CPU1、CPU0 只跑 USB/控制台/设置/状态灯，并以
+    全量 `.iram1.lhdc` 热路径（编码/FFT/算术编码/缓冲约 20 KiB，`lhdcbench 96000 24 7`
+    200 帧 385,548 us）、编码任务事件唤醒（10 ms 兜底替代 1 ms 轮询）、64 包队列优化；
+    CPU1 布局下的 1000 长播待 MIRAGE 恢复可连接后复测（本次复测时 MIRAGE 不在可连接
+    状态，槽位 1 AirPods 连接正常）。状态灯改为 1 ms 刷新低亮度快速彩虹渐变
+    （红→橙→黄→绿→青→蓝→紫，约 3 s 一圈，峰值亮度 10/255）。
+
 ## 5. 当前变更后必须复测的清单
 
-1. **LHDC 96k/24 连接/恢复**：耳机回来后首次连接确认 `slot2 auto` 协商到 96k/24 900
-   （USB `96000/24`、`codec=96000/24`、`slot_arena=46,080 B`），不出现 panic/堆损坏；
-   检查 `LHDC init stack HWM` 余量。
-2. **LHDC 96k/24 全码率/长时长**：256/400/500/900/1000/auto 与 44.1/48k 16/24 回归；
-   96k/24 900/1000 长时长/内容边界下 CPU1 与 `push_drops`；确认 192k 请求/旧 NVS code4
-   迁移及主机 USB 4 档时钟回归。
+1. **LHDC 96k/24 连接/恢复**：2026-12-15 已用 MIRAGE 完成（auto 协商 96k/24 900，
+   `slot_arena=46,080 B`，`LHDC init stack HWM`/任务栈余量正常，无 panic/堆损坏）。
+2. **LHDC 96k/24 全码率/长时长**：2026-12-15 已完成 96k/24 六档热切、44.1/48k 16/24 组合、
+   96k/24 900/1000 各 50 s 多音/12 s 单音、10 s 暂停恢复、192k 拒绝与 legacy NVS code4
+   实测迁移；>1 h 长播与 MIRAGE 实际听感/弱信号仍可后续补测。
 3. **LDAC 暂停/发送失败**：已做 96k/24 990 活跃播放、热切 330/660/990 与 Pause→Start
    （`push_drops=0`、`send_fails=0`）；发送失败重试路径仅在 ACL 忙时触发，建议后续用
    弱信号/距离测试做故障注入确认。
@@ -276,6 +377,7 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 5. **USB 16/24-bit alt 切换**：24-bit 编码收到 16-bit 主机 PCM 时确认位深扩展兜底出声；
    采样率不匹配时确认重同步/重连行为。
 6. **内存/调度回归**：`tasks`、`metrics`、`MEM2` 检查 CPU1 余量、`sram_largest` 和
-   `btstack`/编码任务栈 HWM 日志；验证 96k/24 稳定性，以及 VHCI 发送快速失败不会在 ACL
-   忙时破坏 BTstack 状态机；确认当前 `sram_static≈66.6 KiB` 与旧 NVS 兼容。
+   `btstack`/`asrc`/编码任务栈 HWM 日志；确认 ASRC 3 KiB 栈在活跃 44.1/48k 重采样下余量；
+   验证 96k/24 1000 常态长播稳定性（MIRAGE 恢复供电后），以及 VHCI 发送快速失败不会在
+   ACL 忙时破坏 BTstack 状态机；确认静态 DRAM 67,840 B 与旧 NVS 兼容。
 7. **工具回归**：WebUI/TUI 的端口发现、重连、槽位/编码切换、trace 导出、`tasks` 命令。

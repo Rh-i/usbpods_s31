@@ -1,6 +1,7 @@
 [submodule "user/third_party/btstack"]
 	path = user/third_party/btstack
-	url = https://github.com/bluekitchen/btstack.git
+	url = https://github.com/Rh-i/btstack.git
+	branch = usbpods-s31-v1.8.3-fixes
 [submodule "user/third_party/fdk-aac"]
 	path = user/third_party/fdk-aac
 	url = https://github.com/mstorsjo/fdk-aac.git

@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 
 #include "board/board_cfg.hpp"
+#include "device/bt/usbpods_asrc.h"
 #include "device/usb/usb_serial.h"
 #include "service/mode/input_mode.h"
 #include "service/mode/bt_core_mode.h"
@@ -36,6 +37,10 @@ Status app_init(void)
   bt_volume_init();
   codec_lhdc_lock_init();
   codec_ldac_lock_init();
+  if (!usbpods_asrc_init())
+  {
+    ESP_LOGW(TAG, "hardware ASRC init failed; using software resampler fallback");
+  }
 
   const input_mode_t boot_mode = input_mode_load();
   const bool use_i2s = (boot_mode == INPUT_MODE_I2S_UART) && input_mode_i2s_available();
@@ -43,9 +48,9 @@ Status app_init(void)
            use_i2s ? "" : " (USB backend)");
 
   /* 统一双核基线：
-     - CPU0：USB/I2S/串口、控制台、设置、状态灯
-     - CPU1：Controller、BTstack 与全部编码任务（SBC/AAC/AAC-ELD/
-       LDAC/LHDC，含 LHDC 96k 所有码率） */
+     - CPU0：USB/I2S/串口、控制台、设置、状态灯（系统/IO 任务）
+     - CPU1：Controller、BTstack、全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC）
+       与硬件 ASRC 任务；LHDC 热路径已全量放 IRAM，编码任务事件驱动等待 */
   const BaseType_t created = xTaskCreatePinnedToCore(
       status_led_task, "status_led", 2048, &bsp_led, 2, nullptr, 0);
   if (created != pdPASS)

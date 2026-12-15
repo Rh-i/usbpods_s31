@@ -139,8 +139,8 @@
 
 ## 3. 剩余建议 / 已知限制（非阻塞）
 
-1. **LHDC 热路径 IRAM**：复审确认 `lhdc_enc_encode`、`kf_bfly3/4`、`arith` 等每帧函数仍在
-   flash；当前 96k/24 全码率已通过，若 96k/24 长测出现 I-cache 抖动，可在 IRAM 余量允许时
+1. **LHDC 热路径 IRAM**：本轮已将 `lhdc_enc_encode`、`kf_bfly3/4`、`arith`、环形缓冲、
+   输出位流等每帧函数全部迁入 `.iram1.lhdc`（约 20 KiB）；若 96k/24 长测仍有 I-cache 抖动，可在 IRAM 余量允许时
    继续迁移（192k/24 已移除）。
 2. **WebUI 访问控制**：随机令牌只保护 `POST /api/action`（防跨站提交）；`/` 与只读 GET
    不鉴权，`--listen 0.0.0.0` 等价无访问控制，已文档化并启动警告；远程访问应加反代认证。
@@ -200,3 +200,93 @@
   smoke。
 - 尚未执行：LDAC 弱信号发送失败注入/48k/16 档位、长时长稳定性、factory 擦除实测；
   详见 [testing/headsets.md](testing/headsets.md) 第 5 节。
+
+## 9. 2026-12-15 后续修复（硬件 ASRC / 发送停滞 / LHDC 1000）
+
+- **硬件 ASRC**：新增 `user/src/device/bt/usbpods_asrc.c/.h`，基于组件管理器
+  `espressif/esp_asrc` 1.2.0 的 `HW_ONLY` 模式做 16-bit 立体声重采样（8/16/24/32/44.1/48k
+  → 44.1/48k）；输入环 1024 帧 + `asrc` 任务（CPU1 prio 8，3 KiB 栈）；任务输出与任务上下文
+  `usbpods_asrc_flush()` 用互斥锁串行；USB ISR 路径通过 `s_publish_mux` 与任务发布段串行；硬件打开失败 `supported()` 置假并每 2 s 重试，
+  调用方回退原 64 位软件线性插值（88.2/96k 始终软件）。`asrc` 任务最终也在 CPU1；
+  依赖使 bin 增至约 0x161ad0（`.iram1.lhdc` 扩容后 IRAM `.text` 约 115,804 B），空闲
+  内部 heap 减少约 8 KiB。
+- **发送停滞根因与修复**：
+  1. NVS flash 提交曾持有 settings/pair_slots/tx_power 锁，BTstack 配对/连接/状态热路径
+     可能被 flash 写阻塞。现所有 NVS 写均在锁外快照提交；槽位表/能力/音频配置与 TX 功率
+     采用 dirty + 300 ms 防抖，写失败重新标脏，重启前 flush。
+  2. 重连/切槽/rate-resync 等主动断链前未停泵，teardown 期间 USB 继续供样导致 slot 持续
+     丢样。新增 `audio_link_quiesce()`（停泵、清 ASRC/slot/预编码包）并在所有断链路径调用；
+     `cancel_link_timers()` 在建立/释放/断开统一清旧定时器；修复 false `idle` 与成功连接后
+     stale boot timer。
+  3. CAN_SEND 请求未检查返回值/同步置标志时序、可能丢失唤醒；现返回状态、先置
+     `request_can_send_now` 再请求，pump 增加 100 ms 无进展重请求看门狗与 trace。
+  4. 修复 BTstack 错误路径：L2CAP prepared-send 失败释放 packet buffer；HCI transport
+     失败回滚 `num_packets_sent`；AVDTP 缺 endpoint/CID 返回错误；RTP sequence 仅成功后
+     递增；VHCI RX 环为事件预留空间，丢 ACL credit 归还失败用定时器重试。
+  5. `slot` 溢出由每 slot 丢最旧改为一次 trim 到 75% 低水位，避免队列满载后持续丢帧；
+     播放期间关闭 page scan，stop 恢复。
+- **LHDC 1000**：`codec_lhdc_live_kbps()` 改无锁缓存；发送包队列 16→32→64（PSRAM 共享池
+  45,568 B，约 320 ms 余量）；LHDC 队列满/发送失败/编码超预算写入 audio_trace。
+  `codec_lhdc_on_media_open` 记录并诊断协商 payload：MIRAGE remote_mtu=679（payload=667），
+  1 帧 626 B + 头 =644 B，只能走 2-DH5，2 帧 1266 B 无法装入，所以 900/1000 固定 200 包/s、
+  500 两帧一包 100 包/s。
+  根因定位：LHDC 编码任务与 Controller/BTstack 同在 CPU1（实测 CPU1 约 75–80%）时，
+  即使有 10 个 ACL credit 缓冲和 32 包队列，空口完成率仍会被压到 185–197 包/s 并成批丢样。
+  实验验证：临时把 `lhdc_enc` 移到 CPU0 时 150 s 音乐长播稳态 200 包/s、pktq 0–1、
+  零新增丢样；按用户要求最终恢复 CPU1 布局，改用：① 每帧热路径全量放 `.iram1.lhdc`
+  （编码/FFT/算术编码/缓冲等约 20 KiB，纯编码 bench 200 帧 385,548 us）；② 编码任务
+  事件唤醒（slot 提交/pktq pop 立即 notify，10 ms 兜底），移除 1 ms 轮询；③ 发送队列
+  32→64 包（PSRAM 45,568 B，约 320 ms 余量）。CPU1 布局下 MIRAGE 1000 长播待耳机恢复
+  后复测（当前 MIRAGE 不在可连接状态）。同时修正 `Change_Connection_Packet_Type` 掩码：旧 0x2000/0x1000 因 BR 位全 0 为非法掩码，
+  控制器返回 0x1A（Unsupported Remote Feature）实际从未生效；现用 0x230E（BR DM1 占位 +
+  仅 2-DH5）/0x130E（仅 3-DH5），MIRAGE 接受 0x230E 并回报 Packet Type Changed；MIRAGE
+  不支持 EDR3（0xCC18/0xCF1E 均被 0x1A 拒绝）。
+- **VHCI/传输与 LED**：RX 环事件预留从 2 个最大事件（522 B）提高到 4 个（1044 B，与 4 个
+  最大 ACL 包正好填满 5156 B 环），丢 ACL/事件时写 `SEND_FAIL` trace 计数；`hci.c` 发送失败
+  分支同时清零 `acl_fragmentation_pos/total_size`。状态灯任务改为低亮度（峰值 10/255）连续
+  彩虹渐变（红→橙→黄→绿→青→蓝→紫，约 3 s 一圈，1 ms 刷新，峰值亮度 10/255，常亮不闪）。
+
+## 10. 2026-12-15 评审发现与修复
+
+- **VHCI dropped-ACL credit 归还（高）**：原实现用 `hci_send_cmd()` 发送
+  `Host_Number_Of_Completed_Packets(0x0C35)`，该命令没有 Command Complete/Status，
+  会永久消耗一个 HCI command credit；且单 handle 计数会混淆重连前后的 credit。
+  现改为在 transport 内按 handle 维护最多 4 项待归还计数，主线程手工组包直接经
+  VHCI 发送（不经 BTstack command credit），失败 10 ms 重试；ring 的事件区扩为
+  `2×MAX_NR_HOST_EVENT_PACKETS`（4 个队列事件 + 4 个预留事件），保证 4 个最大
+  事件在队列时仍可接纳 4 个最大 ACL 包。
+- **ASRC 处理失败回退（中）**：`esp_asrc_process()` 失败原来只重开句柄且不置
+  `s_faulted`，不会触发软件回退并可能紧循环；现与打开失败一致置 `s_faulted`、
+  丢弃环并 2 s 后重试，期间 `supported()==false` 走软件重采样。
+- **ASRC ISR flush 竞态（中）**：新增 `s_publish_mux`，ASRC 任务在
+  `s_out_mux` 内把“gen 校验 + `audio_slot_push_samples_begin()` 入槽”包成原子段；
+  ISR 的 `usbpods_asrc_flush()` / `usbpods_asrc_push_s16()` 改 gen、清环、入环前
+  先取 `s_publish_mux`；trace/hook 放在释放锁后的 `audio_slot_push_samples_finish()`。
+  实测 AirPods AAC-ELD 48k/16 下切主机 44.1k/16 走硬件 ASRC：`asrcstat`
+  `in=78960 out=85942 drops=0 errors=0`，切回 48k/16 正常，无死锁/崩溃。
+- **NVS flush（中）**：`pair_slots_flush()` 改为无条件进入 `pair_slots_save_pending()`，
+  等待在途 `s_save_mutex`/NVS commit 完成后再返回。
+- **配对取消重试（中）**：`a2dp_source_pair_slot()` 遇在途 `Create Connection` 时发
+  cancel 并每 200 ms 重试等待 `s_connect_pending` 清除，再拨目标 MAC（原来立即调用
+  `a2dp_source_connect_addr()` 会因 pending 直接返回，配对目标永不连接）。
+- **LHDC 编码任务唤醒**：`codec_lhdc_resync_now()` 清队列后同时清 `s_enc_waiting_space`
+  并唤醒编码任务；暂停/未 streaming 分支的轮询兜底从 2 ms 改为 10 ms。
+- **状态灯**：按 `esp_timer_get_time()` 绝对时间计算 hue（3 s 一圈，不再被双灯条
+  ~0.6 ms 阻塞 refresh 拖成 ~4.9 s），`vTaskDelayUntil` 1 ms 节拍，峰值亮度 10/255。
+- **启动/扫描/计数细节**：`request_stream_start()` 早退也更新时间戳、START 在途时
+  不重复发起、媒体 START 成功取消旧重试 timer；`wake poll` 要求 `local_seid != 0`；
+  手动扫描清除配对/重试 timer 与目标；`pair_slots_tick()`/`tx_power_tick()` 在锁内
+  读取 64 位 `s_dirty_us` 避免 32 位撕裂；slot trim 产生的丢样也会触发
+  `AUDIO_TRACE_SLOT_DROP` trace。
+- **其他**：新增 `asrcstat` 控制台命令（输出 in/out/drops/errors）；WebUI 增加
+  `PKT_TYPE` trace 标签/解码；修正文档/注释中的包型掩码、队列大小、内存与镜像数字、
+  44.1k USB 请求描述和英文重复句；`USBPODS_LED_PERIOD_MS` 标注为遗留未使用。
+- **仍待处理/已知**：
+  1. 配对目标等待期间收到非目标 ACL 时已改为拒绝并断开、在 DISCONNECT 后重拨目标；
+     `pair_retry_handler()` 也会断开已连上的非目标 ACL。极端并发（旧 ACL 同时断开
+     事件与重拨窗口重叠）仍依赖 15 s 配对超时兜底。
+  2. BTstack PR #777（上游 bluekitchen/btstack）已补齐 HCI/L2CAP/AVDTP source 单元
+     测试并更新 PR；AVDTP source 3 个用例在本地最小测试桩下通过，HCI/L2CAP 测试依赖
+     CppUTest 完整套件（本地未安装，未跑全量 CI）。
+  3. MIRAGE 在 CPU1 布局（全量 IRAM 热路径 + 事件唤醒 + 64 包队列）下的
+     96k/24 1000 长播仍需耳机上线后复测；当前仅 AirPods（AAC-ELD）在线。

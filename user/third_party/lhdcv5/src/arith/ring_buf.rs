@@ -27,11 +27,13 @@ impl Default for RingBuf {
 }
 
 impl RingBuf {
+    #[link_section = ".iram1.lhdc"]
     pub fn peek(&mut self) -> u8 {
         debug_assert!(self.idx >= 0 && self.idx < 128);
         // caller guarantees max_shifts <= 128 and idx stays in range
         unsafe { *self.buf.get_unchecked(self.idx as usize) }
     }
+    #[link_section = ".iram1.lhdc"]
     pub fn push(&mut self, val: u8) {
         debug_assert!(self.idx >= 0 && self.idx < 128);
         // caller guarantees max_shifts <= 128 and idx stays in range
@@ -42,6 +44,7 @@ impl RingBuf {
         }
     }
     /// Returns true for shift successful, false for no more room
+    #[link_section = ".iram1.lhdc"]
     pub fn shift(&mut self, val: u8) -> bool {
         if self.shifts_done >= self.max_shifts {
             false
@@ -52,6 +55,7 @@ impl RingBuf {
             true
         }
     }
+    #[link_section = ".iram1.lhdc"]
     pub fn reset(&mut self, max_shifts: i32) {
         self.shifts_done = 0;
         self.max_shifts = max_shifts;

@@ -21,6 +21,7 @@
 #include "service/settings/pair_slots.h"
 #include "service/settings/settings.h"
 #include "service/settings/tx_power.h"
+#include "device/bt/usbpods_asrc.h"
 
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
@@ -141,15 +142,15 @@ bool console_cmd_core(const char *line)
             return true;
         }
         uint16_t types = 0U;
-        /* HCI Change_Connection_Packet_Type 的 EDR 位是反码：
-           1 = 不允许，0 = 允许。0x2000 表示禁用 3-DH5（实际只留
-           2-DH5），0x1000 表示禁用 2-DH5（实际只留 3-DH5）；
-           0xCC18 是 btinfo 的 usable_types，即 BR+EDR 全允许。 */
-        if (strcmp(line + 4, "2dh5") == 0)      types = 0x2000U;
-        else if (strcmp(line + 4, "3dh5") == 0) types = 0x1000U;
-        /* 只允许 EDR 5-slot（2-DH5/3-DH5）：反码语义下为 0x0306。
-           原来的 0x3000 实际禁用两种 5-slot 包型。 */
-        else if (strcmp(line + 4, "edr5") == 0) types = 0x0306U;
+        /* HCI Change_Connection_Packet_Type（EDR 位为禁止位 NO_xx，
+           BR 位为允许位，合法掩码至少保留一个 BR 位）：
+           0x230E = BR DM1 占位 + 仅 EDR2 5-slot (2-DH5)；
+           0x130E = BR DM1 占位 + 仅 EDR3 5-slot (3-DH5)；
+           0x030E = BR DM1 占位 + 2-DH5/3-DH5；
+           0xCC18 = 全部 BR + 全部 EDR（远端支持 EDR3 才接受）。 */
+        if (strcmp(line + 4, "2dh5") == 0)      types = 0x230EU;
+        else if (strcmp(line + 4, "3dh5") == 0) types = 0x130EU;
+        else if (strcmp(line + 4, "edr5") == 0) types = 0x030EU;
         else if (strcmp(line + 4, "all") == 0)  types = 0xCC18U;
         else
         {
@@ -182,6 +183,16 @@ bool console_cmd_core(const char *line)
                        (unsigned long)a2dp_source_tx_packets(),
                        (unsigned long)a2dp_source_push_drops(),
                        (unsigned long)a2dp_source_send_failures());
+        return true;
+    }
+
+    if (strcmp(line, "asrcstat") == 0)
+    {
+        uint32_t in_frames = 0U, out_frames = 0U, dropped = 0U, errors = 0U;
+        usbpods_asrc_get_stats(&in_frames, &out_frames, &dropped, &errors);
+        console_printf("asrcstat: in=%lu out=%lu drops=%lu errors=%lu\r\n",
+                       (unsigned long)in_frames, (unsigned long)out_frames,
+                       (unsigned long)dropped, (unsigned long)errors);
         return true;
     }
 
@@ -244,6 +255,7 @@ bool console_cmd_core(const char *line)
             vTaskDelay(pdMS_TO_TICKS(150));
             bt_volume_flush();
             pair_slots_flush();
+            (void)tx_power_flush();
             (void)settings_flush();
             esp_restart();
         }

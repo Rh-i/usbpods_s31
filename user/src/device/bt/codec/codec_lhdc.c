@@ -61,6 +61,7 @@
 #define LHDC_MTU_FOR_PACKING 656   /* 1000 kbps / 5 ms = 625 B + 2 B header */
 
 static HANDLE_LHDC_BT handleLHDC;
+static volatile int s_live_kbps;   /* encoder 当前码率缓存，读路径不取锁 */
 static avdtp_stream_endpoint_t *stream_endpoint_lhdc;
 static bool    have_lhdc;
 static uint8_t remote_caps[11];       /* sink's capability bytes (see layout) */
@@ -168,15 +169,16 @@ static uint8_t lhdc_highest_bits_le(uint8_t cap)
 
 /* ---- 独立编码任务 + 已编码包队列 --------------------------------------
  * LHDC 编码不放在 BTstack 任务里：码率控制/FFT 会饿死 HCI，USB slot
- * 随之溢出。全部 LHDC 编码任务（全部支持的采样率/码率）统一放 CPU1，与
- * Controller、BTstack 同核；CPU0 留给 USB/控制台。
+ * 随之溢出。LHDC 编码任务统一放 CPU1（与 Controller/BTstack/其余编码器同核），
+ * CPU0 只跑 USB/控制台/设置/状态灯；通过 IRAM 热路径与调度优化控制干扰。
  * BTstack 只从包队列取包发送。 */
-/* 16 包约 80 ms 的发送侧余量：吸收 START/AVRCP/包型切换和 VHCI
-   同步发送造成的短时 ACL 停顿，避免编码任务被 8 包队列卡住后让
-   PCM slot 池溢出。支持档位单包最大约 658 B（LHDC 头 + 48k/96k
-   1000 的编码帧）；704 B 留了余量，但 44.1k/1000 的 684 B 帧会
-   超过 sink 的 656 B 媒体预算，已在 bitrate 选择处降为 900 kbps。 */
-#define LHDC_PKT_QUEUE  16
+/* 64 包约 320 ms 的发送侧余量（PSRAM 包池，不占内部 SRAM）：吸收
+   START/AVRCP/包型切换、VHCI 同步发送和 96k/1000 空口短时重传/调度
+   抖动造成的 ACL 停顿，避免短时掉速立刻让 PCM slot 池溢出。支持档位
+   单包最大约 658 B（LHDC 头 + 48k/96k 1000 的编码帧）；704 B 留了
+   余量，但 44.1k/1000 的 684 B 帧会超过 sink 的 656 B 媒体预算，已在
+   bitrate 选择处降为 900 kbps。 */
+#define LHDC_PKT_QUEUE  64
 #define LHDC_PKT_DATA   704
 #define LHDC_PKT_MAX    1200   /* encoder scratch / bench buffer */
 
@@ -344,8 +346,8 @@ int codec_lhdc_setting_mode_kbps(void){
 }
 
 void codec_lhdc_tick(void){
-    /* LHDC 编码任务固定在 CPU1（与 Controller/BTstack 同核）。
-       这里保留旧状态兜底迁移：若发现任务在其它核心，重建到 CPU1。 */
+    /* LHDC 编码任务固定在 CPU1（与 Controller/BTstack/其余编码器同核）。
+       旧状态兜底迁移到 CPU1。 */
     if (s_enc_task != NULL && s_enc_core != 1U) {
         lhdc_move_encoder_task(1U, 6U);
     }
@@ -359,6 +361,12 @@ void codec_lhdc_tick(void){
     if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
     const bool ok = (handleLHDC != NULL) &&
                     (lhdcv5BT_set_bitrate(handleLHDC, rate_idx) == LHDC_FRET_SUCCESS);
+    if (ok) {
+        uint32_t kbps = 0U;
+        if (lhdcv5BT_get_bitrate(handleLHDC, &kbps) == LHDC_FRET_SUCCESS) {
+            s_live_kbps = (int)kbps;
+        }
+    }
     if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
     if (ok) {
         /* 包型必须随码率/采样率一起切换（44.1k/1000 例外走 3-DH5）。 */
@@ -726,8 +734,9 @@ void codec_lhdc_on_media_open(void)
         xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
     }
     if (handleLHDC != NULL) {
-        int payload = avdtp_max_media_payload_size(media_tracker.avdtp_cid,
-                                                   media_tracker.local_seid);
+        const int raw_payload = avdtp_max_media_payload_size(media_tracker.avdtp_cid,
+                                                             media_tracker.local_seid);
+        int payload = raw_payload;
         if (payload < 64 || payload > 1024) {
             payload = 660;
         }
@@ -739,6 +748,11 @@ void codec_lhdc_on_media_open(void)
                 ULOG_ERR("LHDC: negotiated payload %d B too small for encoder MTU\n", payload);
             }
         }
+        audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x0005U,
+                        (uint32_t)((raw_payload < 0) ? 0xFFFFFFFFU : (uint32_t)raw_payload),
+                        mtu);
+        ULOG_LITE("LHDC: media payload raw=%d used=%d encoder_mtu=%lu\n",
+                  raw_payload, payload, (unsigned long)mtu);
         if (mtu != LHDC_MTU_FOR_PACKING) {
             const int32_t rc = lhdcv5BT_init_encoder(
                 handleLHDC, lhdc_rate_hz,
@@ -746,6 +760,10 @@ void codec_lhdc_on_media_open(void)
                 lhdc_bitrate_index_for(lhdc_rate_hz), mtu,
                 LHDC_ENC_INTERVAL_10MS, 0);
             if (rc == LHDC_FRET_SUCCESS) {
+                uint32_t kbps = 0U;
+                if (lhdcv5BT_get_bitrate(handleLHDC, &kbps) == LHDC_FRET_SUCCESS) {
+                    s_live_kbps = (int)kbps;
+                }
                 ULOG_LITE("LHDC: media MTU known — packing for %d B payload (encoder mtu %lu)\n",
                           payload, (unsigned long)mtu);
             } else {
@@ -773,17 +791,26 @@ static void lhdc_encoder_task(void *arg)
         /* 只在 A2DP 真正 STREAMING 时编码。SUSPEND/暂停期间继续编码会把
            旧 PCM 灌满包队列，恢复时集中爆发，CPU1 瞬间打满并卡一下。 */
         if (!s_enc_active || handleLHDC == NULL || !check_is_streaming()) {
-            /* 2 ms 兜底；slot 提交/finish 会提前通知。 */
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+            /* 10 ms 兜底；slot 提交/stream 恢复会提前通知，避免暂停态 500 Hz 轮询。 */
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
             continue;
         }
         if (s_pkt_count >= LHDC_PKT_QUEUE) {
             s_enc_waiting_space = true;
+            static uint32_t s_last_pktq_trace_ms;
+            const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+            if (now_ms - s_last_pktq_trace_ms >= 500U) {
+                s_last_pktq_trace_ms = now_ms;
+                audio_trace_add(AUDIO_TRACE_PKTQ_FULL, (uint16_t)s_pkt_count,
+                                audio_slot_ready_count(), 0U);
+            }
             if (s_pkt_count < LHDC_PKT_QUEUE) {
                 s_enc_waiting_space = false;
                 continue;
             }
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
+            /* 等待发送侧 pop 包后立刻 notify；10 ms 兜底避免 1 kHz 轮询
+               在 CPU1 上与 BTstack/Controller 争用调度。 */
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
             s_enc_waiting_space = false;
             continue;
         }
@@ -798,7 +825,7 @@ static void lhdc_encoder_task(void *arg)
         if (s_lhdc_lock != NULL) xSemaphoreTake(s_lhdc_lock, portMAX_DELAY);
         if (!s_enc_active || handleLHDC == NULL || !check_is_streaming()) {
             if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
             continue;
         }
         /* 运行中改码率：只有拥有 handle 的任务可以动 encoder。 */
@@ -807,6 +834,10 @@ static void lhdc_encoder_task(void *arg)
             const uint8_t rate_idx = lhdc_bitrate_index_for(lhdc_rate_hz);
             rc = lhdcv5BT_set_bitrate(handleLHDC, rate_idx);
             if (rc == LHDC_FRET_SUCCESS) {
+                uint32_t kbps = 0U;
+                if (lhdcv5BT_get_bitrate(handleLHDC, &kbps) == LHDC_FRET_SUCCESS) {
+                    s_live_kbps = (int)kbps;
+                }
                 /* 包型随码率/采样率切换；必须在释放锁后调用，避免
                    a2dp_source_force_lhdc_packet_type() 再取同一把锁死锁。 */
                 apply_pkt_type = true;
@@ -819,7 +850,8 @@ static void lhdc_encoder_task(void *arg)
             if (apply_pkt_type) {
                 a2dp_source_force_lhdc_packet_type();
             }
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
+            /* slot 提交由 codec_lhdc_wake_encoder() 立即唤醒；10 ms 仅兜底。 */
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
             continue;
         }
         /* Use the handle/format protected by the same lock as configuration. */
@@ -887,7 +919,7 @@ static void lhdc_encoder_task(void *arg)
 
         if (rc != LHDC_FRET_SUCCESS) {
             /* 编码失败时立即 continue 会在高负载下把 CPU1 打满并饿死
-               HCI/BTstack。限速记录并让出 1 tick。 */
+               BTstack/HCI。限速记录并让出 1 tick。 */
             static uint32_t s_encode_errors;
             if ((s_encode_errors++ & 0x3FU) == 0U) {
                 ULOG_LITE("LHDC encode error %ld (rate=%lu %u-bit)\n",
@@ -988,6 +1020,7 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
     lhdc_frame_samples = block;
     uint32_t kbps = 0;
     (void)lhdcv5BT_get_bitrate(handleLHDC, &kbps);
+    s_live_kbps = (int)kbps;
     if (s_lhdc_lock != NULL) {
         xSemaphoreGive(s_lhdc_lock);
     }
@@ -1013,8 +1046,8 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
     lhdc_pkt_reset(true);
     s_enc_waiting_space = false;
 
-    /* 全部 LHDC 编码任务（含 96k/24 900/1000）与 Controller、BTstack
-       同在 CPU1（优先级 6）；CPU0 只留给 USB/控制台，减少跨核抢占。 */
+    /* 统一双核基线：LHDC 编码任务放 CPU1（优先级 6），与 Controller/
+       BTstack 同核；CPU0 只跑 USB/控制台/设置/状态灯。 */
     const uint8_t want_core = 1U;
     const UBaseType_t want_prio = 6U;
     if (!lhdc_enc_task_start(want_prio, want_core)) {
@@ -1108,6 +1141,7 @@ static void lhdc_release(void){
         lhdcv5BT_free_handle(handleLHDC);
         handleLHDC = NULL;
     }
+    s_live_kbps = 0;
     if (s_lhdc_lock != NULL) {
         xSemaphoreGive(s_lhdc_lock);
     }
@@ -1130,18 +1164,9 @@ void codec_lhdc_get_encode_stats(uint32_t *calls, uint32_t *avg_us,
 }
 
 int codec_lhdc_live_kbps(void){
-    SemaphoreHandle_t lock = s_lhdc_lock;
-    if (lock != NULL) xSemaphoreTake(lock, portMAX_DELAY);
-    int result = 0;
-    if (handleLHDC != NULL) {
-        uint32_t kbps = 0;
-        const int32_t rc = lhdcv5BT_get_bitrate(handleLHDC, &kbps);
-        if (rc == LHDC_FRET_SUCCESS) {
-            result = (int)kbps;
-        }
-    }
-    if (lock != NULL) xSemaphoreGive(lock);
-    return result;
+    /* 读路径（BTstack 包型选择/console status）不能取 s_lhdc_lock：
+       encoder 编码期间持锁可达数毫秒，会阻塞 BTstack 发送。 */
+    return s_live_kbps;
 }
 
 /* ---- streaming ---------------------------------------------------------- */
@@ -1205,6 +1230,10 @@ void codec_lhdc_resync_now(void)
     s_pkt_tail  = 0U;
     s_pkt_count = 0U;
     taskEXIT_CRITICAL(&s_pkt_mux);
+    if (s_enc_waiting_space) {
+        s_enc_waiting_space = false;
+        codec_lhdc_wake_encoder();
+    }
 
     s_send_retries = 0U;
     s_send_retry_pending = false;

@@ -43,6 +43,7 @@ typedef enum
     AUDIO_TRACE_RESUME_ATTEMPT,
     AUDIO_TRACE_MARK,
     AUDIO_TRACE_HEARTBEAT,
+    AUDIO_TRACE_PKT_TYPE,
     AUDIO_TRACE_EVENT_MAX
 } audio_trace_event_t;
 

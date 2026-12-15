@@ -35,22 +35,27 @@ pub enum Error {
 pub type Result<T> = core::result::Result<T, Error>;
 
 impl<'a> BitOutputter<'a> {
+    #[link_section = ".iram1.lhdc"]
     pub fn zero_pad(&mut self) -> Result<()> {
         if self.enc_r_num & 7 != 0 {
             self.write_bits(0, 8)?;
         }
         Ok(())
     }
+    #[link_section = ".iram1.lhdc"]
     fn push(&mut self, val: u32) {
         self.out[self.write_head] = val;
         self.write_head += 1;
     }
+    #[link_section = ".iram1.lhdc"]
     fn full(&self) -> bool {
         self.write_head >= self.out.len()
     }
+    #[link_section = ".iram1.lhdc"]
     pub fn new(out: &'a mut [u32]) -> Self {
         Self { out, write_head: 0, enc_r_d32_l: 0, enc_r_num: 0 }
     }
+    #[link_section = ".iram1.lhdc"]
     pub fn write_bits(&mut self, mut data: u32, bit_len: u32) -> Result<()> {
         if bit_len > 32 {
             return Err(Error::TooManyBits);
@@ -91,6 +96,7 @@ impl<'a> BitOutputter<'a> {
         Ok(())
     }
 
+    #[link_section = ".iram1.lhdc"]
     pub fn write_bytes(&mut self, data: &[u8]) -> Result<()> {
         let mut i: usize = 0;
         // If we still have data stored internally, feed byte by byte until it can be flushed as a
@@ -117,6 +123,7 @@ impl<'a> BitOutputter<'a> {
         }
         Ok(())
     }
+    #[link_section = ".iram1.lhdc"]
     pub fn clear(&mut self) -> Result<usize> {
         let umem8 = self.out[self.write_head..].as_mut_bytes();
         let mut tmp_bits = 0;

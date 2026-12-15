@@ -3,8 +3,8 @@
  * @brief S31 A2DP Source 引擎
  *
  * 负责 PCM slot、发送泵、AVDTP 协商、codec registry、四槽位和 AVRCP。
- * Controller、BTstack 和全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC，含
- * LHDC 96k 所有码率）都在 CPU1；USB、控制台、设置和 LED 在 CPU0。
+ * Controller、BTstack、全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC）与硬件 ASRC
+ * 在 CPU1；USB、控制台、设置和 LED 在 CPU0。
  */
 
 #include "btstack_config.h"
@@ -45,6 +45,7 @@
 #include "service/settings/settings.h"
 #include "service/settings/tx_power.h"
 #include "service/mode/bt_core_mode.h"
+#include "usbpods_asrc.h"
 
 /* ==================== 全局状态（a2dp_engine.h 约定） ==================== */
 
@@ -232,6 +233,7 @@ static uint8_t                s_slot_reconnect_attempts;
 static uint8_t                s_slot_wait_retries;
 static btstack_timer_source_t s_slot_timer;
 static btstack_timer_source_t s_pair_timer;
+static btstack_timer_source_t s_pair_retry_timer;
 static btstack_timer_source_t s_rate_resync_timer;
 static btstack_timer_source_t s_usb_stop_timer;
 static btstack_timer_source_t s_pkt_type_timer;
@@ -239,8 +241,100 @@ static void pkt_type_timer_handler(btstack_timer_source_t *ts);
 static bool                   s_rate_resync_active;
 static void slot_connect_handler(btstack_timer_source_t *ts);
 static void pair_connect_handler(btstack_timer_source_t *ts);
+static void pair_retry_handler(btstack_timer_source_t *ts);
 static void pair_timeout_handler(btstack_timer_source_t *ts);
 static void rate_resync_handler(btstack_timer_source_t *ts);
+static void start_retry_handler(btstack_timer_source_t *ts);
+
+/* 取消所有属于当前链路的一次性定时器/标志。新链路建立、旧链路释放
+   或主动断开时调用，避免旧媒体 reopen/rate resync/USB stop 等回调在
+   新连接上误触发。槽位/配对/开机重连定时器不在此列。 */
+static void cancel_link_timers(void)
+{
+    btstack_run_loop_remove_timer(&s_media_reopen_timer);
+    btstack_run_loop_remove_timer(&s_rate_resync_timer);
+    btstack_run_loop_remove_timer(&s_usb_stop_timer);
+    btstack_run_loop_remove_timer(&s_avdtp_retry_timer);
+    btstack_run_loop_remove_timer(&s_avrcp_retry_timer);
+    btstack_run_loop_remove_timer(&s_avrcp_delay_timer);
+    btstack_run_loop_remove_timer(&s_enc_probe_timer);
+    btstack_run_loop_remove_timer(&s_open_retry_timer);
+    btstack_run_loop_remove_timer(&s_start_retry_timer);
+    btstack_run_loop_remove_timer(&s_media_open_timer);
+    btstack_run_loop_remove_timer(&s_pkt_type_timer);
+    btstack_run_loop_remove_timer(&s_acl_settle_timer);
+    s_rate_resync_active = false;
+    s_media_open_pending = false;
+    s_avdtp_retry_sent   = false;
+    s_avrcp_pending      = false;
+}
+
+/* 主动断链/重拨/切槽前立即停泵并清空预编码包和 PCM slot，防止 tear
+   down 期间 USB 继续生产、编码器填满包队列、slot 池持续丢样。 */
+static void audio_link_quiesce(const char *reason)
+{
+    const bool was_streaming = s_streaming;
+    cancel_link_timers();
+    audio_pump_stop();
+    usbpods_asrc_flush();
+    if (was_streaming)
+    {
+        ULOG_LITE("A2DP: quiesce (%s)\n", reason);
+    }
+    const codec_ops_t *ops = codec_by_id(cur_codec);
+    if (ops != NULL && ops->flush != NULL)
+    {
+        ops->flush();
+    }
+    audio_slot_request_flush(false);
+    s_stream_start_pending = false;
+}
+
+static uint8_t s_start_cmd_retries;
+
+/* 统一发起 AVDTP START：记录返回值并处理立即错误。失败时不留下
+   s_stream_start_pending=true 卡住后续 wake 重试（旧逻辑会等 3 s 超时
+   再加 2 s 冷却）。 */
+static int request_stream_start(const char *why)
+{
+    const uint32_t now = btstack_run_loop_get_time_ms();
+    if (!s_connected || s_streaming || media_tracker.avdtp_cid == 0U ||
+        media_tracker.local_seid == 0U)
+    {
+        s_last_start_attempt_ms = now;
+        return -1;
+    }
+    if (s_stream_start_pending)
+    {
+        return 0;   /* START 请求已在途，避免重复发起 */
+    }
+    s_last_start_attempt_ms = now;
+    const int rc = avdtp_source_start_stream(media_tracker.avdtp_cid,
+                                             media_tracker.local_seid);
+    audio_trace_add(AUDIO_TRACE_AVDTP_START, cur_codec,
+                    (uint32_t)(rc & 0xFFFF), (uint32_t)(now & 0xFFFF));
+    if (rc == 0)
+    {
+        s_stream_start_pending = true;
+        s_start_cmd_retries = 0U;
+        btstack_run_loop_remove_timer(&s_start_retry_timer);
+    }
+    else
+    {
+        s_stream_start_pending = false;
+        ULOG_LITE("A2DP: start request failed rc=%d (%s)\n", rc, why);
+        if (s_start_cmd_retries < 5U)
+        {
+            ++s_start_cmd_retries;
+            btstack_run_loop_remove_timer(&s_start_retry_timer);
+            btstack_run_loop_set_timer_handler(&s_start_retry_timer,
+                                               start_retry_handler);
+            btstack_run_loop_set_timer(&s_start_retry_timer, 300);
+            btstack_run_loop_add_timer(&s_start_retry_timer);
+        }
+    }
+    return rc;
+}
 
 static const char *codec_label(uint8_t id)
 {
@@ -257,6 +351,14 @@ static const char *codec_label(uint8_t id)
 
 void emit_state(const char *state)
 {
+    /* 防御：仍有 ACL/编码状态时不能对外报 idle（旧路径可能在切槽/forget
+       等竞态里误报，导致 WebUI/TUI 显示“空闲 槽位 N 编码”）。 */
+    if (strcmp(state, "idle") == 0 && s_con_handle != 0U)
+    {
+        ULOG_LITE("emit_state: suppress idle while handle 0x%04x active\n",
+                  (unsigned)s_con_handle);
+        state = s_streaming ? "connected" : "connecting";
+    }
     char mac[18];
     if (s_con_handle != 0U)
     {
@@ -311,6 +413,7 @@ static uint32_t s_rs_phase;       /* Q16，当前输出在 prev..cur 内的位�
 static uint32_t s_rs_step;        /* Q16，每个输出前进的输入帧数 */
 static uint32_t s_rs_in_rate;
 static uint32_t s_rs_out_rate;
+static bool     s_hw_asrc_active;
 
 static void usb_rs_reset(uint32_t in_rate, uint32_t out_rate)
 {
@@ -334,8 +437,30 @@ static void usb_push_s16_resampled(const int16_t *pcm, size_t frames,
     const uint32_t out_rate = (uint32_t)s_current_sample_rate;
     if (out_rate == 0U || usb_rate == 0U || usb_rate == out_rate)
     {
+        if (s_hw_asrc_active)
+        {
+            usbpods_asrc_flush();
+            s_hw_asrc_active = false;
+        }
         audio_slot_push_samples(pcm, (uint16_t)(frames > 0xFFFFU ? 0xFFFFU : frames));
         return;
+    }
+    /* S31 ASRC 硬件：只支持 8/16/24/32/44.1/48k、16-bit、双声道。
+       44.1/48k 及 16/32k 的组合走硬件；88.2/96k 仍由下方线性插值兜底。 */
+    if (usbpods_asrc_supported(usb_rate, out_rate))
+    {
+        if (!s_hw_asrc_active)
+        {
+            usbpods_asrc_flush();
+            s_hw_asrc_active = true;
+        }
+        usbpods_asrc_push_s16(pcm, frames, usb_rate, out_rate);
+        return;
+    }
+    if (s_hw_asrc_active)
+    {
+        usbpods_asrc_flush();
+        s_hw_asrc_active = false;
     }
     if (s_rs_in_rate != usb_rate || s_rs_out_rate != out_rate)
     {
@@ -834,6 +959,13 @@ void avdtp_source_establish_stream(void)
 void a2dp_source_connect_addr(const uint8_t mac[6])
 {
     if (!bt_on_main_thread()) { (void)bt_post_mac(BT_CMD_CONNECT_ADDR, mac); return; }
+    if (s_con_handle != 0U)
+    {
+        /* 仍有活动 ACL：不能覆盖 s_peer_addr/media_tracker，否则旧链路
+           的断开/重连事件会串到新目标上。先显式断开再重拨。 */
+        ULOG_LITE("connect_addr ignored: ACL 0x%04x active\n", s_con_handle);
+        return;
+    }
     if (s_connect_pending)
     {
         /* 已有 Create Connection 在途：等 Connection Complete 释放
@@ -891,7 +1023,10 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
         else
         {
             ULOG_LITE("create_connection rejected (%d), idle\n", st);
-            emit_state("idle");
+            if (s_con_handle == 0U)
+            {
+                emit_state("idle");
+            }
         }
     }
 }
@@ -946,7 +1081,7 @@ bool a2dp_source_set_lhdc_bitrate(uint16_t kbps)
     settings()->lhdc_rate = rate;
     settings_mark_dirty();
     settings_unlock();
-    codec_lhdc_request_rate(2U);   /* apply live on the next encoder tick */
+    codec_lhdc_request_rate(rate == 0U ? 4U : rate);   /* apply live on the next encoder tick */
     return true;
 }
 
@@ -1004,6 +1139,10 @@ void start_led_blink(void)
 static void boot_connect_handler(btstack_timer_source_t *ts)
 {
     (void)ts;
+    if (!s_boot_retry_active || s_con_handle != 0U || s_connect_pending)
+    {
+        return;
+    }
     if (s_boot_retries >= 6U)
     {
         /* 用户要求：开机只自动连上次槽位；失败就停，不擅自连别的耳机。 */
@@ -1044,10 +1183,12 @@ static void avrcp_retry_handler(btstack_timer_source_t *ts)
     btstack_run_loop_add_timer(ts);
 }
 
-/* HCI 包型参数的 EDR 位是反码：a2dp_source_force_3dh5() 发送的
-   0x2000 实际是“禁用 3-DH5、允许 2-DH5”。实测 LHDC >=900 用这个
-   2-DH5 模式最稳（π/4-DQPSK 比 8DPSK 更抗干扰）；0x1000（实际
-   3-DH5）和 0x3000 都更差。函数/日志名保留历史含义，行为不变。 */
+/* HCI 包型参数中 BR 位是“允许位”，EDR 位是“禁止位”（NO_2_DHx 等）：
+   合法掩码必须至少保留一个 BR 位（这里只保留 DM1 作为占位，媒体包远大于
+   17B 不会走它）。LHDC >=900 只允许 2-DH5：0x230E；历史代码的 0x2000
+   BR 位全 0 属于非法掩码，控制器以 0x1A Unsupported Remote Feature 拒绝。
+   函数/日志名保留历史含义（force_3dh5 实际选 2-DH5，force_2dh5 实际选
+   3-DH5）。 */
 static bool lhdc_use_3dh5(void)
 {
     const int kbps = codec_lhdc_live_kbps();
@@ -1067,6 +1208,9 @@ static bool lhdc_use_3dh5(void)
    内部会通过 bt_post_simple 回到主线程。 */
 void a2dp_source_force_lhdc_packet_type(void)
 {
+    audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x0001U,
+                    (uint32_t)codec_lhdc_live_kbps(),
+                    (uint32_t)get_current_sample_rate());
     if (lhdc_use_3dh5()) {
         a2dp_source_force_3dh5();
     } else {
@@ -1121,13 +1265,12 @@ static void usb_wake_poll_handler(btstack_timer_source_t *ts)
         s_last_usb_pcm_ms != 0U &&
         (uint32_t)(now - s_last_usb_pcm_ms) < 500U &&
         !s_stream_start_pending && media_tracker.avdtp_cid != 0U &&
+        media_tracker.local_seid != 0U &&
         (s_last_start_attempt_ms == 0U || (now - s_last_start_attempt_ms) > 2000U))
     {
-        s_last_start_attempt_ms  = now;
-        s_stream_start_pending   = true;
         ULOG_LITE("A2DP: wake poll -> start stream\n");
         emit_event("EVT A2DP wake-start");
-        avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+        (void)request_stream_start("wake");
     }
     btstack_run_loop_set_timer(ts, 200);
     btstack_run_loop_add_timer(ts);
@@ -1154,6 +1297,7 @@ static void open_retry_handler(btstack_timer_source_t *ts)
         s_pending_slot = slot;
     }
     s_user_disconnect = false;
+    audio_link_quiesce("open-retry");
     gap_disconnect(s_con_handle);
 }
 
@@ -1162,16 +1306,15 @@ static void open_retry_handler(btstack_timer_source_t *ts)
 static void start_retry_handler(btstack_timer_source_t *ts)
 {
     (void)ts;
-    if (!s_connected || s_streaming || media_tracker.avdtp_cid == 0U ||
+    if (!s_connected || s_streaming || s_stream_start_pending ||
+        media_tracker.avdtp_cid == 0U || media_tracker.local_seid == 0U ||
         !usb_audio_is_streaming())
     {
         return;
     }
     ULOG_LITE("A2DP: retry start (%u/3)\n", (unsigned)s_start_reject_retries);
     emit_event("EVT A2DP start-retry %u", (unsigned)s_start_reject_retries);
-    s_last_start_attempt_ms = btstack_run_loop_get_time_ms();
-    s_stream_start_pending  = true;
-    avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+    (void)request_stream_start("retry");
 }
 
 /* 媒体通道被对端 CLOSE/ABORT 后，BTstack 会先把 configuration_state 置回
@@ -1200,6 +1343,7 @@ static void redial_current_slot(void)
     s_user_disconnect = false;
     if (s_con_handle != 0U)
     {
+        audio_link_quiesce("redial");
         gap_disconnect(s_con_handle);
     }
 }
@@ -1363,6 +1507,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 ULOG_LITE("AVDTP signaling failed: status %u, retrying scan\n", cs);
                 if (s_con_handle != 0U)
                 {
+                    audio_link_quiesce("signaling-connect-fail");
                     gap_disconnect(s_con_handle);
                 }
                 gap_inquiry_start(10);
@@ -1387,8 +1532,9 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                重连计数要跨 AVDTP 连接保留，避免无限重拨。 */
             s_rejected_codec_mask   = 0U;
             s_start_reject_retries  = 0U;
-            btstack_run_loop_remove_timer(&s_open_retry_timer);
-            btstack_run_loop_remove_timer(&s_start_retry_timer);
+            s_start_cmd_retries     = 0U;
+            cancel_link_timers();
+            s_start_reject_retries  = 0U;
 #ifdef HAVE_LDAC
             /* 新链路：清掉上一副耳机留下的 LDAC capability 标记。 */
             codec_ldac_note_capability(false, 0U);
@@ -1718,9 +1864,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 
             ULOG_LITE("A2DP: media channel up, starting stream\n");
             emit_event("EVT A2DP media-up %s", codec_label(cur_codec));
-            s_stream_start_pending  = true;
-            s_last_start_attempt_ms = btstack_run_loop_get_time_ms();
-            avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+            (void)request_stream_start("media-up");
 
             s_avrcp_retries = 0U;
             btstack_run_loop_remove_timer(&s_avrcp_delay_timer);
@@ -1741,6 +1885,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 audio_trace_add(AUDIO_TRACE_AVDTP_START_OK, cur_codec, 0U, 0U);
                 s_stream_start_pending = false;
                 s_start_reject_retries = 0U;
+                s_start_cmd_retries    = 0U;
                 s_media_open_pending   = false;
                 s_media_open_failures  = 0U;
                 btstack_run_loop_remove_timer(&s_start_retry_timer);
@@ -1754,7 +1899,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #endif
                 /* 必须在 START 被接受后改包型；在 media-up 时发会被
                    控制器的 start 流程覆盖。MOONDROP LHDC 1000 最终用
-                   0x2000（实际 2-DH5）稳定；WF LDAC 990 用 0x1000
+                   0x230E（实际 2-DH5）稳定；WF LDAC 990 用 0x130E
                    （实际 3-DH5）。函数名是历史命名，位义见 HCI 反码注释。 */
                 if (cur_codec == CODEC_ID_LDAC)
                 {
@@ -1869,6 +2014,11 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 
         case AVDTP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
         {
+            if (!s_streaming || media_tracker.avdtp_cid == 0U ||
+                media_tracker.local_seid == 0U)
+            {
+                break;
+            }
             const codec_ops_t *ops = codec_by_id(cur_codec);
             if (ops != NULL && ops->send != NULL && media_tracker.codec_ready_to_send != 0U)
             {
@@ -1908,8 +2058,15 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                     if (media_tracker.codec_storage_count > 0U)
                     {
                         media_tracker.codec_ready_to_send = 1U;
-                        a2dp_source_stream_endpoint_request_can_send_now(
-                            media_tracker.avdtp_cid, media_tracker.local_seid);
+                        const uint8_t rc =
+                            a2dp_source_stream_endpoint_request_can_send_now(
+                                media_tracker.avdtp_cid, media_tracker.local_seid);
+                        if (rc != 0U)
+                        {
+                            media_tracker.codec_ready_to_send = 0U;
+                            audio_trace_add(AUDIO_TRACE_SEND_FAIL,
+                                            (uint16_t)(0x40U | cur_codec), rc, 0U);
+                        }
                     }
                 }
             }
@@ -1924,15 +2081,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             ULOG_LITE("A2DP: media connection released\n");
             emit_event("EVT A2DP media-released");
             audio_trace_add(AUDIO_TRACE_AVDTP_RELEASE, cur_codec, 0U, 0U);
-            audio_pump_stop();
-            s_stream_start_pending = false;
-            {
-                const codec_ops_t *ops = codec_by_id(cur_codec);
-                if (ops != NULL && ops->flush != NULL)
-                {
-                    ops->flush();
-                }
-            }
+            audio_link_quiesce("media-released");
             btstack_run_loop_remove_timer(&s_media_reopen_timer);
             btstack_run_loop_set_timer_handler(&s_media_reopen_timer,
                                                media_reopen_handler);
@@ -1946,7 +2095,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             ULOG_LITE("A2DP: signaling connection released\n");
             emit_event("EVT A2DP signaling-released");
             audio_trace_add(AUDIO_TRACE_AVDTP_RELEASE, 0xFFU, 0U, 0U);
-            audio_pump_stop();
+            audio_link_quiesce("signaling-released");
             {
                 const codec_ops_t *ops = codec_by_id(cur_codec);
                 if (ops != NULL && ops->release != NULL)
@@ -2261,11 +2410,12 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             const uint16_t new_handle =
                 hci_event_connection_complete_get_connection_handle(packet);
             const int new_slot = pair_slots_find_by_mac(addr);
+            const bool pairing_active = (s_pair_slot != 0U);
             const bool pair_match =
-                (s_pair_slot != 0U) && (memcmp(addr, s_pair_mac, 6U) == 0);
+                pairing_active && (memcmp(addr, s_pair_mac, 6U) == 0);
             const bool wanted =
                 pair_match ||
-                (!s_user_disconnect &&
+                (!pairing_active && !s_user_disconnect &&
                  (s_pending_slot != 0U
                       ? (new_slot == (int)s_pending_slot)
                       : (new_slot > 0 &&
@@ -2280,12 +2430,26 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 ULOG_LITE("reject unsolicited ACL from %s (slot %d, cur %u)\n",
                        bd_addr_to_str(addr), new_slot, (unsigned)pair_slots_cur());
                 btstack_run_loop_remove_timer(&s_slot_timer);
+                if (pairing_active)
+                {
+                    /* 配对目标仍等待：拒绝这个非目标 ACL，等断开完成后
+                       按 pair_connect_handler 重拨 s_pair_mac。 */
+                    s_pair_wait_disconnect = true;
+                    btstack_run_loop_remove_timer(&s_pair_retry_timer);
+                    if (s_con_handle != 0U && s_con_handle != new_handle)
+                    {
+                        gap_disconnect(s_con_handle);
+                    }
+                }
                 gap_disconnect(new_handle);
                 break;
             }
-            /* 目标已连上：取消任何等待中的槽位定时器，避免它把刚建立
-               的连接当成“旧链路”断开。 */
+            /* 目标已连上：取消等待中的槽位/开机定时器和旧链路残留一次性
+               定时器，避免误断开或污染新连接。 */
             btstack_run_loop_remove_timer(&s_slot_timer);
+            btstack_run_loop_remove_timer(&s_boot_timer);
+            s_boot_retry_active = false;
+            cancel_link_timers();
             if (s_con_handle != 0U && s_con_handle != new_handle)
             {
                 ULOG_LITE("ACL switch: drop old 0x%04x, accept 0x%04x\n",
@@ -2294,7 +2458,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                    s_con_handle 已更新成新句柄的“过期事件”保护忽略，
                    所以必须在这里释放旧编码：否则它的编码任务会继续
                    跑在共享 PCM slot/FDK 句柄上，和新链路的编码打架。 */
-                audio_pump_stop();
+                audio_link_quiesce("acl-switch");
                 {
                     const codec_ops_t *ops = codec_by_id(cur_codec);
                     if (ops != NULL && ops->release != NULL)
@@ -2305,7 +2469,6 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 }
                 usb_audio_clear_request();
                 audio_slot_request_flush(false);
-                s_stream_start_pending = false;
                 s_connected            = false;
                 media_tracker.avdtp_cid = 0U;
                 media_tracker.avrcp_cid = 0U;
@@ -2414,6 +2577,11 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                     }
                 }
             }
+            else if (opcode == HCI_OPCODE_HCI_CHANGE_CONNECTION_PACKET_TYPE)
+            {
+                audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x0002U,
+                                hci_event_command_status_get_status(packet), 0U);
+            }
             else if (opcode == HCI_OPCODE_HCI_SET_CONNECTION_ENCRYPTION)
             {
                 const uint8_t status = hci_event_command_status_get_status(packet);
@@ -2500,6 +2668,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 }
                 if (s_con_handle != 0U)
                 {
+                    audio_link_quiesce("auth-fail");
                     gap_disconnect(s_con_handle);
                 }
                 else
@@ -2537,6 +2706,9 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             break;
 
         case HCI_EVENT_CONNECTION_PACKET_TYPE_CHANGED:
+            audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x0003U,
+                            hci_event_connection_packet_type_changed_get_packet_types(packet),
+                            hci_event_connection_packet_type_changed_get_status(packet));
             ULOG_LITE("packet type: handle=0x%04x types=0x%04x status=%u\n",
                    hci_event_connection_packet_type_changed_get_handle(packet),
                    hci_event_connection_packet_type_changed_get_packet_types(packet),
@@ -2558,15 +2730,11 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 ULOG_LITE("ignore stale ACL disconnect 0x%04x\n", disc_handle);
                 break;
             }
-            btstack_run_loop_remove_timer(&s_acl_settle_timer);
-            btstack_run_loop_remove_timer(&s_pkt_type_timer);
-            btstack_run_loop_remove_timer(&s_open_retry_timer);
-            btstack_run_loop_remove_timer(&s_start_retry_timer);
-            btstack_run_loop_remove_timer(&s_media_open_timer);
-            s_media_open_pending = false;
+            cancel_link_timers();
             s_rejected_codec_mask  = 0U;
             s_start_reject_retries = 0U;
-            audio_pump_stop();
+            s_start_cmd_retries    = 0U;
+            audio_link_quiesce("acl-disconnect");
             {
                 const codec_ops_t *ops = codec_by_id(cur_codec);
                 if (ops != NULL && ops->release != NULL)
@@ -2843,7 +3011,7 @@ void a2dp_source_on_aap_wake(void)
 {
     if (s_connected && !s_streaming)
     {
-        avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+        (void)request_stream_start("aap-wake");
     }
 }
 
@@ -2860,6 +3028,14 @@ void a2dp_source_note_send(uint8_t rc)
     else
     {
         ++src_send_fails;
+        static uint32_t s_last_fail_trace_ms;
+        const uint32_t now_ms = btstack_run_loop_get_time_ms();
+        if (now_ms - s_last_fail_trace_ms >= 200U)
+        {
+            s_last_fail_trace_ms = now_ms;
+            audio_trace_add(AUDIO_TRACE_SEND_FAIL, (uint16_t)cur_codec,
+                            rc, src_send_fails);
+        }
     }
 }
 
@@ -2878,6 +3054,7 @@ void avdtp_disconnect_and_scan(void)
 {
     if (s_con_handle != 0U)
     {
+        audio_link_quiesce("disconnect-scan");
         gap_disconnect(s_con_handle);
     }
     gap_start_scanning();
@@ -2913,6 +3090,7 @@ void avdtp_disconnect_keep_pairing(void)
 {
     if (s_con_handle != 0U)
     {
+        audio_link_quiesce("disconnect");
         gap_disconnect(s_con_handle);
     }
 }
@@ -2984,8 +3162,12 @@ void a2dp_source_scan_manual(void)
     s_boot_retry_active = false;
     s_boot_retries      = 0U;
     s_pending_slot      = 0U;
+    s_pair_slot         = 0U;
+    s_pair_wait_disconnect = false;
     btstack_run_loop_remove_timer(&s_boot_timer);
     btstack_run_loop_remove_timer(&s_slot_timer);
+    btstack_run_loop_remove_timer(&s_pair_timer);
+    btstack_run_loop_remove_timer(&s_pair_retry_timer);
 
     s_manual_scan     = true;
     s_scan_peer_valid = false;
@@ -3007,6 +3189,7 @@ static void slot_connect_handler(btstack_timer_source_t *ts)
         if (s_slot_wait_retries < 6U)
         {
             ++s_slot_wait_retries;
+            audio_link_quiesce("slot-connect");
             gap_disconnect(s_con_handle);
             btstack_run_loop_set_timer_handler(&s_slot_timer, slot_connect_handler);
             btstack_run_loop_set_timer(&s_slot_timer, 500);
@@ -3016,7 +3199,10 @@ static void slot_connect_handler(btstack_timer_source_t *ts)
         {
             s_slot_wait_retries = 0U;
             s_pending_slot      = 0U;
-            emit_state("idle");
+            if (s_con_handle == 0U)
+            {
+                emit_state("idle");
+            }
         }
         return;
     }
@@ -3056,6 +3242,35 @@ static void pair_connect_handler(btstack_timer_source_t *ts)
     a2dp_source_connect_addr(s_pair_mac);
 }
 
+static void pair_retry_handler(btstack_timer_source_t *ts)
+{
+    (void)ts;
+    if (s_pair_slot == 0U || s_pair_wait_disconnect)
+    {
+        return;
+    }
+    if (s_con_handle != 0U)
+    {
+        /* 已有 ACL：若是目标耳机则等配对流程继续；否则断开非目标 ACL，
+           待 DISCONNECTION_COMPLETE 重拨目标。 */
+        if (memcmp(s_peer_addr, s_pair_mac, 6U) != 0)
+        {
+            s_pair_wait_disconnect = true;
+            gap_disconnect(s_con_handle);
+        }
+        return;
+    }
+    if (s_connect_pending)
+    {
+        btstack_run_loop_remove_timer(&s_pair_retry_timer);
+        btstack_run_loop_set_timer_handler(&s_pair_retry_timer, pair_retry_handler);
+        btstack_run_loop_set_timer(&s_pair_retry_timer, 200);
+        btstack_run_loop_add_timer(&s_pair_retry_timer);
+        return;
+    }
+    a2dp_source_connect_addr(s_pair_mac);
+}
+
 static void pair_timeout_handler(btstack_timer_source_t *ts)
 {
     (void)ts;
@@ -3064,6 +3279,7 @@ static void pair_timeout_handler(btstack_timer_source_t *ts)
         emit_event("EVT PAIR %u err", (unsigned)s_pair_slot);
         s_pair_slot            = 0U;
         s_pair_wait_disconnect = false;
+        btstack_run_loop_remove_timer(&s_pair_retry_timer);
     }
 }
 
@@ -3078,7 +3294,10 @@ void a2dp_source_connect_slot(uint8_t slot)
     pair_slot_t ps;
     if (!pair_slots_get(slot, &ps))
     {
-        emit_state("idle");
+        if (s_con_handle == 0U)
+        {
+            emit_state("idle");
+        }
         return;
     }
 
@@ -3104,6 +3323,7 @@ void a2dp_source_connect_slot(uint8_t slot)
     s_boot_retries            = 0U;
     btstack_run_loop_remove_timer(&s_boot_timer);
     btstack_run_loop_remove_timer(&s_pair_timer);
+    audio_link_quiesce("connect-slot");
 
     if (s_con_handle != 0U)
     {
@@ -3156,6 +3376,8 @@ void a2dp_source_pair_slot(uint8_t slot, const uint8_t mac[6])
     s_boot_retries            = 0U;
     btstack_run_loop_remove_timer(&s_boot_timer);
 
+    audio_link_quiesce("pair-slot");
+    btstack_run_loop_remove_timer(&s_pair_retry_timer);
     btstack_run_loop_remove_timer(&s_pair_timer);
     btstack_run_loop_set_timer_handler(&s_pair_timer, pair_timeout_handler);
     btstack_run_loop_set_timer(&s_pair_timer, 15000);
@@ -3167,6 +3389,18 @@ void a2dp_source_pair_slot(uint8_t slot, const uint8_t mac[6])
         /* 先断开旧耳机，断开事件里再连目标 MAC。 */
         s_pair_wait_disconnect = true;
         gap_disconnect(s_con_handle);
+        return;
+    }
+    if (s_connect_pending)
+    {
+        (void)hci_send_cmd(&hci_create_connection_cancel, s_peer_addr);
+        /* 旧目标的 Create Connection 仍在途，a2dp_source_connect_addr()
+           会因 s_connect_pending 直接返回；改为轮询等待旧尝试结束
+           （Connection Complete / Command Status 清标志）后再拨目标 MAC。 */
+        btstack_run_loop_remove_timer(&s_pair_retry_timer);
+        btstack_run_loop_set_timer_handler(&s_pair_retry_timer, pair_retry_handler);
+        btstack_run_loop_set_timer(&s_pair_retry_timer, 200);
+        btstack_run_loop_add_timer(&s_pair_retry_timer);
         return;
     }
     a2dp_source_connect_addr(mac);
@@ -3184,6 +3418,7 @@ void a2dp_source_forget_slot(uint8_t slot)
     if (s_con_handle != 0U && memcmp(s_peer_addr, ps.mac, 6U) == 0)
     {
         s_user_disconnect = true;
+        audio_link_quiesce("forget-slot");
         gap_disconnect(s_con_handle);
     }
     (void)pair_slots_clear(slot);
@@ -3194,7 +3429,10 @@ void a2dp_source_forget_slot(uint8_t slot)
         s_pair_slot = 0U;
         btstack_run_loop_remove_timer(&s_pair_timer);
     }
-    emit_state("idle");
+    if (s_con_handle == 0U)
+    {
+        emit_state("idle");
+    }
 }
 
 static void rate_resync_handler(btstack_timer_source_t *ts)
@@ -3226,6 +3464,7 @@ static void rate_resync_handler(btstack_timer_source_t *ts)
     btstack_run_loop_set_timer(&s_slot_timer, 3000);
     btstack_run_loop_add_timer(&s_slot_timer);
 
+    audio_link_quiesce("rate-resync");
     gap_disconnect(s_con_handle);
 }
 
@@ -3235,6 +3474,7 @@ static void usb_stream_stop_handler(btstack_timer_source_t *ts)
     s_last_usb_pcm_ms      = 0U;
     s_last_usb_pcm_ok_ms   = 0U;
     s_stream_start_pending = false;
+    usbpods_asrc_flush();
     audio_slot_request_flush(false);
 
     /* 主机暂停/关闭 alt 时保留 A2DP 流，只清空 PCM。部分耳机
@@ -3279,9 +3519,7 @@ void a2dp_usb_stream_start(void)
     {
         return;
     }
-    s_last_start_attempt_ms = btstack_run_loop_get_time_ms();
-    s_stream_start_pending  = true;
-    avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+    (void)request_stream_start("usb-start");
 }
 
 void usbpods_usb_stream_start(void)
@@ -3334,7 +3572,7 @@ void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
 }
 
 /* 控制台原始包型掩码入口。HCI 的 EDR 位是反码：LHDC >=900 代码用
-   0x2000（禁用 3-DH5，实际只留 2-DH5）；LDAC 990 用 0x1000（禁用
+   0x230E（合法掩码，实际只留 2-DH5）；LDAC 990 用 0x130E（仅 3-DH5，
    2-DH5，实际只留 3-DH5）。1000 kbps 单包约 647 B，默认包型在真实
    音乐下会退到 BR/低效包型，强制后恢复到 ~199 包/s、丢样接近 0。
    AAC/ELD/SBC 不强制。 */
@@ -3348,31 +3586,37 @@ void a2dp_source_console_pkt(uint16_t types)
     }
     if (s_con_handle != 0U)
     {
-        (void)hci_send_cmd(&hci_change_connection_packet_type, s_con_handle, types);
+        const int rc = hci_send_cmd(&hci_change_connection_packet_type, s_con_handle, types);
+        audio_trace_add(AUDIO_TRACE_PKT_TYPE, types, (uint32_t)rc, s_con_handle);
     }
 }
 
-/* 0x1000 在 HCI 反码语义下是“禁用 2-DH5”，即实际只允许 3-DH5。 */
+/* 合法 3-DH5-only 掩码：BR DM1 占位 + 禁用其余 EDR，仅留 3-DH5。 */
 void a2dp_source_force_2dh5(void)
 {
     if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_2DH5); return; }
     if (s_con_handle != 0U)
     {
+        /* 仅允许 3-DH5（EDR 3Mbps 5-slot）+ BR DM1 合法占位。 */
         const int rc = hci_send_cmd(&hci_change_connection_packet_type,
-                                    s_con_handle, 0x1000U);
+                                    s_con_handle, 0x130EU);
+        audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x130EU, (uint32_t)rc, s_con_handle);
         ULOG_LITE("force 2dh5: handle=0x%04x rc=%d\n",
                   (unsigned)s_con_handle, rc);
     }
 }
 
-/* 0x2000 在 HCI 反码语义下是“禁用 3-DH5”，即实际只允许 2-DH5。 */
+/* 合法 2-DH5-only 掩码：BR DM1 占位 + 禁用其余 EDR，仅留 2-DH5。 */
 void a2dp_source_force_3dh5(void)
 {
     if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_3DH5); return; }
     if (s_con_handle != 0U)
     {
+        /* 仅允许 2-DH5 + BR DM1 合法占位；避免控制器在链路变差时回退到
+           需要拆包的 2-DH3/BR 包型。 */
         const int rc = hci_send_cmd(&hci_change_connection_packet_type,
-                                    s_con_handle, 0x2000U);
+                                    s_con_handle, 0x230EU);
+        audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x230EU, (uint32_t)rc, s_con_handle);
         ULOG_LITE("force 3dh5: handle=0x%04x rc=%d\n",
                   (unsigned)s_con_handle, rc);
     }
@@ -3430,6 +3674,7 @@ void a2dp_source_user_disconnect(void)
 
     if (s_con_handle != 0U)
     {
+        audio_link_quiesce("user-disconnect");
         gap_disconnect(s_con_handle);
     }
     else

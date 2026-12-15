@@ -252,6 +252,11 @@ bool console_cmd_slots(const char *line)
             console_out("ERR mac\r\n");
             return true;
         }
+        if (a2dp_source_con_handle() != 0U)
+        {
+            console_out("ERR pair busy (disconnect first)\r\n");
+            return true;
+        }
         a2dp_source_connect_addr(mac);
         console_out("OK pair\r\n");
         return true;

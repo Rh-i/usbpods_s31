@@ -727,6 +727,7 @@ int32_t lhdcv5BT_get_block_Size(HANDLE_LHDC_BT handle, uint32_t* samples_per_fra
 //    LHDC_FRET_SUCCESS: succeed to encode pcm samples
 //    Other: fail to encode pcm samples
 //----------------------------------------------------------------
+__attribute__((section(".iram1.lhdc")))
 int32_t lhdcv5BT_encode(HANDLE_LHDC_BT handle, void* p_in_pcm, uint32_t pcm_bytes,
                         uint8_t* p_out_buf, uint32_t out_buf_bytes, uint32_t* p_out_bytes,
                         uint32_t* p_out_frames) {
