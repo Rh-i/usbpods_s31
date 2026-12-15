@@ -79,7 +79,7 @@ extern volatile uint8_t cur_codec;     /* CODEC_ID_*; 0 = none negotiated（ISR/
 
 /* LHDC 启动期一次性排空：只丢已编码包/PCM slot，保持 RTP 时间戳/序号。 */
 void codec_lhdc_resync_now(void);
-uint8_t codec_lhdc_pktq_depth(void);
+uint16_t codec_lhdc_pktq_depth(void);
 
 /* ---- audio slot queue (PCM staging, multicore-safe) --------------------- */
 bool     audio_slot_pop(uint8_t *slot_idx);

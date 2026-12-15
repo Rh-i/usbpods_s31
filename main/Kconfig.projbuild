@@ -29,6 +29,6 @@ menu "USBPods S31 Board"
         default 1000
         help
             Kept for compatibility with existing sdkconfig files. The current
-            status LED task always updates every 1 ms with a 3 s rainbow cycle.
+            status LED task always updates every 10 ms with a 3 s rainbow cycle.
 
 endmenu

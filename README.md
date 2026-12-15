@@ -35,7 +35,7 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
 - 16-bit 编码的采样率转换优先走 **ESP32-S31 硬件 ASRC**（`espressif/esp_asrc`，支持 8/16/24/32/44.1/48k ↔ 44.1/48k、16-bit 立体声；专用 `asrc` 任务在 CPU1，非阻塞环 + 失败自动回退软件重采样）；88.2/96k 主机采样率保留原 64 位线性插值回退。24-bit 主机 PCM 先截成 16-bit；24-bit 编码遇同采样率 16-bit 主机 PCM 时做 S16→S24 位深扩展兜底
 - 统一双核布局：Controller、BTstack、全部编码任务（含 LHDC）与硬件 ASRC 任务在 CPU1；USB、控制台、设置和 LED 在 CPU0
-- LHDC 最高 96k/24 支持 900/1000 kbps；全部编码任务仍在 CPU1，为降低 CPU1 干扰：LHDC 每帧热路径（编码/FFT/算术编码/环形缓冲等）全量放 `.iram1.lhdc`，编码任务改事件唤醒（10 ms 兜底）消除 1 kHz 轮询，发送队列扩为 64 包（PSRAM，约 320 ms 余量）；Rust workspace 上限收敛到 96k（编码器堆占用约从 111.5 KiB 降到 58.6 KiB，详见 review.md），大块上下文已 Box 到堆，btstack 保持 16 KiB 栈（句柄初始化主构造链栈帧约 6.6 KiB）
+- LHDC 最高 96k/24 支持 900/1000 kbps；全部编码任务仍在 CPU1，为降低 CPU1 干扰：LHDC 每帧热路径（编码/FFT/算术编码/环形缓冲等）全量放 `.iram1.lhdc`，编码任务改事件唤醒（10 ms 兜底）消除 1 kHz 轮询，发送队列扩为 128 包（PSRAM，约 640 ms 余量）；Rust workspace 上限收敛到 96k（编码器堆占用约从 111.5 KiB 降到 58.6 KiB，详见 review.md），大块上下文已 Box 到堆，btstack 保持 16 KiB 栈（句柄初始化主构造链栈帧约 6.6 KiB）
 - 内部 RAM 优化：PCM 槽位池由 64 KiB 静态数组改为按 codec 从内部 heap 动态分配（AAC-ELD 约 11.5 KiB、LHDC 最大 46,080 B，上限 64 KiB 仍归 AAC-LC），ACL 断开即释放；Rust LHDC workspace 以 96k/24 为上限后 heap 显著下降；静态 DRAM 67,840 B（bss 53,400 + data 14,440 B；较 192k 版减少约 64 KiB），USB ISR 访问缓冲仍是内部 SRAM、拷贝路径和实时性能不变；硬件 ASRC 空闲时约多占 8 KiB 内部 heap（3 KiB 任务栈 + 4 KiB 输入环 + TCB，打开句柄时临时约 2–3 KiB），最大连续块仍约 79–102 KiB
 - 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
 - 诊断页的 trace 覆盖 USB、AVDTP、PCM slot、编码超预算、静音和心跳事件；WebUI 可标记、暂停、导出和清空
@@ -140,10 +140,10 @@ LICENSES/                                                    许可文本和第�
 
 ## 当前限制
 
-- LHDC 最高 96k/24；900/1000 为 200 包/s；LHDC 编码任务与其他编码器、BTstack、Controller 同在 CPU1，热路径全量 IRAM + 事件唤醒优化；编码包队列 64 包（PSRAM，约 320 ms 发送余量）
+- LHDC 最高 96k/24；900/1000 为 200 包/s；LHDC 编码任务与其他编码器、BTstack、Controller 同在 CPU1，热路径全量 IRAM + 事件唤醒优化；编码包队列 128 包（PSRAM，约 640 ms 发送余量）
 - LDAC/LHDC 的手动格式不会超过编解码器理论上限，不做主机源流自动检测
 - LHDC 96k 协商只保留 24-bit（编码器的 16-bit 量化表只调到 48k）；16-bit 仅用于 44.1/48k。耳机只在高采样率报 16-bit 时，固件按 LHDC 48k/16 连接，由主机源侧重采样到 48k；24-bit 编码遇到同采样率 16-bit 主机 PCM 时固件做 S16→S24 位深扩展兜底，但音质仍以主机提供 24-bit 为准
-- LHDC 96k/24 的 900/1000 kbps 是 200 包/s（每 5 ms 一包，1000 单包约 630 B），接近 2-DH5 空口余量。固件已强制 2-DH5/18 dBm、播放期间关闭 page scan、使用 64 包 LHDC 发送队列、全量热路径 IRAM 与 slot 低水位 trim；但耳机低电量、弱信号或 2.4 GHz 干扰导致空口完成率持续低于 200 包/s 时仍会丢样，此时应检查耳机电量/RF 距离，或临时降低 LHDC 码率
+- LHDC 96k/24 的 900/1000 kbps 是 200 包/s（每 5 ms 一包，1000 单包约 630 B），接近 2-DH5 空口余量。固件已强制 2-DH5/18 dBm、播放期间关闭 page scan、使用 128 包 LHDC 发送队列、全量热路径 IRAM 与 slot 低水位 trim；但耳机低电量、弱信号或 2.4 GHz 干扰导致空口完成率持续低于 200 包/s 时仍会丢样，此时应检查耳机电量/RF 距离，或临时降低 LHDC 码率
 - I2S + UART 模式只有模式选择和 NVS 持久化，I2S/UART 驱动和 P4 格式协商尚未实现
 - 显示屏尚未实现
 - USB 复合模式与 I2S+UART 模式互斥
@@ -161,7 +161,7 @@ LICENSES/                                                    许可文本和第�
 
 AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 未做距离标定；192k/24 已移除，当前最高 96k/24，耳机回归按 [user/docs/testing/headsets.md](user/docs/testing/headsets.md) 执行。
 
-统一双核布局下，Controller、BTstack、全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC）与硬件 ASRC 任务在 CPU1；USB、控制台、设置和 LED 在 CPU0。16-bit 编码的采样率转换优先用 S31 硬件 ASRC，88.2/96k 走软件线性回退；LHDC 最高 96k/24，支持 900/1000；LHDC 热路径全量 IRAM、编码任务事件唤醒、64 包发送队列。连接/切格式后前 2–4 秒为启动排空。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
+统一双核布局下，Controller、BTstack、全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC）与硬件 ASRC 任务在 CPU1；USB、控制台、设置和 LED 在 CPU0。16-bit 编码的采样率转换优先用 S31 硬件 ASRC，88.2/96k 走软件线性回退；LHDC 最高 96k/24，支持 900/1000；LHDC 热路径全量 IRAM、编码任务事件唤醒、128 包发送队列。连接/切格式后前 2–4 秒为启动排空。实测 LDAC 990 时 CPU1 约 77%（Controller 25 + BTstack 19 + 编码 32），AAC-ELD 约 66%。LDAC 和 LHDC 的采样率/位深可以在每个槽位里选 auto 或手动值；SBC/AAC/AAC-ELD 固定 48k/16-bit 输入。
 
 ## 路线图
 

@@ -172,13 +172,14 @@ static uint8_t lhdc_highest_bits_le(uint8_t cap)
  * 随之溢出。LHDC 编码任务统一放 CPU1（与 Controller/BTstack/其余编码器同核），
  * CPU0 只跑 USB/控制台/设置/状态灯；通过 IRAM 热路径与调度优化控制干扰。
  * BTstack 只从包队列取包发送。 */
-/* 64 包约 320 ms 的发送侧余量（PSRAM 包池，不占内部 SRAM）：吸收
-   START/AVRCP/包型切换、VHCI 同步发送和 96k/1000 空口短时重传/调度
-   抖动造成的 ACL 停顿，避免短时掉速立刻让 PCM slot 池溢出。支持档位
-   单包最大约 658 B（LHDC 头 + 48k/96k 1000 的编码帧）；704 B 留了
-   余量，但 44.1k/1000 的 684 B 帧会超过 sink 的 656 B 媒体预算，已在
-   bitrate 选择处降为 900 kbps。 */
-#define LHDC_PKT_QUEUE  64
+/* 128 包约 640 ms 的发送侧余量（200 包/s 的 48k/96k 900/1000 流；
+   PSRAM 包池，不占内部 SRAM）：吸收 START/AVRCP/包型切换、VHCI 同步
+   发送和空口短时重传/调度抖动造成的 ACL 停顿，避免短时掉速立刻让
+   PCM slot 池溢出，同时不引入过长的音频延迟。支持档位单包最大约
+   658 B（LHDC 头 + 48k/96k 1000 的编码帧）；704 B 留了余量，但
+   44.1k/1000 的 684 B 帧会超过 sink 的 656 B 媒体预算，已在 bitrate
+   选择处降为 900 kbps。 */
+#define LHDC_PKT_QUEUE  128
 #define LHDC_PKT_DATA   704
 #define LHDC_PKT_MAX    1200   /* encoder scratch / bench buffer */
 
@@ -190,9 +191,9 @@ typedef struct {
 } lhdc_pkt_t;
 
 static lhdc_pkt_t      *s_pktq;
-static volatile uint8_t s_pkt_head;
-static volatile uint8_t s_pkt_tail;
-static volatile uint8_t s_pkt_count;
+static volatile uint16_t s_pkt_head;
+static volatile uint16_t s_pkt_tail;
+static volatile uint16_t s_pkt_count;
 static portMUX_TYPE     s_pkt_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* A2DP 发送背压：链路忙时 avdtp_source_stream_send_media_payload_rtp
@@ -703,7 +704,7 @@ static void lhdc_pkt_pop(void)
 {
     taskENTER_CRITICAL(&s_pkt_mux);
     if (s_pkt_count > 0U) {
-        s_pkt_tail = (uint8_t)((s_pkt_tail + 1U) % LHDC_PKT_QUEUE);
+        s_pkt_tail = (uint16_t)((s_pkt_tail + 1U) % LHDC_PKT_QUEUE);
         --s_pkt_count;
     }
     taskEXIT_CRITICAL(&s_pkt_mux);
@@ -713,9 +714,9 @@ static void lhdc_pkt_pop(void)
     }
 }
 
-uint8_t codec_lhdc_pktq_depth(void)
+uint16_t codec_lhdc_pktq_depth(void)
 {
-    uint8_t n;
+    uint16_t n;
     taskENTER_CRITICAL(&s_pkt_mux);
     n = s_pkt_count;
     taskEXIT_CRITICAL(&s_pkt_mux);
@@ -891,7 +892,7 @@ static void lhdc_encoder_task(void *arg)
            resync/config 也拿这把锁，因此不会在写 payload 时重置队列。
            自旋锁只用于发布 head/count/时间线，保持与 console 读取一致。 */
         if (out_valid && s_pktq != NULL && s_pkt_count < LHDC_PKT_QUEUE) {
-            const uint8_t head = s_pkt_head;
+            const uint16_t head = s_pkt_head;
             const uint8_t seq = s_tx_seq;
             const uint32_t ts = s_enc_ts;
             lhdc_pkt_t *pkt = &s_pktq[head];
@@ -904,7 +905,7 @@ static void lhdc_encoder_task(void *arg)
             __sync_synchronize();
             taskENTER_CRITICAL(&s_pkt_mux);
             if (s_pktq != NULL && s_pkt_count < LHDC_PKT_QUEUE) {
-                s_pkt_head = (uint8_t)((head + 1U) % LHDC_PKT_QUEUE);
+                s_pkt_head = (uint16_t)((head + 1U) % LHDC_PKT_QUEUE);
                 s_tx_seq   = (uint8_t)(seq + 1U);
                 s_enc_ts   = ts + out_frames * lhdc_frame_samples;
                 ++s_pkt_count;

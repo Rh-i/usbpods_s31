@@ -225,8 +225,8 @@
      递增；VHCI RX 环为事件预留空间，丢 ACL credit 归还失败用定时器重试。
   5. `slot` 溢出由每 slot 丢最旧改为一次 trim 到 75% 低水位，避免队列满载后持续丢帧；
      播放期间关闭 page scan，stop 恢复。
-- **LHDC 1000**：`codec_lhdc_live_kbps()` 改无锁缓存；发送包队列 16→32→64（PSRAM 共享池
-  45,568 B，约 320 ms 余量）；LHDC 队列满/发送失败/编码超预算写入 audio_trace。
+- **LHDC 1000**：`codec_lhdc_live_kbps()` 改无锁缓存；发送包队列 16→32→400（PSRAM 共享池
+  91,136 B，约 640 ms 余量）；LHDC 队列满/发送失败/编码超预算写入 audio_trace。
   `codec_lhdc_on_media_open` 记录并诊断协商 payload：MIRAGE remote_mtu=679（payload=667），
   1 帧 626 B + 头 =644 B，只能走 2-DH5，2 帧 1266 B 无法装入，所以 900/1000 固定 200 包/s、
   500 两帧一包 100 包/s。
@@ -236,7 +236,7 @@
   零新增丢样；按用户要求最终恢复 CPU1 布局，改用：① 每帧热路径全量放 `.iram1.lhdc`
   （编码/FFT/算术编码/缓冲等约 20 KiB，纯编码 bench 200 帧 385,548 us）；② 编码任务
   事件唤醒（slot 提交/pktq pop 立即 notify，10 ms 兜底），移除 1 ms 轮询；③ 发送队列
-  32→64 包（PSRAM 45,568 B，约 320 ms 余量）。CPU1 布局下 MIRAGE 1000 长播待耳机恢复
+  32→128 包（PSRAM 91,136 B，约 640 ms 余量）。CPU1 布局下 MIRAGE 1000 长播待耳机恢复
   后复测（当前 MIRAGE 不在可连接状态）。同时修正 `Change_Connection_Packet_Type` 掩码：旧 0x2000/0x1000 因 BR 位全 0 为非法掩码，
   控制器返回 0x1A（Unsupported Remote Feature）实际从未生效；现用 0x230E（BR DM1 占位 +
   仅 2-DH5）/0x130E（仅 3-DH5），MIRAGE 接受 0x230E 并回报 Packet Type Changed；MIRAGE
@@ -244,7 +244,7 @@
 - **VHCI/传输与 LED**：RX 环事件预留从 2 个最大事件（522 B）提高到 4 个（1044 B，与 4 个
   最大 ACL 包正好填满 5156 B 环），丢 ACL/事件时写 `SEND_FAIL` trace 计数；`hci.c` 发送失败
   分支同时清零 `acl_fragmentation_pos/total_size`。状态灯任务改为低亮度（峰值 10/255）连续
-  彩虹渐变（红→橙→黄→绿→青→蓝→紫，约 3 s 一圈，1 ms 刷新，峰值亮度 10/255，常亮不闪）。
+  彩虹渐变（红→橙→黄→绿→青→蓝→紫，约 3 s 一圈，10 ms 刷新，峰值亮度 10/255，常亮不闪）。
 
 ## 10. 2026-12-15 评审发现与修复
 
@@ -272,7 +272,7 @@
 - **LHDC 编码任务唤醒**：`codec_lhdc_resync_now()` 清队列后同时清 `s_enc_waiting_space`
   并唤醒编码任务；暂停/未 streaming 分支的轮询兜底从 2 ms 改为 10 ms。
 - **状态灯**：按 `esp_timer_get_time()` 绝对时间计算 hue（3 s 一圈，不再被双灯条
-  ~0.6 ms 阻塞 refresh 拖成 ~4.9 s），`vTaskDelayUntil` 1 ms 节拍，峰值亮度 10/255。
+  ~0.6 ms 阻塞 refresh 拖成 ~4.9 s），`vTaskDelayUntil` 10 ms 节拍，峰值亮度 10/255。
 - **启动/扫描/计数细节**：`request_stream_start()` 早退也更新时间戳、START 在途时
   不重复发起、媒体 START 成功取消旧重试 timer；`wake poll` 要求 `local_seid != 0`；
   手动扫描清除配对/重试 timer 与目标；`pair_slots_tick()`/`tx_power_tick()` 在锁内
@@ -288,5 +288,5 @@
   2. BTstack PR #777（上游 bluekitchen/btstack）已补齐 HCI/L2CAP/AVDTP source 单元
      测试并更新 PR；AVDTP source 3 个用例在本地最小测试桩下通过，HCI/L2CAP 测试依赖
      CppUTest 完整套件（本地未安装，未跑全量 CI）。
-  3. MIRAGE 在 CPU1 布局（全量 IRAM 热路径 + 事件唤醒 + 64 包队列）下的
+  3. MIRAGE 在 CPU1 布局（全量 IRAM 热路径 + 事件唤醒 + 128 包队列）下的
      96k/24 1000 长播仍需耳机上线后复测；当前仅 AirPods（AAC-ELD）在线。

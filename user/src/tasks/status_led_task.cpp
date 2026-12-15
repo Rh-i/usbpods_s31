@@ -1,6 +1,6 @@
 /**
  * @file status_led_task.cpp
- * @brief 状态灯任务 — 低亮度 1 ms 刷新快速连续彩虹渐变（红→橙→黄→绿→青→蓝→紫）
+ * @brief 状态灯任务 — 低亮度 10 ms 刷新连续彩虹渐变（红→橙→黄→绿→青→蓝→紫）
  */
 
 #include "tasks/task.hpp"
@@ -93,7 +93,8 @@ extern "C" void status_led_task(void *arg)
     hue_to_rgb(hue_mdeg, red, green, blue);
     led->fill(red, green, blue);
     led->refresh();
-    /* 按绝对 1 ms 节拍唤醒：双灯条 refresh 约 0.6 ms 仍能保持约 1 kHz 更新。 */
-    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(1));
+    /* 10 ms 节拍（100 Hz），色相仍按绝对时间计算，保持 3 s 一圈不变；
+       双 RMT 灯条每次 refresh 约 0.6 ms，1 ms 刷新会占 CPU0 ~18%。 */
+    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10));
   }
 }
