@@ -67,6 +67,7 @@ fn moving_average(input: &[i32], output: &mut [i32]) {
     output[i] = input[i - 1];
 }
 
+#[link_section = ".dram1.lhdc"]
 static JUMP_TABLE: [i32; 64] = [
     6, 13, 19, 26, 32, 38, 45, 51, 58, 64, 77, 90, 102, 115, 128, 141, 154, 166, 186, 205, 224,
     243, 262, 282, 301, 326, 352, 378, 403, 429, 461, 493, 525, 557, 595, 634, 672, 717, 762, 813,
@@ -174,6 +175,7 @@ fn lhdc_enc_symbol_generation_step_2(
     }
     size2 as i32
 }
+#[link_section = ".iram1.lhdc"]
 fn init_bn(enc_text: &mut fdata_all_buffer_struct) -> i32 {
     let mut init_bn = enc_text.fdata_enc_buffer.level.fdata_q_quant_bit_num[1];
     init_bn = if enc_text.fdata_quant_rem_data_size == 0 {
@@ -186,6 +188,7 @@ fn init_bn(enc_text: &mut fdata_all_buffer_struct) -> i32 {
     init_bn
 }
 
+#[link_section = ".iram1.lhdc"]
 fn coef_calc(level: &mut fdata_buffer_struct, init_bn: i32, enc_pixel_size_byte: usize) {
     let bits_num = &mut level.fdata_q_quant_bit_num;
     let coef7 = <[i32]>::mut_from_bytes(level.fdata_q_quant_2_symbol.as_mut_bytes()).unwrap();
@@ -633,6 +636,7 @@ pub fn lhdc_freq_shift_apply_encode(
         s += 1;
     }
 }
+#[link_section = ".dram1.lhdc"]
 static LOG_2_TABLE: [u32; 64] = [
     87720, 87720, 86696, 86256, 89768, 90080, 89328, 89492, 88744, 88600, 89056, 88944, 88304,
     88164, 88468, 88328, 83624, 83696, 83480, 83540, 83936, 83768, 83824, 83120, 83184, 83004,
@@ -655,6 +659,7 @@ fn enc_lossy_check_parameter(ms: i32, khz: i32, resolution: i32) -> i32 {
     0
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_lossy_start(
     ctx: &mut Context,
     ch_num: i32,
@@ -729,6 +734,7 @@ fn calc_target_range(
     };
 }
 
+#[link_section = ".iram1.lhdc"]
 pub fn lhdc_enc_lossy_frame_length_program(
     enc_pixel_size_byte: i32,
     fdata_all_buffer: &mut fdata_all_buffer_struct,
@@ -1344,7 +1350,9 @@ pub fn lhdc_enc_set_bitrate(bitrate: i32, ctx: &mut Context) -> Result<()> {
     Ok(())
 }
 
+#[link_section = ".dram1.lhdc"]
 static XOR_MASK: [u8; 8] = [0xff, 0xe7, 0x7a, 0xb3, 0xda, 0xe5, 0xcd, 0x73];
+#[link_section = ".dram1.lhdc"]
 static SCRAMBLE_ORDER: [[u8; 8]; 2] = [[4, 0, 1, 5, 7, 3, 2, 6], [6, 3, 7, 0, 2, 1, 4, 5]];
 #[link_section = ".iram1.lhdc"]
 fn encoded_data_encrypt(encoded_data: &mut [u32]) {

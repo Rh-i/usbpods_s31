@@ -56,6 +56,7 @@ pub fn div_round(x: i32, y: i32) -> i32 {
 /// Computes log-base-2 of the input, rounded.
 ///
 /// Once we have non-bit-identical tests, we could consider replacing this with `.ilog2()`.
+#[link_section = ".iram1.lhdc"]
 pub fn log_2(val: u32) -> u8 {
     let val = val as usize;
     if val == 0 {
@@ -71,6 +72,7 @@ pub fn log_2(val: u32) -> u8 {
     }
 }
 
+#[link_section = ".dram1.lhdc"]
 static LOG2_256_TABLE: [u8; 256] = [
     0, 0, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
     5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,

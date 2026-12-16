@@ -35,6 +35,7 @@ impl LevelTable {
         Self { cache: [0.0; 512], start: 0, jump: 0.0 }
     }
 
+    #[link_section = ".iram1.lhdc"]
     pub fn level(&mut self, offset_idx: i32) -> f32 {
         if self.cache[offset_idx as usize] != 0.0 {
             return self.cache[offset_idx as usize];
@@ -52,6 +53,7 @@ impl LevelTable {
     /// * Slope offset_jump from `start` to `OFFSET_MAX`
     /// * Slope 1 thereafter
     /// * A maximum of 30.0
+    #[link_section = ".iram1.lhdc"]
     fn calc(&self, offset_idx: i32) -> f32 {
         let mut offset =
             (offset_idx.min(OFFSET_MAX) - self.start) as f32 * self.jump + self.start as f32;

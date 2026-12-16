@@ -87,9 +87,9 @@ idf.py build
 
 当前构建产物（`build/usbpods_s31.elf`）静态段参考：
 
-- `.dram0.bss`：53,400 B；`.dram0.data`：14,440 B；DIRAM `.text`（含 IRAM 与
-  `.iram1.lhdc`）：115,804 B；静态 DRAM 合计 67,840 B（较 192k 版减少约 64 KiB）。
-  `usbpods_s31.bin` 0x161ad0（较 v1.0.7 的 0x155550 增加约 47 KiB，主要来自
+- `.dram0.bss`：53,400 B；`.dram0.data`：16,084 B；DIRAM `.text`（含 IRAM 与
+  `.iram1.lhdc`）：120,124 B；静态 DRAM 合计 69,484 B（较 192k 版减少约 64 KiB）。
+  `usbpods_s31.bin` 0x161c80（较 v1.0.7 的 0x155550 增加约 47 KiB，主要来自
   `espressif/esp_asrc`、`espressif/esp_audio_effects` 与 `gmf_fft` 组件代码）。
 - PCM slot 池已改为内部 heap 动态分配（`AAC-ELD` 约 11.5 KiB、`LHDC` 最大 46,080 B、
   `AAC-LC` 最大 64 KiB），不再占用 64 KiB 静态 BSS；ACL 断开后释放。
@@ -125,7 +125,10 @@ idf.py build
   其中约 35 KiB 内部 RAM eligible、约 19.2 KiB 仍在 PSRAM）；`LHDC_MAX_FRAME_SAMPLES`
   与 192k-only 表/分支一并移除，初始化三角函数/零填约减半。
 - **LHDC IRAM 集合**：`.iram1.lhdc` 已扩展到编码/FFT/算术编码/环形缓冲/输出位流等
-  完整每帧热路径（Rust 段 0x4eb2≈20,146 B + C 包装 0x72 B，共约 20,260 B）；包含
+  完整每帧热路径（Rust 段 0x5f92≈24,466 B + C 包装 0x72 B，共约 24,580 B）；
+  热常量表（`JUMP_TABLE`、`LOG_2_TABLE`、`POWER_OF_TWO_TABLE`、`LOG2_256_TABLE`、
+  `FREQUENCY_OFFSET_*`、`SCRAMBLE_ORDER` 等约 1.6 KiB）放入内部 DRAM `.dram1.lhdc`，
+  避免编码器每帧读 flash rodata 与 BTstack/Controller 争用；包含
   `lhdcv5BT_encode`、`lhdcv5_enc_ffi_encode`、`lhdcv5_encoder_encode`、
   `lhdcv5_encoder_deinterleave16/24`、`lhdc_enc_encode`、`enc_process_header`、
   `lhdc_enc_top`、`lhdc_enc_freq_shift`、`lhdc_enc_lossy_frequency_operation`、

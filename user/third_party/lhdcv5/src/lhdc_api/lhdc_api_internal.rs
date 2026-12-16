@@ -157,6 +157,7 @@ impl Parameters {
 pub const LHDC_ENC_MODE_OPTION_0: Mode = 0;
 pub type Mode = u32;
 
+#[link_section = ".iram1.lhdc"]
 fn lhdcv5_encoder_cal_frame_size_and_frames_in_packet(handle: &mut Parameters) -> i32 {
     if handle.bits_per_sample_ui != LHDC_ENC_IN_SMPL_FMT_S16
         && handle.bits_per_sample_ui != LHDC_ENC_IN_SMPL_FMT_S24

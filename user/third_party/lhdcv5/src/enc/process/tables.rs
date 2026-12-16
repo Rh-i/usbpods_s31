@@ -21,6 +21,7 @@ pub type SegmentRate = u32;
 pub const SEGMENT_RATE_480_LB: SegmentRate = 482;
 pub const SEGMENT_RATE_480: SegmentRate = 481;
 pub const SEGMENT_RATE_480_HR: SegmentRate = 480;
+#[link_section = ".dram1.lhdc"]
 static SEGMENT_FINISH: [SegmentCutoff; 18] = [
     { SegmentCutoff { size: 50, cutoff: 120 } },
     { SegmentCutoff { size: 60, cutoff: 120 } },
@@ -41,8 +42,11 @@ static SEGMENT_FINISH: [SegmentCutoff; 18] = [
     { SegmentCutoff { size: 220, cutoff: 960 } },
     { SegmentCutoff { size: 1000, cutoff: 1920 } },
 ];
+#[link_section = ".dram1.lhdc"]
 static INIT_FREQUENCY_TABLE_01: [u32; 3] = [87664, 87704, 87724];
+#[link_section = ".dram1.lhdc"]
 static INIT_FREQUENCY_TABLE_02: [u32; 3] = [88000, 87784, 87724];
+#[link_section = ".dram1.lhdc"]
 static POWER_OF_TWO_TABLE: [i32; 161] = [
     1523701852,
     1523737508,
