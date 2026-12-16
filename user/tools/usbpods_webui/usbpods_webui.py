@@ -34,7 +34,7 @@ from urllib.parse import urlparse
 from web_serial import (IS_LINUX, IS_WINDOWS, SerialPort, backend_name,
                         discover_port, list_port_info, list_ports, platform_name)
 
-VERSION = "1.0.6"
+VERSION = "1.0.8"
 SLOT_COUNT = 4
 CODEC_ORDER = ("LDAC", "LHDC", "AAC-ELD", "AAC", "SBC")
 CODEC_BITS = {"SBC": 1, "AAC": 2, "LDAC": 3, "AAC-ELD": 4, "LHDC": 5}

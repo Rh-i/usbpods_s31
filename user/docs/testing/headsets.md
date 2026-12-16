@@ -8,7 +8,7 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 
 ## 1. 测试环境
 
-- 固件：v1.0.7（`0x155550`）构建；统一双核布局（Controller 任务/中断、BTstack、全部编码器
+- 固件：v1.0.8（`0x163770`）构建；统一双核布局（Controller 任务/中断、BTstack、全部编码器
   在 CPU1；USB、控制台、设置、状态灯在 CPU0）。
 - 主控：ESP32-S31-WROOM-3（N16R32，16 MB Flash + 32 MB PSRAM）。
 - 主机：Linux + PipeWire，WebUI/TUI 二选一运行；或 Windows + WebUI（手动切系统声音格式）。
@@ -359,6 +359,32 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
     CPU1 布局下的 1000 长播待 MIRAGE 恢复可连接后复测（本次复测时 MIRAGE 不在可连接
     状态，槽位 1 AirPods 连接正常）。状态灯改为 10 ms 刷新低亮度快速彩虹渐变
     （红→橙→黄→绿→青→蓝→紫，约 3 s 一圈，峰值亮度 10/255）。
+
+### 2026-12-16 v1.0.8 收尾回归与诊断记录
+
+- **构建/静态**：`usbpods_s31.bin` `0x163770`；静态 DRAM 69,612 B（bss 53,488 +
+  data 16,124）；LHDC 热路径 `.iram1.lhdc` + 热表 `.dram1.lhdc`；全部编码/ASRC/
+  Controller/BTstack 仍在 CPU1。
+- **MIRAGE LHDC 96k/24 1000（槽位 2）**：用户长测确认无问题；窗口实测 `tx≈197–204
+  包/s`、`nocp_pkts==nocp_evt==can_evt≈tx`、`ring_acl/ring_evt=0`、
+  `push_drops/send_fails=0`、`enc_avg≈1.4–1.9 ms`，CPU0≈5–8%、CPU1≈60–67%，
+  芯片温度约 58–75 °C（随连续播放/环境变化）。`pktq` 在 128 包队列内波动。
+- **发送/credit 诊断**：`rates` 输出 NOCP/CAN_SEND/VHCI ring 计数；完成率下降时
+  `tx/nocp/can_evt` 同步，说明 S31 发送泵没有漏请求；`send_fails=0`。
+- **链路边缘行为与 A/B**：同一环境完成率短暂约 182–199 包/s（均值约 194）时，
+  128 包队列会填满并出现 `PKTQ_FULL/SLOT_DROP`；刷回 v1.0.7 基线 `5af7784` 同样复现，
+  确认属于从机/空口完成节奏而非单次固件改动；5 ms 泵已回退 2 ms。当前 500 kbps
+  两帧一包约 101 包/s、`pktq=2–5`、`push_drops=0` 稳定；900 kbps 约 194–202 包/s
+  （一帧一包，占空比不变）不能改善；TX 12/18 dBm 无稳定差异，当前恢复 `tx=18`。
+- **硬件 ASRC**：MIRAGE AAC-LC 48k/16 下主机 44.1k/16、44.1k/24、96k/16 输入
+  `asrcstat` 比值正确、`drops=0 errors=0`；AirPods AAC-ELD 48k/16 切换
+  44.1k/16 实测 `in=78960 out=85942 drops=0 errors=0`。
+- **芯片温度/WebUI**：`metrics temp_c` 在刚启动约 58 °C，连续播放约 68–75 °C；
+  WebUI 普通视图页脚与详细参数概览关键指标显示；`/api/state` 返回 `temp_c`。
+- **AFH**：MIRAGE 远端 `remote_afh_cap=1 remote_afh_class=1`；`afh all` 在断开时
+  返回 `status=0x00`，有 ACL 时返回 `0x0C Command Disallowed`（控制台先提示
+  `ERR afh link active`）；开启的 host classification 在重启后清除（`sent=0`）。
+- **LVGL**：硬件方案已写入 `companion-board-plan.md` 第 8 节，尚未实现显示驱动。
 
 ## 5. 当前变更后必须复测的清单
 

@@ -1,6 +1,29 @@
 # 路线图与待办
 
-## 当前状态（2026-12-15，v1.0.7）
+## 当前状态（2026-12-16，v1.0.8）
+
+- **v1.0.8 已发布**（`0x163770`，静态 DRAM 69,612 B）：
+  - 硬件 ASRC 接入并在 MIRAGE AAC-LC 44.1/48k、44.1k/24、96k/16 主机输入验证
+    `asrcstat drops=0 errors=0`；全部编码/ASRC/Controller/BTstack 保持 CPU1。
+  - 发送停滞与链路稳定性修复：NVS 锁外提交/防抖、`audio_link_quiesce()`、
+    CAN_SEND 状态与 100 ms TX 看门狗、VHCI 事件预留与丢 ACL credit 归还、
+    BTstack L2CAP/HCI/AVDTP 错误路径（上游 PR #777）、slot 75% 低水位 trim、
+    播放关闭 page scan、合法包型掩码 0x230E/0x130E。
+  - LHDC 96k/24 1000 CPU1 布局：热函数 `.iram1.lhdc`（约 24.6 KiB）、热查找表
+    迁内部 DRAM `.dram1.lhdc`（约 1.6 KiB）、事件唤醒编码任务（10 ms 兜底）、
+    128 包 PSRAM 发送队列（91,136 B，约 640 ms）；发送泵保持 2 ms（5 ms 试验因
+    pktq 空/重试时整帧延迟风险已回退）。
+  - 状态灯 10 ms 刷新连续彩虹渐变（3 s/圈，峰值亮度 10/255）。
+  - 芯片温度：`chip_temp` 在 CPU0 `settings` 任务约 1 Hz 读取 S31 内部温度
+    （20..100 °C 档），`metrics temp_c` 与 WebUI 显示；实测播放中约 58–75 °C。
+  - 诊断/AFH：`rates` 增加 `nocp_pkts/nocp_evt/can_evt/ring_acl/ring_evt`；
+    标准 HCI 0x0C3F `afh` 命令（`afh`/`all|reset`/`set <20hex>`，链路活跃时需先
+    disconnect，远端 AFH 能力可见，MIRAGE cap/class=1）。
+  - LVGL 方屏按 `companion-board-plan.md` 第 8 节：RGB565 并行 IOMUX、PSRAM 帧缓冲、
+    LVGL heap/资源 PSRAM、CPU0 低优先级局部刷新、内部连续块保留给 AAC-LC 64 KiB。
+  - 已知：LHDC 1000 仍贴 2-DH5 200 包/s 空口上限；若从机/RF 完成率低于 200，
+    128 包队列最终会满并触发 SLOT_DROP；当前测试 500 kbps 两帧一包 100 包/s
+    稳定（`pktq=2–5`、`push_drops=0`），900 kbps 不改善；自动回退 500 未启用。
 
 - 产品：USB UAC2 → BTstack A2DP Source（SBC / AAC-LC / AAC-ELD / LDAC / LHDC V5）。
 - 统一双核布局：Controller 任务 + 中断、BTstack、全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC）

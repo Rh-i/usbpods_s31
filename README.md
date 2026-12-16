@@ -2,8 +2,10 @@
 
 ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通过 A2DP Source 把音频送到一副耳机。
 
-当前发布：**v1.0.7**（2026-12-15；移除 LHDC 192k/24 与 USB 176.4/192k、内部 RAM 优化、2026-12-14 代码审查修复与 AirPods 回归；详见 [user/docs/review.md](user/docs/review.md) 和 [user/docs/testing/headsets.md](user/docs/testing/headsets.md)）。
+当前发布：**v1.0.8**（2026-12-16；硬件 ASRC、发送停滞/断链稳定性修复、LHDC 96k/24 1000 CPU1 热路径/热表优化与 128 包队列、低亮度彩虹状态灯、WebUI 芯片温度与发送诊断、标准 AFH 命令；详见 [user/docs/review.md](user/docs/review.md) 和 [user/docs/testing/headsets.md](user/docs/testing/headsets.md)）。
 
+> v1.0.8：接入 ESP32-S31 硬件 ASRC（`espressif/esp_asrc` 1.2.0 HW_ONLY，任务固定在 CPU1，失败自动回退软件）；修复 NVS 热路径、断链/重拨静默、CAN_SEND/发送看门狗、VHCI credit/事件环与 BTstack HCI/L2CAP/AVDTP 错误路径；LHDC 96k/24 1000 保持全部编码在 CPU1，热函数迁 `.iram1.lhdc`、热查找表迁内部 DRAM `.dram1.lhdc`、事件唤醒 + 128 包 PSRAM 队列（约 640 ms），发送泵恢复并锁定 2 ms；状态灯改为 10 ms 刷新、3 s 一圈、峰值亮度 10/255 的连续彩虹渐变；新增芯片温度（CPU0 约 1 Hz 采样，WebUI 显示）、`rates` NOCP/CAN_SEND/ring 诊断与标准 `afh` Host Channel Classification 命令；静态 DRAM 69,612 B（bss 53,488 + data 16,124），镜像 `0x163770`；补充 LVGL RGB565/PSRAM 显存方案文档。
+>
 > v1.0.7：移除 LHDC 192k/24 与 USB 176.4/192k 主机能力（LHDC 最高 96k/24），回收 Rust workspace/动态 slot 池并保持 44.1/48/96k 与全部码率；静态 DRAM 降至 66.6 KiB，LHDC 96k/24 活跃 slot arena 46,080 B；修复 FDK/LHDC/LDAC 互斥锁与任务生命周期、HCI 连接池切换竞态、PCM slot 状态机/flush、USB 16/24-bit 互通与重采样、AAC/AAC-ELD 发送重试、NVS 防抖、控制台参数解析及 WebUI/TUI 多项问题；AirPods Pro 完成 AAC-ELD/AAC-LC/SBC 轮换、16/24-bit 与 44.1k 主机切换、10 s 暂停恢复回归，LDAC/XM4 历史矩阵与 LHDC 回归项见测试记录。
 >
 > v1.0.6：内部 RAM 进一步收紧，给 LVGL/小屏留余量。编码包队列合并为一个 11.4 KB 共享池；AAC-ELD 关闭未使用的 SBR 模块并读回校验；btstack/ELD/LDAC/status_led 栈按实测高水位缩减；CDC TX/RX 环移到 PSRAM；BTstack 按单耳机连接配置；LHDC 只把冷 helper 移出 IRAM，保留 5 个热函数。WebUI 内存页同步新布局，并修复设备重新枚举后串口失联的问题。AAC-ELD、SBC、AAC、LDAC 990/96/24 已实测；LHDC 未做耳机硬件测试，只跑了 96k/24 编码 bench。
