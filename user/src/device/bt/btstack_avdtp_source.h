@@ -11,7 +11,8 @@
 
 // Slot queue constants
 #define AUDIO_SLOT_COUNT_SBC   16   // SBC: 128 samples/slot, 16*2.67ms = 43ms buffer
-#define AUDIO_SLOT_COUNT_AAC   16   // AAC-LC: 1024 samples/slot, 16*21.3ms = 341ms buffer
+#define AUDIO_SLOT_COUNT_AAC   4    // AAC-LC: 1024 samples/slot, 4*21.3ms = 85ms buffer
+                                    // (16 slots = 341ms/64 KiB was an over-allocation bug)
 #define AUDIO_SLOT_COUNT_ELD      6 // AAC-ELD: 480 samples/slot, 6*10ms = 60ms buffer
 #define AUDIO_SLOT_COUNT_ELD_320  9 // legacy (unused): 320 kbps ELD headroom
 #define AUDIO_SLOT_COUNT_ELD_GAME 4 // legacy (unused): gaming-mode latency
