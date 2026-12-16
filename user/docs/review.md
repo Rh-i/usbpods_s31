@@ -304,28 +304,39 @@
   3. MIRAGE 在 CPU1 布局（全量 IRAM 热路径 + 事件唤醒 + 128 包队列）下的
      96k/24 1000 长播仍需耳机上线后复测；当前仅 AirPods（AAC-ELD）在线。
 
-## 11. 2026-12-16 发送/credit 诊断、AFH Host Channel Classification 与 5 ms 泵
+## 11. 2026-12-16 发送/credit 诊断、AFH Host Channel Classification 与 2 ms 泵回退
 
 - **发送/credit 诊断**：`hci_transport_esp32_vhci_s31.c` 在 `host_recv_pkt_cb()` 中解析
   Controller 的 `Number_Of_Completed_Packets(0x13)`（ACL 完成包数/事件数）；
   `btstack_avdtp_source.c` 统计 `AVDTP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW`
   事件，并在 `rates:` 输出 `nocp_pkts/nocp_evt/can_evt/ring_acl/ring_evt`。
-  实测 MIRAGE 96k/24 1000（5 ms 泵，重连后窗口）：`tx_pkts=200/204`、
+  试验 5 ms 泵期间 MIRAGE 96k/24 1000（重连后窗口）：`tx_pkts=200/204`、
   `nocp_pkts=200/204`、`nocp_evt=200/204`、`can_evt=200/204`、`ring_acl=0`、
   `ring_evt=0`、`push_drops=0`、`send_fails=0`、`pktq=22–29`；重连后早先的
   `195/196` 低点也表现为 `tx/nocp/can_evt` 同步下降且 NOCP=CAN_SEND=TX。
   这说明主机每次 CAN_SEND 都对应一次 Controller 完成/credit 归还，没有泵漏请求
   或 VHCI 环丢包；低点来自 Controller/空口/从机侧完成节奏（与“主机无问题、从机
   问题”的现场判断一致），不需要再为批量发送增加 HCI 缓冲。
-- **LHDC 音频泵间隔**：`codec_lhdc.c` 的 `audio_timer_interval` 从 2 ms 改为 5 ms。
-  5 ms 帧长下 CAN_SEND 快路径仍逐包立即补发；周期泵只做采样 credit、静音/看门狗
-  兜底和发送重试触发，BTstack CPU1 定时器唤醒从 500 次/s 降到 200 次/s。
-  实测 `tx=200–204`、`push_drops/send_fails=0`、`enc_avg≈1.4–1.9 ms`、`pktq=22–29`；
-  发送重试截止改为 `audio_timer_interval*1000`（与 5 ms 泵对齐，实际在下一泵 tick
-  检查，20 次失败约 120 ms 上限；未观察到发送失败）。CPU1 任务/优先级/队列未改。
-  重连后若链路瞬时低于 198 包/s（实测 179–189 波动时 `tx/nocp_pkt/can_evt` 仍同步，
-  `pktq` 从 0 涨到 80+ 后回落到 78，期间 `push_drops=0`），128 包队列可吸收这类
-  短时从机/空口完成率波动；仅重连瞬间启动窗口出现 `push_drops`，随后启动 trim 清空。
+- **LHDC 音频泵间隔（5 ms 试验已回退）**：e981762 曾把 `audio_timer_interval` 从
+  2 ms 改为 5 ms 以降低 CPU1 定时器唤醒；但 LHDC 帧周期恰好 5 ms，CAN_SEND 快路径
+  只在 `pktq` 非空且上次发送成功时自维持。当启动 trim 清空 `pktq` 或发送进入重试时，
+  下一次 CAN_SEND 只能等周期泵，5 ms 泵加定时器抖动会把包延迟一个帧周期，重试也被
+  量化到约 5–10 ms（20 次由约 40 ms 拉长到约 120 ms），会造成听感卡顿/断音。
+  现已恢复 `audio_timer_interval=2 ms` 与 2 ms 重试；CPU1 任务/优先级/128 包队列不变。
+- **2026-12-16 复测：当前链路完成率下降的 A/B 结论**：用户反馈“卡顿和断音都有，
+  之前问题比现在小”后，在同一台 MIRAGE 上刷回旧基线 `5af7784` 复测：旧基线同样
+  出现 Controller 完成率约 182–199 包/s（均值约 194 < 200），`tx/nocp_pkts/can_evt`
+  同步下降，`pktq` 涨满 128 后出现 `PKTQ_FULL`/`SLOT_DROP`，90 s 累计
+  `push_drops=23,520`；`send_fails=0`、`ring_*=0`。说明当前变差主要来自
+  从机/空口完成节奏（新代码之前即能复现），不是 e981762 单方面引入；同时确认
+  5 ms 泵在 pktq 空/重试时确实有额外抖动风险，已回退 2 ms。
+  当前芯片温度约 74 °C（此前长测 58–68 °C），PC WiFi 为 5 GHz ch36。
+  临时实测：LHDC 900 kbps 仍约 194–202 包/s（一帧一包、占空比不变，不能解决）；
+  500 kbps 两帧一包约 101 包/s、`pktq=2–5`、`push_drops=0`，说明当前链路在
+  半空口速率下有余量。若从机/RF（耳机重启/距离/2.4G 干扰/温度）无法恢复到
+  200 包/s，单纯调度无法无损维持 1000 kbps；需要改善从机/RF 或经确认后启用
+  自动临时回退 500（当前未启用）。AFH 测试后已通过重启清除 host classification
+  （`afh` 初始 `sent=0`），正常路径不会修改控制器信道分类。
 - **AFH Host Channel Classification（标准 HCI 0x0C3F）**：新增 `afh` 控制台命令：
   `afh` 显示最近 map/状态/远端 AFH 能力；`afh all|reset` 恢复全部 79 信道；
   `afh set <20hex>` 设置 10 字节 Host Channel Classification（严格 20 位 hex、

@@ -198,9 +198,8 @@ static portMUX_TYPE     s_pkt_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* A2DP 发送背压：链路忙时 avdtp_source_stream_send_media_payload_rtp
    返回失败。以前这里直接推进 RTP 时间戳并丢掉已编码包，send_fails
-   还是 0，听感就是规律性断音。现在保留包，重试截止与 audio_pump 的
-   5 ms 帧泵对齐（实际在下一泵 tick 检查）；连续失败 20 次（约 120 ms，
-   最坏含 FreeRTOS tick 抖动）才丢弃并推进时间戳，避免永久卡死。 */
+   还是 0，听感就是规律性断音。现在保留包，2 ms 后由 audio_pump 重试；
+   连续失败 20 次（约 40 ms）才丢弃并推进时间戳，避免永久卡死。 */
 #define LHDC_SEND_RETRY_MAX  20U
 static volatile uint8_t  s_send_retries;
 static volatile bool     s_send_retry_pending;
@@ -1079,11 +1078,11 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
            (unsigned)want_core, (unsigned)want_prio);
 
     set_current_sample_rate((int)rate);
-    /* LHDC 帧长固定 5 ms（44.1/48/96 都是），200 包/s 的发送由
-       can-send-now 快路径逐包补发，周期性泵只做采样 credit/兜底/重试。
-       5 ms 泵将 BTstack CPU1 定时器唤醒从 500 次/s 降到 200 次/s，
-       减少与编码/Controller 的任务切换，同时保持 5 ms 帧粒度。 */
-    audio_timer_interval = 5;
+    /* LHDC 帧长固定 5 ms（44.1/48/96 都是），发送由 can-send-now 快路径
+       逐包立即补发；周期泵仍需 2 ms 粒度：pktq 被启动 trim 清空或短暂
+       低于 1 包时，新编码包只能靠下一步泵请求 CAN_SEND，5 ms 泵会让包
+       间隔抖动/迟到并造成听感卡顿和断音（实测 5 ms 试验回归，恢复 2 ms）。 */
+    audio_timer_interval = 2;
     /* 96k/24 slot 16 个约 46,080 B；arena 按 64 KiB 上限自动裁剪。 */
     if (!audio_slot_queue_configure_bytes((uint16_t)block, (rate >= 96000U) ? 16U : 32U,
                                           lhdc_slot_bytes)) {
@@ -1303,11 +1302,10 @@ static void lhdc_send(void) {
     if (rc != 0U) {
         a2dp_source_note_send(rc);
         if (++s_send_retries <= LHDC_SEND_RETRY_MAX) {
-            /* ACL 忙：包、时间戳和 ready 都保持不动，等到下一个
-               audio_pump(5 ms) tick 由 fill 重新 request can-send-now。 */
+            /* ACL 忙：包、时间戳和 ready 都保持不动，2 ms 后由
+               audio_pump 的 fill 重新 request can-send-now。 */
             s_send_retry_pending = true;
-            s_send_retry_at_us =
-                esp_timer_get_time() + (int64_t)audio_timer_interval * 1000LL;
+            s_send_retry_at_us = esp_timer_get_time() + 2000;
             return;
         }
         /* 连续失败：这一包不要了，时间戳照常前进，避免永久卡死。 */
