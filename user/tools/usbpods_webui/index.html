@@ -645,6 +645,7 @@
   const LDAC_BITS = ["auto", 16, 24];
   const LHDC_HZ = ["auto", 44100, 48000, 96000];
   const LHDC_BITS = ["auto", 16, 24];
+  const PKT_MODES = ["auto", "2dh5", "3dh5"];
   const TX_MODES = ["auto", 4, 8, 12, 14, 18];
   const HOST_FORMATS = [
     { label: "48k/16", rate: 48000, bits: 16 },
@@ -1361,7 +1362,7 @@
         [["ps", pct(psUsed, psTotal)]],
         `${bytes(psUsed)} / ${bytes(psTotal)} · free ${bytes(psFree)}`)}</div>` +
       (legacyLayout ? "" :
-        kvRow("编码包共享池", "Codec packet pool", bytes(11392)) +
+        kvRow("编码包共享池", "Codec packet pool", bytes(91136)) +
         kvRow("CDC 环形缓冲", "CDC rings", bytes(5120))) +
       kvRow("最大连续块", "Largest free block", bytes(psLargest)),
       "mb0");
@@ -1373,7 +1374,7 @@
       "mb0");
 
     // v1.0.5 keeps five separate codec queues and two static console
-    // snapshots; the optimized build shares one 11,392-byte pool and moves
+    // snapshots; the optimized build shares one 91,136-byte pool (128 LHDC packets) and moves
     // the console snapshots to on-demand PSRAM. Detect by the live static
     // total so a rollback to v1.0.5 still shows the right breakdown.
     const diagBytes = legacyLayout ? 5476 : 3172;
@@ -1472,8 +1473,13 @@
     return value ? khz(Number(value)) : "--";
   };
   const cfgBits = (value) => String(value) === "auto" ? "Auto" : (value ? `${value} bit` : "--");
-  const cfgSummary = (value, hz, bits) =>
-    `${String(value) === "auto" ? "Auto" : `${value} kbps`} · ${cfgRate(hz)}/${cfgBits(bits)}`;
+  const pktText = (value) => value === "2dh5" ? "2-DH5" : (value === "3dh5" ? "3-DH5" : "Auto");
+  const pktLabel = (value) => value === "auto"
+    ? `<span class="zh">自动</span><span class="en">Auto</span>`
+    : esc(pktText(value));
+  const cfgSummary = (value, hz, bits, pkt) =>
+    `${String(value) === "auto" ? "Auto" : `${value} kbps`} · ${cfgRate(hz)}/${cfgBits(bits)}` +
+    (pkt && pkt !== "auto" ? ` · ${pktText(pkt)}` : "");
 
   function segButtons(field, values, current, supported, labelFn, disabledFn) {
     return `<div class="seg">${values.map((value) => {
@@ -1518,8 +1524,8 @@
       const on = codecOn(cfg, name);
       const locked = name === "SBC";
       let desc = "Fixed 48k / 16 bit";
-      if (name === "LHDC") desc = cfgSummary(cfg.lhdc, cfg.lhdc_hz, cfg.lhdc_bits);
-      if (name === "LDAC") desc = cfgSummary(cfg.ldac, cfg.ldac_hz, cfg.ldac_bits);
+      if (name === "LHDC") desc = cfgSummary(cfg.lhdc, cfg.lhdc_hz, cfg.lhdc_bits, cfg.lhdc_pkt);
+      if (name === "LDAC") desc = cfgSummary(cfg.ldac, cfg.ldac_hz, cfg.ldac_bits, cfg.ldac_pkt);
       return `<div class="codec-row"><span class="name">${name}</span><span class="desc">${esc(desc)}</span><label class="switch"><input type="checkbox" data-codec="${name}" ${on ? "checked" : ""} ${locked ? "disabled" : ""}><span></span></label></div>`;
     }).join("");
 
@@ -1535,11 +1541,13 @@
       lhdcOn ? configField("LHDC 位深", "LHDC bit depth", "lhdc_bits", LHDC_BITS, cfg.lhdc_bits, true,
         (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " bit",
         (v) => lhdcHz === 96000 && Number(v) === 16) : "",
+      lhdcOn ? configField("LHDC 包型", "LHDC packet type", "lhdc_pkt", PKT_MODES, cfg.lhdc_pkt, true, pktLabel) : "",
       ldacOn ? configField("LDAC 码率", "LDAC bitrate", "ldac", LDAC_MODES, cfg.ldac, true) : "",
       ldacOn ? configField("LDAC 采样率", "LDAC sample rate", "ldac_hz", LDAC_HZ, cfg.ldac_hz, true,
         (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : khz(Number(v))) : "",
       ldacOn ? configField("LDAC 位深", "LDAC bit depth", "ldac_bits", LDAC_BITS, cfg.ldac_bits, true,
         (v) => v === "auto" ? `<span class="zh">自动</span><span class="en">Auto</span>` : String(v) + " bit") : "",
+      ldacOn ? configField("LDAC 包型", "LDAC packet type", "ldac_pkt", PKT_MODES, cfg.ldac_pkt, true, pktLabel) : "",
     ].join("");
 
     const txHtml = configField("发射功率", "Transmit power", "tx", TX_MODES, cfg.tx, true,
@@ -1568,10 +1576,10 @@
       `<div class="group-body"><div class="codec-list">${rows}</div>${fixedNote}</div>` + fieldHtml);
 
     const lhdcActive = lhdcOn
-      ? kvRow("LHDC 配置", "LHDC setting", esc(cfgSummary(cfg.lhdc, cfg.lhdc_hz, cfg.lhdc_bits)))
+      ? kvRow("LHDC 配置", "LHDC setting", esc(cfgSummary(cfg.lhdc, cfg.lhdc_hz, cfg.lhdc_bits, cfg.lhdc_pkt)))
       : "";
     const ldacActive = ldacOn
-      ? kvRow("LDAC 配置", "LDAC setting", esc(cfgSummary(cfg.ldac, cfg.ldac_hz, cfg.ldac_bits)))
+      ? kvRow("LDAC 配置", "LDAC setting", esc(cfgSummary(cfg.ldac, cfg.ldac_hz, cfg.ldac_bits, cfg.ldac_pkt)))
       : "";
     const active = groupHtml("当前连接", "Active link",
       kvRow("生效编码", "Effective codec", esc(codecDisplay(s.link && s.link.codec))) +
@@ -1883,7 +1891,8 @@
     const cfg = e.target.closest("[data-cfg-field]");
     if (cfg && state) {
       const raw = cfg.dataset.cfgValue;
-      const value = (raw === "auto" || raw === "") ? raw : Number(raw);
+      const value = (raw === "auto" || raw === "" || raw === "2dh5" || raw === "3dh5")
+        ? raw : Number(raw);
       api("slotcfg", { slot: state.selected_slot, field: cfg.dataset.cfgField, value });
       return;
     }

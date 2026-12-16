@@ -114,4 +114,10 @@ bool codec_lhdc_bench(uint32_t rate, uint8_t bits, uint8_t bitrate_inx);
 void codec_lhdc_lock_init(void);
 void codec_ldac_lock_init(void);
 
+/* ---- encoder task wakeups (slot commit / queue space; ISR-safe) --------- */
+void codec_sbc_wake(void);
+void codec_aac_wake(void);
+void codec_aaceld_wake(void);
+void codec_lhdc_wake(void);
+
 #endif /* USBPODS_CODEC_H */

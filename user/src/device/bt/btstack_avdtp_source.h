@@ -86,7 +86,7 @@ void a2dp_source_main_work(void);  /* legacy no-op */
 void a2dp_source_selfheal_init(void);  /* legacy no-op */
 void a2dp_source_on_aap_wake(void);    /* AAP ear/wake: resume a suspended stream */
 void a2dp_source_apply_eld_rate(void); /* legacy no-op (ELD is fixed 48k) */
-uint16_t a2dp_source_con_handle(void); /* headset ACL handle, 0 = none */
+uint16_t a2dp_source_con_handle(void); /* headset ACL handle, HCI_CON_HANDLE_INVALID = none */
 void a2dp_source_note_send(uint8_t rc);      /* count/report a failed media send */
 const uint8_t *a2dp_source_peer_addr(void);  /* who is ACTUALLY connected (not the
                                                 dial target from the slot) */
@@ -149,15 +149,16 @@ typedef void (*a2dp_source_scan_cb_t)(const uint8_t mac[6], const char *name,
                                       uint8_t cod_major);
 void a2dp_source_set_scan_callback(a2dp_source_scan_cb_t callback);
 void a2dp_source_read_rssi(void);   /* async: logs GAP_EVENT_RSSI_MEASUREMENT */
-/* 历史命名，实际按 HCI 反码语义发送合法掩码（BR DM1 占位）：
-   force_2dh5 -> 0x130E，仅允许 3-DH5（LDAC 990、LHDC 44.1/1000）；
-   force_3dh5 -> 0x230E，仅允许 2-DH5（LHDC 48k+ 的 900/1000）。
+/* HCI Change_Connection_Packet_Type 的 EDR 位是禁止位（1=禁用）：
+   set_3dh5_only -> 0x130E（BR DM1 占位 + 仅 3-DH5）；
+   set_2dh5_only -> 0x230E（BR DM1 占位 + 仅 2-DH5）。
+   每槽位可配置 LDAC/LHDC 包型 auto/2dh5/3dh5，显式选择覆盖默认自动规则。
    历史值 0x1000/0x2000 因 BR 位全 0 被控制器以 0x1A 拒绝。 */
-void a2dp_source_force_2dh5(void);
-void a2dp_source_force_3dh5(void);
+void a2dp_source_set_2dh5_only(void);
+void a2dp_source_set_3dh5_only(void);
 /* 按当前 LHDC 采样率/码率选择上述包型（实时改码率后调用）。 */
-void a2dp_source_force_lhdc_packet_type(void);
-void a2dp_source_console_pkt(uint16_t types);  /* console pkt，走 BT 主线程 */
+void a2dp_source_force_packet_type(void);
+bool a2dp_source_console_pkt(uint16_t types);  /* console pkt，仅接受已知安全掩码 */
 
 /** @brief 机器可读事件回调（EVT STATE / EVT PAIR / EVT SCAN_END） */
 typedef void (*a2dp_source_event_cb_t)(const char *line);

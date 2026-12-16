@@ -6,6 +6,7 @@
  * first (a leaked ~100 KB FDK instance kills the heap — error 33).
  */
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -19,6 +20,7 @@
 #include "codec.h"
 #include "codec_fdk.h"
 #include "codec_pkt_pool.h"
+#include "codec_wake.h"
 #include "btstack_run_loop.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"
@@ -111,7 +113,8 @@ static volatile uint8_t  s_aac_tail;
 static volatile uint8_t  s_aac_count;
 static portMUX_TYPE      s_aac_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t      s_aac_task;
-static volatile bool     s_aac_active;
+static portMUX_TYPE      s_aac_wake_mux = portMUX_INITIALIZER_UNLOCKED;
+static _Atomic bool      s_aac_active;
 /* 发送背压：ACL 忙时保留当前包，2 ms 后由 fill 重新请求 can-send-now。 */
 static volatile bool     s_aac_send_retry_pending;
 static volatile int64_t  s_aac_send_retry_at_us;
@@ -145,6 +148,12 @@ static void aac_pkt_consume(void)
         --s_aac_count;
     }
     taskEXIT_CRITICAL(&s_aac_mux);
+    codec_aac_wake();
+}
+
+void codec_aac_wake(void)
+{
+    codec_wake_task(&s_aac_wake_mux, &s_aac_task);
 }
 
 /* 单生产者（AAC 编码任务）/单消费者（BTstack fill）环形队列。
@@ -184,27 +193,28 @@ static void aac_encoder_task(void *arg)
 
     for (;;)
     {
-        if (!s_aac_active || !check_is_streaming() ||
+        if (!atomic_load(&s_aac_active) || !check_is_streaming() ||
             s_aac_count >= AAC_PKT_QUEUE)
         {
-            vTaskDelay(pdMS_TO_TICKS(2));
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
             continue;
         }
 
         /* 锁顺序：先取 FDK 锁，再 pop slot；任何退出路径都先归还 slot
            再释放锁，避免 stop_task 删除任务时留下 LEASED slot。 */
         codec_fdk_lock();
-        if (!s_aac_active || handleAAC == NULL || aacinf.inputChannels == 0)
+        if (!atomic_load(&s_aac_active) || handleAAC == NULL ||
+            aacinf.inputChannels == 0)
         {
             codec_fdk_unlock();
-            vTaskDelay(1);
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
             continue;
         }
         uint8_t slot_idx;
         if (!audio_slot_pop(&slot_idx))
         {
             codec_fdk_unlock();
-            vTaskDelay(1);
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
             continue;
         }
 
@@ -257,16 +267,20 @@ static void aac_encoder_task(void *arg)
 
 static void aac_stop_task(void)
 {
-    s_aac_active = false;
+    atomic_store(&s_aac_active, false);
     /* 持锁删除任务：编码任务只有在拿到 FDK 锁后才检查 s_aac_active，
        这样不会把“正持有该互斥锁的任务”删掉导致锁永久丢失。 */
     unsigned hwm = 0U;
     codec_fdk_lock();
-    if (s_aac_task != NULL)
+    TaskHandle_t task = NULL;
+    portENTER_CRITICAL_SAFE(&s_aac_wake_mux);
+    task = s_aac_task;
+    s_aac_task = NULL;
+    portEXIT_CRITICAL_SAFE(&s_aac_wake_mux);
+    if (task != NULL)
     {
-        hwm = (unsigned)uxTaskGetStackHighWaterMark(s_aac_task);
-        vTaskDelete(s_aac_task);
-        s_aac_task = NULL;
+        hwm = (unsigned)uxTaskGetStackHighWaterMark(task);
+        vTaskDelete(task);
     }
     codec_fdk_unlock();
     if (hwm != 0U)
@@ -309,7 +323,7 @@ static int aac_fill(a2dp_media_sending_context_t *context)
         }
         return 0;
     }
-    if (s_aac_active)
+    if (atomic_load(&s_aac_active))
     {
         if (context->codec_ready_to_send != 0U) return 0;
         aac_pkt_t *pkt = aac_pkt_peek();
@@ -591,19 +605,23 @@ void codec_aac_on_configuration(const uint8_t *packet){
         return;
     }
     aac_pkt_reset();
-    s_aac_active = true;
+    atomic_store(&s_aac_active, true);
     /* 20 KiB 栈相对峰值用量（HWM 实测约 11.7 KiB）过大；与 AAC-ELD
        同为 16 KiB，保留足够 FDK 编码调用余量，同时减少内部 RAM 占用。 */
+    TaskHandle_t task = NULL;
     if (xTaskCreatePinnedToCore(aac_encoder_task, "aac_enc", 16384, NULL, 6,
-                                &s_aac_task, 1) != pdPASS)
+                                &task, 1) != pdPASS)
     {
         ULOG_ERR("AAC: encoder task create failed — synchronous fallback\n");
-        s_aac_active = false;
-        s_aac_task = NULL;
+        atomic_store(&s_aac_active, false);
+        task = NULL;
         /* 同步 fallback 不使用包队列；释放共享池，避免阻塞后续 codec。 */
         codec_pkt_pool_release(CODEC_PKT_OWNER_AAC);
         s_aac_q = NULL;
     }
+    portENTER_CRITICAL_SAFE(&s_aac_wake_mux);
+    s_aac_task = task;
+    portEXIT_CRITICAL_SAFE(&s_aac_wake_mux);
 
     cur_codec = CODEC_ID_AAC;
 

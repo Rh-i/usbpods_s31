@@ -45,6 +45,7 @@ LDAC_HZ_MODES = ("auto", 44100, 48000, 88200, 96000)
 LDAC_BITS_MODES = ("auto", 16, 24)
 LHDC_HZ_MODES = ("auto", 44100, 48000, 96000)
 LHDC_BITS_MODES = ("auto", 16, 24)
+PKT_MODES = ("auto", "2dh5", "3dh5")
 TX_MODES = ("auto", 4, 8, 12, 14, 18)
 HOST_RATES = (44100, 48000, 88200, 96000)
 STATE_LABELS = {
@@ -140,8 +141,9 @@ class App:
         self.slot_cfg = {
             "codec_dis": 8, "codecs": "LHDC,AAC-ELD,AAC,SBC",
             "ldac": "auto", "ldac_hz": "auto", "ldac_bits": "auto",
+            "ldac_pkt": "auto",
             "lhdc": "auto", "lhdc_hz": "auto", "lhdc_bits": "auto",
-            "tx": "auto",
+            "lhdc_pkt": "auto", "tx": "auto",
         }
         self.slot_cfg_slot = 0
         # 0 = 尚未手动选择；连接/状态上报后自动跟随当前槽位。
@@ -575,6 +577,9 @@ class App:
             raw = kv.get(key, "auto")
             cfg[key] = "auto" if raw == "auto" else (
                 int(raw) if raw.isdigit() else "auto")
+        for key in ("ldac_pkt", "lhdc_pkt"):
+            raw = kv.get(key, "auto")
+            cfg[key] = raw if raw in PKT_MODES else "auto"
         with self.lock:
             self.slot_cfg = cfg
             self.slot_cfg_slot = slot
@@ -1239,8 +1244,8 @@ class App:
                  "LDAC" if "LDAC" in caps else "")
             )
         if mode == "auto":
-            fields = ("lhdc", "lhdc_hz", "lhdc_bits", "ldac", "ldac_hz",
-                      "ldac_bits", "tx")
+            fields = ("lhdc", "lhdc_hz", "lhdc_bits", "lhdc_pkt",
+                      "ldac", "ldac_hz", "ldac_bits", "ldac_pkt", "tx")
             commands = [f"slotcfg {slot} {field} auto" for field in fields]
             label = "自动 / Auto"
         else:
@@ -1296,6 +1301,10 @@ class App:
             if value not in LDAC_BITS_MODES:
                 return False, "LDAC 位深无效"
             commands.append(f"slotcfg {slot} ldac_bits {value}")
+        elif field == "ldac_pkt":
+            if value not in PKT_MODES:
+                return False, "LDAC 包型无效"
+            commands.append(f"slotcfg {slot} ldac_pkt {value}")
         elif field == "lhdc":
             if value not in LHDC_MODES:
                 return False, "LHDC 码率无效"
@@ -1308,6 +1317,10 @@ class App:
             if value not in LHDC_BITS_MODES:
                 return False, "LHDC 位深无效"
             commands.append(f"slotcfg {slot} lhdc_bits {value}")
+        elif field == "lhdc_pkt":
+            if value not in PKT_MODES:
+                return False, "LHDC 包型无效"
+            commands.append(f"slotcfg {slot} lhdc_pkt {value}")
         elif field == "tx":
             if value not in TX_MODES and value != "auto":
                 dbm = _as_int(value, 999)
@@ -1325,8 +1338,10 @@ class App:
         timer.start()
         label = {"codec": "编码开关", "ldac": "LDAC 码率",
                  "ldac_hz": "LDAC 采样率", "ldac_bits": "LDAC 位深",
+                 "ldac_pkt": "LDAC 包型",
                  "lhdc": "LHDC 码率", "lhdc_hz": "LHDC 采样率",
-                 "lhdc_bits": "LHDC 位深", "tx": "TX 功率"}.get(field, field)
+                 "lhdc_bits": "LHDC 位深", "lhdc_pkt": "LHDC 包型",
+                 "tx": "TX 功率"}.get(field, field)
         return True, f"槽位 {slot} {label} → {value}"
 
     # ------------------------------------------------------------------
@@ -1354,8 +1369,9 @@ class App:
             self.slot_cfg = {
                 "codec_dis": 8, "codecs": "LHDC,AAC-ELD,AAC,SBC",
                 "ldac": "auto", "ldac_hz": "auto", "ldac_bits": "auto",
+                "ldac_pkt": "auto",
                 "lhdc": 1000, "lhdc_hz": 96000, "lhdc_bits": 24,
-                "tx": 18,
+                "lhdc_pkt": "auto", "tx": 18,
             }
             self.slot_cfg_slot = 3
             self.usb_rate = 96000
@@ -1546,6 +1562,8 @@ class App:
             self.slot_cfg[field] = _as_int(value, value)
         elif field in ("ldac_hz", "ldac_bits", "lhdc_hz", "lhdc_bits"):
             self.slot_cfg[field] = _as_int(value, value)
+        elif field in ("ldac_pkt", "lhdc_pkt"):
+            self.slot_cfg[field] = value if value in PKT_MODES else "auto"
         if slot == self.cur_slot:
             if field == "lhdc":
                 self.kbps = _as_int(value, self.kbps)

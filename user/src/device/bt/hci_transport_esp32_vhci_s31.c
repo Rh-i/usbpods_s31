@@ -177,6 +177,7 @@ static void transport_return_dropped_acl_credit(void *context)
     {
         uint16_t handle = 0U;
         uint32_t count = 0U;
+        bool found = false;
         portENTER_CRITICAL(&s_drop_credit_mux);
         for (uint32_t i = 0U; i < HCI_DROP_CREDIT_SLOTS; ++i)
         {
@@ -184,15 +185,16 @@ static void transport_return_dropped_acl_credit(void *context)
             {
                 handle = s_drop_credits[i].handle;
                 count = s_drop_credits[i].count;
+                found = true;
                 break;
             }
         }
-        if (handle == 0U)
+        if (!found)
         {
             s_drop_credit_scheduled = false;
         }
         portEXIT_CRITICAL(&s_drop_credit_mux);
-        if (handle == 0U)
+        if (!found)
         {
             break;
         }
@@ -262,7 +264,9 @@ static void host_recv_note_dropped_acl(const uint8_t *data, uint16_t len)
         return;
     }
     const uint16_t handle = (uint16_t)((data[1] | ((uint16_t)data[2] << 8)) & 0x0FFFU);
-    if (handle == 0U)
+    /* HCI 连接句柄 0x0000 是合法值，不能把 0 当作“无连接”。只过滤
+       保留范围（0x0F00+），避免把损坏包的 handle 计入 credit 表。 */
+    if (handle > 0x0EFFU)
     {
         return;
     }

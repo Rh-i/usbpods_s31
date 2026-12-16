@@ -140,7 +140,7 @@
 ## 3. 剩余建议 / 已知限制（非阻塞）
 
 1. **LHDC 热路径 IRAM**：本轮已将 `lhdc_enc_encode`、`kf_bfly3/4`、`arith`、环形缓冲、
-   输出位流等每帧函数全部迁入 `.iram1.lhdc`（约 20 KiB）；若 96k/24 长测仍有 I-cache 抖动，可在 IRAM 余量允许时
+   输出位流等每帧函数全部迁入 `.iram1.lhdc`（约 24.6 KiB）；若 96k/24 长测仍有 I-cache 抖动，可在 IRAM 余量允许时
    继续迁移（192k/24 已移除）。
 2. **WebUI 访问控制**：随机令牌只保护 `POST /api/action`（防跨站提交）；`/` 与只读 GET
    不鉴权，`--listen 0.0.0.0` 等价无访问控制，已文档化并启动警告；远程访问应加反代认证。
@@ -234,7 +234,7 @@
   即使有 10 个 ACL credit 缓冲和 32 包队列，空口完成率仍会被压到 185–197 包/s 并成批丢样。
   实验验证：临时把 `lhdc_enc` 移到 CPU0 时 150 s 音乐长播稳态 200 包/s、pktq 0–1、
   零新增丢样；按用户要求最终恢复 CPU1 布局，改用：① 每帧热路径全量放 `.iram1.lhdc`
-  （编码/FFT/算术编码/缓冲等约 20 KiB，纯编码 bench 200 帧 385,548 us）；② 编码任务
+  （编码/FFT/算术编码/缓冲等约 24.6 KiB，纯编码 bench 200 帧 385,548 us）；② 编码任务
   事件唤醒（slot 提交/pktq pop 立即 notify，10 ms 兜底），移除 1 ms 轮询；③ 发送队列
   32→128 包（PSRAM 91,136 B，约 640 ms 余量）。CPU1 布局下 MIRAGE 1000 长播待耳机恢复
   后复测（当前 MIRAGE 不在可连接状态）。同时修正 `Change_Connection_Packet_Type` 掩码：旧 0x2000/0x1000 因 BR 位全 0 为非法掩码，
@@ -376,3 +376,66 @@
   先验证无 bounce 直接 DMA scanout、LVGL heap/资源放 PSRAM、CPU0 低优先级局部脏区
   刷新；若必须 bounce，注意 IDF RGB 驱动 EOF ISR 的 PSRAM→内部 memcpy 带宽，以及
   内部保留块不得挤占 AAC-LC 64 KiB 连续 arena。
+
+## 12. 2026-12-16 代码收敛与审查修订（仅构建/主机测试，未烧录）
+
+本轮范围严格限定为 USBPods USB 声卡工程：`third_party/` 未修改；下一项目（方屏副机、LVGL、
+触摸、TCA9555、PMU 等）不在本工程实现。修改如下：
+
+- **HCI 句柄 0 哨兵**：`btstack_avdtp_source.c` 的 `s_con_handle` 改用
+  `HCI_CON_HANDLE_INVALID (0xffff)` 并替换所有 0 值判断；`hci_transport_esp32_vhci_s31.c`
+  的 dropped-credit 表改为按 `count>0` 判空，0x0000 合法句柄也会归还 credit；
+  `a2dp_source_con_handle()` 文档同步；console 链接判断改用无效句柄。
+- **slot 锁与临界区**：`a2dp_slots.c` 中 `s_slot_mux` 全部统一为
+  `portENTER_CRITICAL_SAFE/portEXIT_CRITICAL_SAFE`（任务与 USB ISR 共用）；`media_tracker`
+  重置移出自旋锁；`trace_drop_since` 的限频时间戳改原子。
+- **ASRC**：`usbpods_asrc.c` 输入环改单调帧索引 SPSC 结构，PCM 拷贝移出 `s_mux` 自旋锁，
+  用 generation 让 flush/改率使在途拷贝失效；环满改为丢弃新帧（producer 不推进 consumer
+  的 tail）；`s_ready/s_faulted` 改原子变量。
+- **跨核状态与编码任务唤醒**：`cur_codec`、`s_streaming`、采样率、USB PCM 时间戳、UAC2
+  格式/音量/静音/计数、codec `active`/队列计数/LHDC 等待空间标志改用 C11 `_Atomic` 或
+  原子读写；新增 `codec/codec_wake.c/.h`，`a2dp_slot_committed_hook()` 分发到
+  SBC/AAC/AAC-ELD/LHDC 编码任务；这些编码任务改 `ulTaskNotifyTake` 事件等待
+  （5–10 ms 兜底），包队列 consume 也唤醒；任务退休先在同一 mux 下清句柄再 `vTaskDelete`；
+  LHDC 满队列等待改用 atomic acquire/release + exchange 握手。LDAC 曾尝试同样的改动，
+  实测 96k/24 990 吞吐从约 188 包/s 降到 147–155 包/s 并持续 `SLOT_DROP`，已回退
+  `codec_ldac.c` 到基线轮询实现，重连复测恢复 `tx≈187–188/s`、`push_drops=0`。
+- **包池/包型/UAC2**：`codec_pkt_pool` 记录 owner 租期、busy 获取日志、链路释放后
+  `codec_pkt_pool_reclaim_orphan()` 回收遗漏 owner；包型函数按实际语义重命名为
+  `a2dp_source_set_2dh5_only()`（0x230E）/`set_3dh5_only()`（0x130E），`console pkt` 只接受
+  0x230E/0x130E/0x030E/0xCC18；UAC2 Feature Unit 公告 -60..0 dB，音量 0/主机 MUTE 时 PCM
+  回调静音，内部换算与范围一致。
+- **LHDC 回滚到 v1.0.8 基线**：`codec_lhdc.c` 与 `a2dp_pump.c` 恢复 v1.0.8 实现
+  （`LHDC_PKT_QUEUE=128`、PSRAM 共享包池 91,136 B/约 640 ms、startup resync/trim
+  恢复），移除本轮新增的 4 包预缓冲/BT_CMD_LHDC_KICK、auto 回退 500 kbps 与
+  `AUDIO_TRACE_LHDC_RESYNC/FALLBACK`，并移除 LHDC 专用
+  `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=19456`（恢复默认 16,384，Rust workspace
+  回 PSRAM，内部最大连续块恢复约 88 KiB / 90,112 B）。保留的适配：`codec_lhdc.c`
+  仍经 `codec_lhdc_wake` 接入最新 `codec_wake.c` 分发，包型接口改为
+  `a2dp_source_force_packet_type()`。其余最新修订（句柄哨兵/SAFE 锁/ASRC SPSC/
+  原子状态/包池孤儿回收/UAC2/LDAC+LHDC 包型选择）保留。
+- **LDAC/LHDC 包型可选**：`pair_slot_audio_t` 升级 v5（旧 v4 NVS 自动迁移）新增
+  `ldac_pkt`/`lhdc_pkt`（auto/2-DH5/3-DH5）；`btstack_avdtp_source.c` 统一
+  `active_pkt_pref()`/`ldac_use_2dh5_only()`/`lhdc_use_2dh5_only()` 与
+  `a2dp_source_force_packet_type()`，在 START、首包、700 ms 补发、实时改码率及
+  槽位配置变更时应用 0x230E/0x130E；console `slotcfg` 与 WebUI 编码设置均可选。
+  MIRAGE 实测 2-DH5 命令 status=0，3-DH5 返回 status=0x1A（不支持 EDR3/3-DH5）。
+- **文档/注释**：修正 roadmap P1 过时的 IRAM 待办、layout `xIsrStack` 明确为总计 8 KiB（双核各 4 KiB）、
+  `aac_enc` 栈 20→16 KiB、`bt_core_mode.c` 64→128 包及事件唤醒描述、development JTAG
+  备选说明；版面/索引标注下一项目规划边界；testing/headsets 记录本轮上板结果、LDAC 回归/回退
+  与 LHDC resync 修复。
+- **测试**：新增 `user/tools/tests/test_host_tools.py`（主机侧 WebUI/TUI 解析单测 +
+  源码不变量检查）与 `user/tools/hil_smoke.py`（产品口控制台 HIL 冒烟，不烧录）；
+  执行 `python3 -m unittest discover -s user/tools/tests -p 'test_*.py'`（15 项）通过。
+- **构建与上板验证（回滚后）**：`idf.py build` 通过；`usbpods_s31.bin` `0x165140`（1,462,592 B），
+  `.dram0.bss` 53,512 B、`.dram0.data` 16,148 B（静态 DRAM 69,660 B），
+  DIRAM `.text` 120,412 B。烧录后 WebUI 连接正常；AirPods Pro AAC-ELD 48k/16 256 kbps
+  播放 `push_drops=0`、`send_fails=0`，`slot_arena=11,520 B`、`sram_free≈194.6 KiB`、
+  `sram_largest=129,024 B`，`tasks` 栈余量正常；UAC2 `amixer -c 2` 验证
+  `PCM Playback Volume` 为 -60..0 dB、`PCM Playback Switch` off/on 可写回；WF-1000XM4
+  LDAC 96k/24 990 连接播放 `tx≈187–188 包/s`、`push_drops=0`、`send_fails=0`、
+  `nocp==can_evt==tx`。WebUI/console `ldac_pkt`/`lhdc_pkt` 读写往返与 LHDC 实时切换已
+  验证；MIRAGE 3-DH5 被耳机以 0x1A 拒绝。回滚后上板重连正常：LHDC 96k/24 1000、
+  `sram_free=155,575 B`、`sram_largest=90,112 B`（约 88 KiB）、`slot_arena=46,080 B`、
+  `ps_used=115,940 B`。LHDC/SBC/AAC、LDAC 2-DH5 实链、ASRC 活跃路径、24-bit alt 和
+  长时回归仍待补测。

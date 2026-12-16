@@ -9,6 +9,7 @@
 #ifndef USBPODS_A2DP_ENGINE_H
 #define USBPODS_A2DP_ENGINE_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include "btstack.h"
@@ -31,7 +32,7 @@ typedef struct a2dp_media_sending_context {
                                          使用原子操作避免跨核竞态 */
     btstack_timer_source_t audio_timer;
     uint8_t  streaming;
-    int      max_media_payload_size;
+    _Atomic int max_media_payload_size;
 
     uint32_t rtp_timestamp;
 
@@ -45,7 +46,7 @@ typedef struct a2dp_media_sending_context {
     uint16_t codec_xfer_len;
     uint16_t codec_xfer_frames;
     uint8_t  codec_xfer_active;
-    uint8_t volume;
+    _Atomic uint8_t volume;
 }  a2dp_media_sending_context_t;
 
 extern a2dp_media_sending_context_t media_tracker;
@@ -75,7 +76,7 @@ extern uint16_t media_codec_config_len;
 extern uint8_t  media_codec_config_data[AVDTP_MAX_MEDIA_CODEC_CONFIG_LEN];
 
 /* ---- codec selection state --------------------------------------------- */
-extern volatile uint8_t cur_codec;     /* CODEC_ID_*; 0 = none negotiated（ISR/console 也读取） */
+extern _Atomic uint8_t cur_codec;     /* CODEC_ID_*; 0 = none negotiated（ISR/console 也读取） */
 
 /* LHDC 启动期一次性排空：只丢已编码包/PCM slot，保持 RTP 时间戳/序号。 */
 void codec_lhdc_resync_now(void);
@@ -84,7 +85,7 @@ uint16_t codec_lhdc_pktq_depth(void);
 /* ---- audio slot queue (PCM staging, multicore-safe) --------------------- */
 bool     audio_slot_pop(uint8_t *slot_idx);
 void     audio_slot_release(uint8_t slot_idx);
-/* 新 PCM slot 提交时的唤醒钩子；codec_lhdc.c 提供强符号，默认空。 */
+/* 新 PCM slot 提交时的唤醒钩子；codec_wake.c 分发到当前编码任务（ISR-safe）。 */
 void     a2dp_slot_committed_hook(void);
 int16_t *audio_slot_data(uint8_t slot_idx);
 void    *audio_slot_data_bytes(uint8_t slot_idx);   /* 16/24-bit sample buffer */

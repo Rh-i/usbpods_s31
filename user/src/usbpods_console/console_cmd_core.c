@@ -97,7 +97,7 @@ bool console_cmd_core(const char *line)
     {
         char mac[18] = "--";
         const uint8_t *peer = a2dp_source_peer_addr();
-        if (a2dp_source_con_handle() != 0U && peer != NULL)
+        if (a2dp_source_con_handle() != HCI_CON_HANDLE_INVALID && peer != NULL)
         {
             snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
                      peer[0], peer[1], peer[2], peer[3], peer[4], peer[5]);
@@ -145,7 +145,7 @@ bool console_cmd_core(const char *line)
 
     if (strncmp(line, "pkt ", 4) == 0)
     {
-        if (a2dp_source_con_handle() == 0U)
+        if (a2dp_source_con_handle() == HCI_CON_HANDLE_INVALID)
         {
             console_out("ERR no link\r\n");
             return true;
@@ -166,7 +166,11 @@ bool console_cmd_core(const char *line)
             console_out("ERR pkt\r\n");
             return true;
         }
-        a2dp_source_console_pkt(types);
+        if (!a2dp_source_console_pkt(types))
+        {
+            console_out("ERR pkt\r\n");
+            return true;
+        }
         console_printf("OK pkt 0x%04x\r\n", (unsigned)types);
         return true;
     }
@@ -263,7 +267,7 @@ bool console_cmd_core(const char *line)
         }
         /* ESP32-S31 Controller 在有 ACL 连接时对 0x0C3F 返回
            0x0C Command Disallowed；先给出明确提示，避免误以为已生效。 */
-        if (a2dp_source_con_handle() != 0U)
+        if (a2dp_source_con_handle() != HCI_CON_HANDLE_INVALID)
         {
             console_out("ERR afh link active\r\n");
             return true;

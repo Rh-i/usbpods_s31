@@ -252,7 +252,7 @@ bool console_cmd_slots(const char *line)
             console_out("ERR mac\r\n");
             return true;
         }
-        if (a2dp_source_con_handle() != 0U)
+        if (a2dp_source_con_handle() != HCI_CON_HANDLE_INVALID)
         {
             console_out("ERR pair busy (disconnect first)\r\n");
             return true;
@@ -286,7 +286,7 @@ bool console_cmd_slots(const char *line)
         if (*sub == '\0')
         {
             char codecs[40], ldac[12], lhdc[12], lhz[12], lbits[8];
-            char hz[12], bits[8], tx[12];
+            char hz[12], bits[8], tx[12], lpkt[8], hpkt[8];
             slot_codec_text(cfg.codec_dis, codecs, sizeof(codecs));
             const int lk = slot_ldac_kbps(cfg.ldac_quality);
             const int hk = slot_lhdc_kbps(cfg.lhdc_rate);
@@ -323,15 +323,22 @@ bool console_cmd_slots(const char *line)
             }
             if (cfg.tx_mode == 0U) snprintf(tx, sizeof(tx), "auto");
             else snprintf(tx, sizeof(tx), "%d", (int)cfg.tx_dbm);
+            const char *lp = cfg.ldac_pkt == PAIR_PKT_2DH5 ? "2dh5" :
+                             (cfg.ldac_pkt == PAIR_PKT_3DH5 ? "3dh5" : "auto");
+            const char *hp = cfg.lhdc_pkt == PAIR_PKT_2DH5 ? "2dh5" :
+                             (cfg.lhdc_pkt == PAIR_PKT_3DH5 ? "3dh5" : "auto");
+            snprintf(lpkt, sizeof(lpkt), "%s", lp);
+            snprintf(hpkt, sizeof(hpkt), "%s", hp);
             console_printf("SLOTCFG %lu codec_dis=%u codecs=%s ldac=%s "
-                           "ldac_hz=%s ldac_bits=%s lhdc=%s "
-                           "lhdc_hz=%s lhdc_bits=%s tx=%s\r\n",
+                           "ldac_hz=%s ldac_bits=%s ldac_pkt=%s lhdc=%s "
+                           "lhdc_hz=%s lhdc_bits=%s lhdc_pkt=%s tx=%s\r\n",
                            slot, (unsigned)cfg.codec_dis, codecs, ldac,
-                           lhz, lbits, lhdc, hz, bits, tx);
+                           lhz, lbits, lpkt, lhdc, hz, bits, hpkt, tx);
             return true;
         }
 
         bool changed = false;
+        bool apply_pkt_type = false;
         if (strncmp(sub, "codec ", 6) == 0)
         {
             char name[12] = {0}, state[8] = {0}, extra = '\0';
@@ -411,6 +418,20 @@ bool console_cmd_slots(const char *line)
             }
             changed = true;
         }
+        else if (strncmp(sub, "ldac_pkt ", 9) == 0)
+        {
+            const char *v = sub + 9;
+            if (strcmp(v, "auto") == 0) cfg.ldac_pkt = PAIR_PKT_AUTO;
+            else if (strcmp(v, "2dh5") == 0) cfg.ldac_pkt = PAIR_PKT_2DH5;
+            else if (strcmp(v, "3dh5") == 0) cfg.ldac_pkt = PAIR_PKT_3DH5;
+            else
+            {
+                console_out("ERR slotcfg ldac_pkt\r\n");
+                return true;
+            }
+            apply_pkt_type = true;
+            changed = true;
+        }
         else if (strncmp(sub, "lhdc_hz ", 8) == 0)
         {
             const char *v = sub + 8;
@@ -436,6 +457,20 @@ bool console_cmd_slots(const char *line)
                 console_out("ERR slotcfg lhdc_bits\r\n");
                 return true;
             }
+            changed = true;
+        }
+        else if (strncmp(sub, "lhdc_pkt ", 9) == 0)
+        {
+            const char *v = sub + 9;
+            if (strcmp(v, "auto") == 0) cfg.lhdc_pkt = PAIR_PKT_AUTO;
+            else if (strcmp(v, "2dh5") == 0) cfg.lhdc_pkt = PAIR_PKT_2DH5;
+            else if (strcmp(v, "3dh5") == 0) cfg.lhdc_pkt = PAIR_PKT_3DH5;
+            else
+            {
+                console_out("ERR slotcfg lhdc_pkt\r\n");
+                return true;
+            }
+            apply_pkt_type = true;
             changed = true;
         }
         else if (strncmp(sub, "lhdc ", 5) == 0)
@@ -488,6 +523,10 @@ bool console_cmd_slots(const char *line)
         {
             console_out("ERR slotcfg\r\n");
             return true;
+        }
+        if (apply_pkt_type && pair_slots_cur() == (uint8_t)slot)
+        {
+            a2dp_source_force_packet_type();
         }
         console_printf("OK slotcfg %lu\r\n", slot);
         return true;

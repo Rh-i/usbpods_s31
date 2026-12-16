@@ -14,6 +14,7 @@
 #include "service/log/usbpods_log.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "tusb.h"
@@ -33,26 +34,27 @@ static const char *TAG = "uac2";
 /* ------------------------------------------------------------------ */
 
 static usb_phy_handle_t s_phy;
-static volatile bool    s_streaming;
-static volatile uint8_t s_alt_setting;
-static volatile uint32_t s_rx_bytes;
-static volatile uint32_t s_rx_packets;
+static _Atomic bool     s_streaming;
+static _Atomic uint8_t s_alt_setting;
+static _Atomic uint32_t s_rx_bytes;
+static _Atomic uint32_t s_rx_packets;
 
 static int32_t spk_buf[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX / 4];
 
 /* master + 2 声道 */
-static int8_t  mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
-static int16_t volume[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
+static _Atomic int8_t  mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
+static _Atomic int16_t volume[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];
+static _Atomic bool    s_volume_zero;
 
-volatile uint32_t current_sample_rate = 48000U;
-static volatile uint8_t current_bits = 24U;
-static volatile uint8_t current_bytes_per_sample = 3U;
+_Atomic uint32_t current_sample_rate = 48000U;
+static _Atomic uint8_t current_bits = 24U;
+static _Atomic uint8_t current_bytes_per_sample = 3U;
 
 /* codec 希望主机使用的格式。0 = 还没请求，主机可自选。
    请求通过 CDC 事件通知 TUI 去改 PipeWire；固件接受任意支持的 rate：
    16-bit 编码在 USB 回调里重采样，24-bit 编码要求 rate 匹配。 */
-static volatile uint32_t s_req_rate;
-static volatile uint8_t  s_req_bits;
+static _Atomic uint32_t s_req_rate;
+static _Atomic uint8_t  s_req_bits;
 
 static const uint32_t s_supported_rates[] = {16000U, 32000U, 44100U, 48000U, 88200U, 96000U};
 #define N_SUPPORTED_RATES (sizeof(s_supported_rates) / sizeof(s_supported_rates[0]))
@@ -167,11 +169,11 @@ void usb_audio_get_rx_stats(uint32_t *bytes, uint32_t *packets)
 {
     if (bytes != NULL)
     {
-        *bytes = s_rx_bytes;
+        *bytes = atomic_load(&s_rx_bytes);
     }
     if (packets != NULL)
     {
-        *packets = s_rx_packets;
+        *packets = atomic_load(&s_rx_packets);
     }
 }
 
@@ -254,18 +256,27 @@ void usb_audio_set_host_volume(uint8_t volume_0_127)
     int32_t db;
     if (volume_0_127 == 0U)
     {
-        db = -12800;
+        db = -15360;   /* 与 Feature Unit 公告范围一致：-60 dB 作为静音下限 */
     }
     else
     {
         db = (int32_t)(60.0f * log10f((float)volume_0_127 / 127.0f) * 256.0f);
-        if (db < -12800) db = -12800;
+        if (db < -15360) db = -15360;
         if (db > 0) db = 0;
     }
     for (uint8_t ch = 0U; ch < CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1U; ++ch)
     {
-        volume[ch] = (int16_t)db;
+        atomic_store(&volume[ch], (int16_t)db);
     }
+    atomic_store(&s_volume_zero, volume_0_127 == 0U);
+}
+
+bool usb_audio_is_muted(void)
+{
+    /* 主机 MUTE（master 或双声道同时静音）或 AVRCP 音量为 0 时静音。 */
+    const bool host_mute = atomic_load(&mute[0]) != 0 ||
+                           (atomic_load(&mute[1]) != 0 && atomic_load(&mute[2]) != 0);
+    return host_mute || atomic_load(&s_volume_zero);
 }
 
 void usb_audio_clear_request(void)
@@ -401,7 +412,7 @@ static bool feature_unit_get_request(uint8_t rhport, audio_control_request_t con
             audio_control_range_2_n_t(1) range_vol = {
                 .wNumSubRanges = tu_htole16(1),
                 .subrange[0] = {
-                    .bMin = tu_htole16(-12800),     /* -50 dB */
+                    .bMin = tu_htole16(-15360),     /* -60 dB */
                     .bMax = tu_htole16(0),          /* 0 dB */
                     .bRes = tu_htole16(256),        /* 1 dB */
                 },
@@ -411,7 +422,7 @@ static bool feature_unit_get_request(uint8_t rhport, audio_control_request_t con
         }
         if (request->bRequest == AUDIO_CS_REQ_CUR)
         {
-            audio_control_cur_2_t cur_vol = { .bCur = tu_htole16(volume[request->bChannelNumber]) };
+            audio_control_cur_2_t cur_vol = { .bCur = tu_htole16((uint16_t)atomic_load(&volume[request->bChannelNumber])) };
             return tud_audio_buffer_and_schedule_control_xfer(
                 rhport, (tusb_control_request_t const *)request, &cur_vol, sizeof(cur_vol));
         }
@@ -431,7 +442,8 @@ static bool feature_unit_set_request(uint8_t rhport, audio_control_request_t con
     if (request->bControlSelector == AUDIO_FU_CTRL_MUTE)
     {
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_1_t));
-        mute[request->bChannelNumber] = ((audio_control_cur_1_t const *)buf)->bCur;
+        const int8_t muted = ((audio_control_cur_1_t const *)buf)->bCur;
+        atomic_store(&mute[request->bChannelNumber], muted);
         return true;
     }
     if (request->bControlSelector == AUDIO_FU_CTRL_VOLUME)
@@ -439,17 +451,18 @@ static bool feature_unit_set_request(uint8_t rhport, audio_control_request_t con
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_2_t));
         {
             const int16_t q8 = ((audio_control_cur_2_t const *)buf)->bCur;
-            volume[request->bChannelNumber] = q8;
             int32_t db = q8;
-            if (db < -12800) db = -12800;
+            if (db < -15360) db = -15360;
             if (db > 0) db = 0;
+            atomic_store(&volume[request->bChannelNumber], (int16_t)db);
             uint8_t vol = 0U;
-            if (db > -12799)
+            if (db > -15360)
             {
                 const float amp = powf(10.0f, (float)db / (256.0f * 60.0f));
                 vol = (uint8_t)(amp * 127.0f + 0.5f);
                 if (vol > 127U) vol = 127U;
             }
+            atomic_store(&s_volume_zero, db <= -15360);
             usbpods_usb_volume_changed(vol);
         }
         return true;
@@ -558,8 +571,8 @@ bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received,
     }
 
     const uint16_t n = tud_audio_read(spk_buf, n_bytes_received);
-    s_rx_bytes += n;
-    s_rx_packets++;
+    atomic_fetch_add(&s_rx_bytes, n);
+    atomic_fetch_add(&s_rx_packets, 1U);
 
     /* 两个 alt 的位深都由当前描述符决定。 */
     const uint8_t bytes_per_sample = current_bytes_per_sample;

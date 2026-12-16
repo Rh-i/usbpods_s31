@@ -19,11 +19,13 @@
   - 诊断/AFH：`rates` 增加 `nocp_pkts/nocp_evt/can_evt/ring_acl/ring_evt`；
     标准 HCI 0x0C3F `afh` 命令（`afh`/`all|reset`/`set <20hex>`，链路活跃时需先
     disconnect，远端 AFH 能力可见，MIRAGE cap/class=1）。
-  - LVGL 方屏按 `companion-board-plan.md` 第 8 节：RGB565 并行 IOMUX、PSRAM 帧缓冲、
-    LVGL heap/资源 PSRAM、CPU0 低优先级局部刷新、内部连续块保留给 AAC-LC 64 KiB。
-  - 已知：LHDC 1000 仍贴 2-DH5 200 包/s 空口上限；若从机/RF 完成率低于 200，
-    128 包队列最终会满并触发 SLOT_DROP；当前测试 500 kbps 两帧一包 100 包/s
-    稳定（`pktq=2–5`、`push_drops=0`），900 kbps 不改善；自动回退 500 未启用。
+  - 下一项目/下一工作区规划（本工程不实现）：LVGL 方屏按 `companion-board-plan.md` 第 8 节：
+    RGB565 并行 IOMUX、PSRAM 帧缓冲、LVGL heap/资源 PSRAM、CPU0 低优先级局部刷新；
+    本仓库只做 USBPods USB 声卡（下一步最多增加 I2S/UART 输入）。
+  - 已知：LHDC 1000 仍贴 2-DH5 200 包/s 空口上限；显式 900/1000 若从机/RF 完成率低于
+    200，128 包（约 640 ms）队列最终会满并触发 SLOT_DROP；当前测试 500 kbps 两帧一包
+    100 包/s 稳定（`pktq=0`、`push_drops=0`）。LHDC 已回滚到 v1.0.8 基线，无自动回退
+    500/预缓冲，仅保留包型选择等非 LHDC 核心改动。
 
 - 产品：USB UAC2 → BTstack A2DP Source（SBC / AAC-LC / AAC-ELD / LDAC / LHDC V5）。
 - 统一双核布局：Controller 任务 + 中断、BTstack、全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC）
@@ -87,11 +89,21 @@
     900/1000 固定 200 包/s（1 帧/包），500 两帧/包 100 包/s；旧包型掩码 0x2000/0x1000
     非法被控制器 0x1A 拒绝，现改为合法 0x230E/0x130E。临时把 `lhdc_enc` 移到 CPU0 时
     150 s 长播稳态 200 包/s、零新增丢样；按用户要求恢复 CPU1，改用全量热路径 IRAM
-    （约 20 KiB，编码 bench 200 帧 385.5 ms）、编码任务事件唤醒（10 ms 兜底）与
+    （约 24.6 KiB，编码 bench 200 帧 385.5 ms）、编码任务事件唤醒（10 ms 兜底）与
     128 包 PSRAM 发送队列；MIRAGE 恢复可连接后复测 1000 稳态。
 - 尚未完成：LHDC 96k/24 1000 >1 h 长播/MIRAGE 实际听感/弱信号；ASRC 活跃栈余量；
   `factory` 实际擦除未在真机执行；LDAC 弱信号注入发送失败重试路径；AAC-LC/SBC 60 s
   暂停恢复与多档位（若后续需要）；播放中重连/切槽/扫描停滞注入回归。
+
+- 2026-12-16 收敛修订（未发布；见 [review.md](review.md) 第 12 节）：
+  合并句柄 0 哨兵/原子状态/SBC+AAC+AAC-ELD+LHDC 事件唤醒（LDAC 回归后保留轮询）/slot SAFE 锁/
+  ASRC SPSC 环/包池孤儿回收/包型命名与 console pkt 校验/UAC2 -60 dB 与静音/
+  LHDC 编解码/队列/发送泵回滚到 v1.0.8 基线（128 包/91,136 B、恢复 startup trim，
+  移除本轮预缓冲/KICK/auto 回退/内部 RAM 阈值），其余最新修订保留（含每槽位
+  LDAC+LHDC 包型 auto/2-DH5/3-DH5 可选、NVS v5 等）；主机侧单测 15 项与 HIL 冒烟脚本新增；
+  构建通过（静态 DRAM 69,660 B、镜像 0x165140）。已烧录：重连正常，内部最大连续块恢复
+  90,112 B（约 88 KiB）；LHDC/SBC/AAC、LDAC 2-DH5 实链、ASRC 活跃路径、24-bit alt 和长时
+  回归待补测。
 
 ## 待办优先级
 
@@ -113,24 +125,25 @@
 
 ### P1：结构性改进
 
-1. **LHDC 热函数 IRAM 覆盖**：当前 `.iram1.lhdc`（15,232 B，9 个热函数集合不变）包含
-   编码/去交织入口，但 `lhdc_enc_encode`、`kf_bfly3/4`、`arith` 等每帧调用函数仍在 flash；
-   若 96k/24 长测出现 I-cache 抖动，可在 IRAM 余量允许时继续迁移并跑 `lhdcbench` 对比。
-2. **前端协议共享**：WebUI/TUI 仍各自维护协议解析与端口发现，可抽出
-   `user/tools/usbpods_common/` 减少漂移。
-3. **`tasks` 快照极小 TCB 窗口**：现已在系统状态返回后立即拷贝 name/core，但返回至拷贝
+1. **前端协议共享**：WebUI/TUI 仍各自维护协议解析与端口发现，可抽出
+   `user/tools/usbpods_common/` 减少漂移（已补主机侧解析单测）。
+2. **`tasks` 快照极小 TCB 窗口**：现已在系统状态返回后立即拷贝 name/core，但返回至拷贝
    完成仍有理论删除窗口；彻底解决需调度锁或受保护任务列表配置。
-4. **TUI PipeWire 调用异步化**：主机格式切换的 `pw-cli`/`pw-metadata` 子进程仍在 curses
+3. **TUI PipeWire 调用异步化**：主机格式切换的 `pw-cli`/`pw-metadata` 子进程仍在 curses
    主循环同步执行（超时已限制，节点缺失不再修改全局时钟）；可改为后台线程。
-5. **栈/ISR 余量遥测**：编码任务已有退出 HWM 日志、LHDC 初始化打印 HWM；USB/console/
+4. **栈/ISR 余量遥测**：编码任务已有退出 HWM 日志、LHDC 初始化打印 HWM；USB/console/
    settings/status_led 与 `xIsrStack` 尚无周期遥测，可纳入 `tasks`/`metrics`。
-6. **遗留兼容层清理**：`a2dp_engine.h`/`btstack_avdtp_source.h` legacy 占位、
+5. **遗留兼容层清理**：`a2dp_engine.h`/`btstack_avdtp_source.h` legacy 占位、
    `pico_compat.c` 旧 queue、`algorithm/resamp44/` 未参与构建；确认无依赖后归档/删除。
-7. **WebUI 访问控制**：当前随机令牌只保护 `POST /api/action`（防跨站提交），页面与只读
+   `input_mode`/I2S/UART 入口为下一步 USBPods 输入扩展保留，不在此项清理。
+6. **WebUI 访问控制**：当前随机令牌只保护 `POST /api/action`（防跨站提交），页面与只读
    GET 不鉴权，已在文档和启动警告说明；若需要局域网远程访问，应加反代认证或额外口令，
    不要直接暴露 `--listen 0.0.0.0`。
 
 ### P2：产品扩展
+
+> 以下为下一项目/下一工作区规划；本工程只实现 USBPods USB 声卡（下一步最多增加
+> I2S/UART 输入），不在本工程实现方屏副机、LVGL/触摸或副机底板。
 
 1. 硬件编解码/加速器可行性（先确认 S31 SDK 是否有可用硬件编码器；当前软件编码满足预算）。
 2. 空闲资源上的 LVGL/方屏/触摸交互：先完成 P0 回归；音频/蓝牙实时路径保持独立核心/优先级。

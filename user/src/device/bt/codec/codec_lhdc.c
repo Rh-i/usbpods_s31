@@ -36,6 +36,7 @@
 
 #include "codec.h"
 #include "codec_pkt_pool.h"
+#include "codec_wake.h"
 #include "../a2dp_engine.h"
 #include "../btstack_avdtp_source.h"
 #include "device/usb/uac2.h"
@@ -281,7 +282,7 @@ static bool lhdc_enc_task_start(UBaseType_t prio, uint8_t core)
     return true;
 }
 
-void a2dp_slot_committed_hook(void)
+void codec_lhdc_wake(void)
 {
     if (s_enc_waiting_space) {
         return;   /* 编码任务在等包队列空位，slot 提交不是它等的事件 */
@@ -372,7 +373,7 @@ void codec_lhdc_tick(void){
     if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
     if (ok) {
         /* 包型必须随码率/采样率一起切换（44.1k/1000 例外走 3-DH5）。 */
-        a2dp_source_force_lhdc_packet_type();
+        a2dp_source_force_packet_type();
         ULOG_LITE("LHDC bitrate: %d kbps — applied live\n", codec_lhdc_setting_kbps());
     } else {
         ULOG_LITE("LHDC bitrate: live retune refused — applies at the next connection\n");
@@ -841,7 +842,7 @@ static void lhdc_encoder_task(void *arg)
                     s_live_kbps = (int)kbps;
                 }
                 /* 包型随码率/采样率切换；必须在释放锁后调用，避免
-                   a2dp_source_force_lhdc_packet_type() 再取同一把锁死锁。 */
+                   a2dp_source_force_packet_type() 再取同一把锁死锁。 */
                 apply_pkt_type = true;
             }
         }
@@ -850,7 +851,7 @@ static void lhdc_encoder_task(void *arg)
         if (!audio_slot_pop(&slot_idx)) {
             if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
             if (apply_pkt_type) {
-                a2dp_source_force_lhdc_packet_type();
+                a2dp_source_force_packet_type();
             }
             /* slot 提交由 codec_lhdc_wake_encoder() 立即唤醒；10 ms 仅兜底。 */
             (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
@@ -918,7 +919,7 @@ static void lhdc_encoder_task(void *arg)
 
         if (s_lhdc_lock != NULL) xSemaphoreGive(s_lhdc_lock);
         if (apply_pkt_type) {
-            a2dp_source_force_lhdc_packet_type();
+            a2dp_source_force_packet_type();
         }
 
         if (rc != LHDC_FRET_SUCCESS) {

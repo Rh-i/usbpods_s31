@@ -5,6 +5,7 @@
  * (frame count) + frames; RTP clock advances by frames * samples-per-frame.
  */
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -20,6 +21,7 @@
 #include "service/settings/settings.h"
 #include "service/settings/pair_slots.h"
 #include "codec_pkt_pool.h"
+#include "codec_wake.h"
 
 
 static avdtp_stream_endpoint_t *stream_endpoint_sbc;
@@ -83,8 +85,9 @@ static volatile uint8_t  s_sbc_tail;
 static volatile uint8_t  s_sbc_count;
 static portMUX_TYPE      s_sbc_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t      s_sbc_task;
+static portMUX_TYPE      s_sbc_wake_mux = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t s_sbc_lock;
-static volatile bool     s_sbc_active;
+static _Atomic bool      s_sbc_active;
 /* 当前 SBC 配置下每帧的字节数（固定值）。编码任务先用它判断下一帧
    是否放得下，放不下就把 slot 留在队列里，绝不“先编码再丢弃” —— 那会
    直接吃掉 128 个 PCM 采样，造成周期性断音和噪声。 */
@@ -121,6 +124,12 @@ static void sbc_pkt_consume(void)
         --s_sbc_count;
     }
     taskEXIT_CRITICAL(&s_sbc_mux);
+    codec_sbc_wake();
+}
+
+void codec_sbc_wake(void)
+{
+    codec_wake_task(&s_sbc_wake_mux, &s_sbc_task);
 }
 
 /* 单生产者（SBC 编码任务）/单消费者（BTstack fill）环形队列。
@@ -161,10 +170,10 @@ static void sbc_encoder_task(void *arg)
     {
         /* 只在 A2DP 真正 STREAMING 时编码。SUSPEND 期间继续编码只会把
            旧 PCM 灌满包队列，重启流时先播出这几百毫秒的旧音频。 */
-        if (!s_sbc_active || !check_is_streaming() ||
+        if (!atomic_load(&s_sbc_active) || !check_is_streaming() ||
             s_sbc_count >= SBC_PKT_QUEUE)
         {
-            vTaskDelay(pdMS_TO_TICKS(2));
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
             continue;
         }
 
@@ -192,7 +201,7 @@ static void sbc_encoder_task(void *arg)
             /* 锁只包住编码器状态和 slot 的取/还；等 slot 的时间不再持锁，
                避免 sbc_stop_task()/重配在 BTstack 任务上阻塞 18 ms。 */
             if (s_sbc_lock != NULL) xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
-            if (!s_sbc_active || !check_is_streaming())
+            if (!atomic_load(&s_sbc_active) || !check_is_streaming())
             {
                 if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
                 break;
@@ -204,7 +213,7 @@ static void sbc_encoder_task(void *arg)
                 if (s_sbc_lock != NULL) xSemaphoreGive(s_sbc_lock);
                 if (frames == 0U) break;
                 if ((btstack_run_loop_get_time_ms() - batch_start) >= 18U) break;
-                vTaskDelay(1);
+                (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
                 continue;
             }
 
@@ -226,13 +235,13 @@ static void sbc_encoder_task(void *arg)
         }
         if (frames == 0U)
         {
-            vTaskDelay(1);
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
             continue;
         }
         pkt[0] = frames;
         /* 在 SBC 互斥锁内完成 PSRAM 包入队，避免 flush 重配并发写。 */
         if (s_sbc_lock != NULL) xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
-        if (s_sbc_active && check_is_streaming())
+        if (atomic_load(&s_sbc_active) && check_is_streaming())
         {
             (void)sbc_pkt_push(pkt, (uint16_t)(bytes + SBC_PAYLOAD_HDR), frames);
         }
@@ -242,19 +251,23 @@ static void sbc_encoder_task(void *arg)
 
 static void sbc_stop_task(void)
 {
-    s_sbc_active = false;
+    atomic_store(&s_sbc_active, false);
     /* 持锁删除：先 take 再 vTaskDelete，编码任务不可能在删除瞬间持有
        这个 mutex；否则下一次 stop 会永久阻塞在 portMAX_DELAY。 */
     if (s_sbc_lock != NULL)
     {
         xSemaphoreTake(s_sbc_lock, portMAX_DELAY);
     }
-    if (s_sbc_task != NULL)
+    TaskHandle_t task = NULL;
+    portENTER_CRITICAL_SAFE(&s_sbc_wake_mux);
+    task = s_sbc_task;
+    s_sbc_task = NULL;
+    portEXIT_CRITICAL_SAFE(&s_sbc_wake_mux);
+    if (task != NULL)
     {
         ULOG_LITE("sbc_enc stack HWM: %u\n",
-                  (unsigned)uxTaskGetStackHighWaterMark(s_sbc_task));
-        vTaskDelete(s_sbc_task);
-        s_sbc_task = NULL;
+                  (unsigned)uxTaskGetStackHighWaterMark(task));
+        vTaskDelete(task);
     }
     if (s_sbc_lock != NULL)
     {
@@ -529,17 +542,21 @@ void codec_sbc_on_configuration(const uint8_t *packet){
         return;
     }
     sbc_pkt_reset();
-    s_sbc_active = true;
+    atomic_store(&s_sbc_active, true);
+    TaskHandle_t task = NULL;
     if (xTaskCreatePinnedToCore(sbc_encoder_task, "sbc_enc", 8192, NULL, 6,
-                                &s_sbc_task, 1) != pdPASS)
+                                &task, 1) != pdPASS)
     {
         ULOG_ERR("SBC: encoder task create failed — synchronous fallback\n");
-        s_sbc_active = false;
-        s_sbc_task = NULL;
+        atomic_store(&s_sbc_active, false);
+        task = NULL;
         /* 同步 fallback 不经过包队列；归还共享池给后续 codec。 */
         codec_pkt_pool_release(CODEC_PKT_OWNER_SBC);
         s_sbc_q = NULL;
     }
+    portENTER_CRITICAL_SAFE(&s_sbc_wake_mux);
+    s_sbc_task = task;
+    portEXIT_CRITICAL_SAFE(&s_sbc_wake_mux);
 
     cur_codec = CODEC_ID_SBC;
 

@@ -49,6 +49,9 @@ bool usb_audio_request_format(uint32_t rate, uint8_t bits);
 /** @brief 用 0..127 的 AVRCP 刻度更新 UAC2 Feature Unit 音量状态 */
 void usb_audio_set_host_volume(uint8_t volume_0_127);
 
+/** @brief UAC2 Feature Unit MUTE 或音量 0（-60 dB 下限）时为 true */
+bool usb_audio_is_muted(void);
+
 /** @brief 清除未完成的格式请求（ACL 断开/codec release） */
 void usb_audio_clear_request(void);
 

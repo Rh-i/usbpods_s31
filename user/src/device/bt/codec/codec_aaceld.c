@@ -7,6 +7,7 @@
  * to S16, so the encoder always sees 48k/16.
  */
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -18,6 +19,7 @@
 #include "codec.h"
 #include "codec_fdk.h"
 #include "codec_pkt_pool.h"
+#include "codec_wake.h"
 #include "service/log/usbpods_log.h"
 #include "service/mode/bt_core_mode.h"
 #include "../a2dp_engine.h"
@@ -56,7 +58,8 @@ static volatile uint8_t s_eld_tail;
 static volatile uint8_t s_eld_count;
 static portMUX_TYPE     s_eld_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t     s_eld_task;
-static volatile bool    s_eld_active;
+static portMUX_TYPE     s_eld_wake_mux = portMUX_INITIALIZER_UNLOCKED;
+static _Atomic bool     s_eld_active;
 /* 发送背压重试状态，语义同 LDAC/LHDC：保留当前 AU 包 2 ms 后重试。 */
 static volatile bool    s_eld_send_retry_pending;
 static volatile int64_t s_eld_send_retry_at_us;
@@ -92,6 +95,12 @@ static void eld_pkt_consume(void)
         --s_eld_count;
     }
     taskEXIT_CRITICAL(&s_eld_mux);
+    codec_aaceld_wake();
+}
+
+void codec_aaceld_wake(void)
+{
+    codec_wake_task(&s_eld_wake_mux, &s_eld_task);
 }
 
 /* 单生产者（ELD 编码任务）/单消费者（BTstack fill）环形队列。
@@ -253,14 +262,14 @@ static void aaceld_encoder_task(void *arg)
 
     for (;;)
     {
-        if (!s_eld_active || handleAAC == NULL || !check_is_streaming())
+        if (!atomic_load(&s_eld_active) || handleAAC == NULL || !check_is_streaming())
         {
-            vTaskDelay(pdMS_TO_TICKS(5));
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
             continue;
         }
         if (s_eld_count >= ELD_PKT_QUEUE)
         {
-            vTaskDelay(1);
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
             continue;
         }
 
@@ -279,8 +288,8 @@ static void aaceld_encoder_task(void *arg)
         while (frames < 3U)
         {
             codec_fdk_lock();
-            if (!s_eld_active || handleAAC == NULL || aacinf.inputChannels == 0 ||
-                !check_is_streaming())
+            if (!atomic_load(&s_eld_active) || handleAAC == NULL ||
+                aacinf.inputChannels == 0 || !check_is_streaming())
             {
                 codec_fdk_unlock();
                 break;
@@ -291,14 +300,14 @@ static void aaceld_encoder_task(void *arg)
                 codec_fdk_unlock();
                 if (frames == 0U)
                 {
-                    vTaskDelay(1);
+                    (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
                     break;
                 }
                 if ((btstack_run_loop_get_time_ms() - batch_start) >= 25U)
                 {
                     break;
                 }
-                vTaskDelay(1);
+                (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
                 continue;
             }
 
@@ -357,7 +366,7 @@ static void aaceld_encoder_task(void *arg)
                 if (frames > 0U)
                 {
                     codec_fdk_lock();
-                    if (s_eld_active && check_is_streaming())
+                    if (atomic_load(&s_eld_active) && check_is_streaming())
                     {
                         eld_pkt_push(pkt, len, frames);
                     }
@@ -380,7 +389,7 @@ static void aaceld_encoder_task(void *arg)
                 /* 当前批已有完整 AU：先发布这一包，再把刚编码的 AU 放进新包，
                    不要像以前一样 break 后把已编码 AU 静默丢掉。 */
                 codec_fdk_lock();
-                if (s_eld_active && check_is_streaming())
+                if (atomic_load(&s_eld_active) && check_is_streaming())
                 {
                     eld_pkt_push(pkt, len, frames);
                 }
@@ -400,11 +409,11 @@ static void aaceld_encoder_task(void *arg)
             ++frames;
         }
 
-        if (frames > 0U && s_eld_active && check_is_streaming())
+        if (frames > 0U && atomic_load(&s_eld_active) && check_is_streaming())
         {
             /* 在 FDK 锁内完成 PSRAM 包入队，与 flush/重配互斥。 */
             codec_fdk_lock();
-            if (s_eld_active && check_is_streaming())
+            if (atomic_load(&s_eld_active) && check_is_streaming())
             {
                 eld_pkt_push(pkt, len, frames);
             }
@@ -415,16 +424,20 @@ static void aaceld_encoder_task(void *arg)
 
 static void aaceld_stop_task(void)
 {
-    s_eld_active = false;
+    atomic_store(&s_eld_active, false);
     /* 持锁删除任务（任务拿到 FDK 锁后才复查 active），避免删除持有
        s_fdk_lock 的任务后锁永远无法释放。 */
     unsigned hwm = 0U;
     codec_fdk_lock();
-    if (s_eld_task != NULL)
+    TaskHandle_t task = NULL;
+    portENTER_CRITICAL_SAFE(&s_eld_wake_mux);
+    task = s_eld_task;
+    s_eld_task = NULL;
+    portEXIT_CRITICAL_SAFE(&s_eld_wake_mux);
+    if (task != NULL)
     {
-        hwm = (unsigned)uxTaskGetStackHighWaterMark(s_eld_task);
-        vTaskDelete(s_eld_task);
-        s_eld_task = NULL;
+        hwm = (unsigned)uxTaskGetStackHighWaterMark(task);
+        vTaskDelete(task);
     }
     codec_fdk_unlock();
     if (hwm != 0U)
@@ -464,7 +477,7 @@ static int aaceld_fill(a2dp_media_sending_context_t *context)
         }
         return 0;
     }
-    if (!s_eld_active || context->codec_ready_to_send != 0U) {
+    if (!atomic_load(&s_eld_active) || context->codec_ready_to_send != 0U) {
         return 0;
     }
     eld_pkt_t *pkt = eld_pkt_peek();
@@ -646,7 +659,7 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
     audio_timer_interval = 5;
     if (!audio_slot_queue_configure_with_count((uint16_t)acc_num_simples, AUDIO_SLOT_COUNT_ELD)) {
         ULOG_ERR("AAC-ELD: slot arena allocation failed — aborting setup\n");
-        s_eld_active = false;
+        atomic_store(&s_eld_active, false);
         codec_fdk_release();
         return;
     }
@@ -654,24 +667,28 @@ void codec_aaceld_on_configuration(const uint8_t *packet)
         CODEC_PKT_OWNER_AACELD, sizeof(eld_pkt_t) * (size_t)ELD_PKT_QUEUE);
     if (s_eld_pkts == NULL) {
         ULOG_ERR("AAC-ELD: packet pool busy — aborting setup\n");
-        s_eld_active = false;
+        atomic_store(&s_eld_active, false);
         codec_fdk_release();
         return;
     }
     eld_pkt_reset();
-    s_eld_active = true;
+    atomic_store(&s_eld_active, true);
     const uint8_t eld_core = bt_core_mode_eld_core(bt_core_mode_load());
+    TaskHandle_t task = NULL;
     if (xTaskCreatePinnedToCore(aaceld_encoder_task, "eld_enc", 16384, NULL, 6,
-                                &s_eld_task, eld_core) != pdPASS) {
+                                &task, eld_core) != pdPASS) {
         ULOG_ERR("AAC-ELD: encoder task create failed — aborting setup\n");
-        s_eld_active = false;
-        s_eld_task = NULL;
+        atomic_store(&s_eld_active, false);
+        task = NULL;
         codec_pkt_pool_release(CODEC_PKT_OWNER_AACELD);
         s_eld_pkts = NULL;
         codec_fdk_release();
         cur_codec = CODEC_ID_NONE;
         return;
     }
+    portENTER_CRITICAL_SAFE(&s_eld_wake_mux);
+    s_eld_task = task;
+    portEXIT_CRITICAL_SAFE(&s_eld_wake_mux);
     cur_codec = CODEC_ID_AACELD;
 
     ULOG_LITE("AAC-ELD setup: %u Hz / 16-bit / frame %u / %lu kbps / raw AU (core1)\n",

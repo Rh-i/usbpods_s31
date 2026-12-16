@@ -236,7 +236,7 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 - **编码轮换（A6）**：逐个关闭优先级后重连验证：
   - AAC-LC 48k/16 256 kbps：USB 48k/16，`rx≈191,976 B/s`、`tx≈47 包/s`、CPU1≈51–52%、
     `slot_arena=65,536 B`、`sram_free=157,299 B`、`sram_largest=92,160 B`、PSRAM used≈100 KiB、
-    `aac_enc` HWM 11,700 B（20 KiB 栈），稳态丢样/失败=0。
+    `aac_enc` HWM 11,700 B（当时 20 KiB 栈，现为 16 KiB），稳态丢样/失败=0。
   - SBC 48k/16 bitpool 53：USB 48k/16，`rx≈192,000 B/s`、`tx≈51 包/s`、CPU1≈21–22%、
     `slot_arena=8,192 B`、`sram_free=263,179 B`、`sram_largest=196,608 B`、PSRAM used=16,616 B、
     `sbc_enc` HWM 6,444 B（8 KiB 栈），稳态丢样/失败=0。
@@ -354,7 +354,7 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
     MIRAGE 不支持 EDR3（0xCC18/0xCF1E 均被 0x1A 拒绝）。临时将 `lhdc_enc` 放 CPU0
     时 96k/24/1000 150 s 音乐长播稳态 200 包/s、pktq 0–1、无新增丢样；按用户要求
     最终恢复全部编码任务/ASRC 在 CPU1、CPU0 只跑 USB/控制台/设置/状态灯，并以
-    全量 `.iram1.lhdc` 热路径（编码/FFT/算术编码/缓冲约 20 KiB，`lhdcbench 96000 24 7`
+    全量 `.iram1.lhdc` 热路径（编码/FFT/算术编码/缓冲约 24.6 KiB，`lhdcbench 96000 24 7`
     200 帧 385,548 us）、编码任务事件唤醒（10 ms 兜底替代 1 ms 轮询）、128 包队列优化；
     CPU1 布局下的 1000 长播待 MIRAGE 恢复可连接后复测（本次复测时 MIRAGE 不在可连接
     状态，槽位 1 AirPods 连接正常）。状态灯改为 10 ms 刷新低亮度快速彩虹渐变
@@ -384,7 +384,43 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 - **AFH**：MIRAGE 远端 `remote_afh_cap=1 remote_afh_class=1`；`afh all` 在断开时
   返回 `status=0x00`，有 ACL 时返回 `0x0C Command Disallowed`（控制台先提示
   `ERR afh link active`）；开启的 host classification 在重启后清除（`sent=0`）。
-- **LVGL**：硬件方案已写入 `companion-board-plan.md` 第 8 节，尚未实现显示驱动。
+- **LVGL**：硬件方案已写入 `companion-board-plan.md` 第 8 节，属于下一项目规划，本工程不实现显示驱动。
+- **2026-12-16 收敛修订（已烧录，`0x165140`、静态 DRAM 69,660 B）**：
+  - AirPods Pro / AAC-ELD 48k/16 256 kbps 活跃播放：`push_drops=0`、`send_fails=0`、
+    `nocp_pkts==nocp_evt==can_evt==tx`、`slot_ready≈0`，CPU1≈77–78%，`slot_arena=11,520 B`、
+    `sram_free≈194.6 KiB`、`sram_largest=129,024 B`；`tasks` 余量 `btstack 12,960`、
+    `eld_enc 6,688`、`usb 3,096`、`asrc 2,600` 字节。
+  - UAC2：`amixer -c 2` 显示 `PCM Playback Volume` -60..0 dB、`PCM Playback Switch` off/on
+    写回正常（测试时短暂静音后已恢复 on）。
+  - WF-1000XM4 / LDAC 96k/24 990：重连后 `tx≈187–188 包/s`、`push_drops=0`、`send_fails=0`、
+    `nocp_pkts==nocp_evt==can_evt`、`slot_ready≈0–2`，steady `sram_free≈181.7 KiB`、
+    `sram_largest=116,736 B`、`slot_arena=49,152 B`；期间将槽位 3 TX 从固定 4 dBm 改为
+    `auto`（更利于 LDAC 990 余量）。
+  - LHDC 编解码/队列/发送泵回滚到 v1.0.8 基线：128 包（约 640 ms）、PSRAM 共享包池
+    91,136 B、恢复 startup resync/trim；本轮预缓冲/KICK/auto 回退 500/内部 RAM 优先阈值
+    移除。回滚后上板重连正常：`sram_free=155,575 B`、`sram_largest=90,112 B`（约 88 KiB）、
+    `slot_arena=46,080 B`、`ps_used=115,940 B`。
+  - 回归记录：LDAC 曾因本轮对 `codec_ldac.c` 的唤醒/原子改造出现 147–155 包/s、持续
+    `SLOT_DROP`；回退该文件到基线轮询实现后恢复正常。其余编码器与 ASRC 活跃路径、
+    24-bit alt、HIL 脚本（需独占产品 CDC 口）仍待补测。
+  - MIRAGE / LHDC 96k/24 1000（槽位 2）：重连后实测 `tx=200 包/s`、`pktq=1`、
+    `push_drops=0`、`send_fails=0`、`nocp==can_evt==tx`、`slot_ready=0`、CPU1≈56–65%；
+    曾观察到 air 完成率降到约 193 包/s 时发送队列填满并连续 `SLOT_DROP`。已将 startup
+    resync 清空积压包后的编码时间戳/序号回退到最后已发送包之后并新增 `LHDC_RESYNC` trace；
+    新增 4 包（约 20 ms）流开始预缓冲与包空->非空即时 KICK 发送；在 200–209 包/s 窗口
+    `pktq≈8–13`、`push_drops=0`。
+  - AFH 对比（同一 MIRAGE/96k/24 1000）：`afh all` 三个 1 s 窗口 `tx=190/209/203`、
+    `push_drops=0`、`pktq=13/8/10`；`afh set 0000000000ffffffff7f`（仅允许信道 40–78，
+    39 个信道）后 `tx=178/194/193`、`pktq=25/43/49`（更差），已恢复 `afh all`；
+    结论是该环境不宜缩减 AFH 信道图。
+  - **LHDC 回滚记录**：回滚前曾实现 auto 回退 500 与不跳音 resync，但按用户要求 LHDC
+    已整体回滚到 v1.0.8 基线，上述行为撤销；其他模块（包型选择、ASRC、UAC2、句柄/锁/
+    原子修正、包池孤儿回收）保留最新。
+  - **LDAC/LHDC 包型选择实测**：WebUI `/api/action` 对 `lhdc_pkt` 2dh5/3dh5/auto 往返成功，
+    LHDC 实时下发 `PKT_TYPE` 掩码 0x230E/0x130E；MIRAGE 对 2-DH5 命令 status=0，对
+    3-DH5 返回 status=0x1A Unsupported Remote Feature（耳机不支持 EDR3/3-DH5）。槽位 3
+    （WF-1000XM4）`ldac_pkt` 2dh5/3dh5/auto 读写往返成功，LDAC 实链 2-DH5/3-DH5 切换待连接验证。
+    槽位 2 显式 1000 档当前链路 tx≈176–187 包/s、`pktq` 31–32、持续丢样；切回 auto 才回退。
 
 ## 5. 当前变更后必须复测的清单
 
@@ -405,5 +441,5 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 6. **内存/调度回归**：`tasks`、`metrics`、`MEM2` 检查 CPU1 余量、`sram_largest` 和
    `btstack`/`asrc`/编码任务栈 HWM 日志；确认 ASRC 3 KiB 栈在活跃 44.1/48k 重采样下余量；
    验证 96k/24 1000 常态长播稳定性（MIRAGE 恢复供电后），以及 VHCI 发送快速失败不会在
-   ACL 忙时破坏 BTstack 状态机；确认静态 DRAM 69,612 B 与旧 NVS 兼容。
+   ACL 忙时破坏 BTstack 状态机；确认静态 DRAM 69,660 B 与旧 NVS 兼容（2026-12-16 修订后数字）。
 7. **工具回归**：WebUI/TUI 的端口发现、重连、槽位/编码切换、trace 导出、`tasks` 命令。

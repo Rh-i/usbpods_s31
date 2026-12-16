@@ -50,7 +50,17 @@ typedef struct __attribute__((packed))
     int8_t  tx_dbm;         /* fixed value */
     uint8_t aac_hz;         /* 0=auto, 1=44100, 2=48000 (AAC-LC 16-bit fixed) */
     uint8_t sbc_hz;         /* 0=auto, 1=44100, 2=48000 (SBC 16-bit fixed) */
+    uint8_t ldac_pkt;       /* 0=auto, 1=2-DH5 only, 2=3-DH5 only */
+    uint8_t lhdc_pkt;       /* 0=auto, 1=2-DH5 only, 2=3-DH5 only */
 } pair_slot_audio_t;
+
+/* Per-slot Bluetooth ACL packet type preference (EDR 5-slot). */
+enum
+{
+    PAIR_PKT_AUTO = 0U,
+    PAIR_PKT_2DH5 = 1U,
+    PAIR_PKT_3DH5 = 2U,
+};
 
 /* Load the table; if absent, import up to 4 entries from settings()->saved[]
    so an existing AirPods pairing becomes slot 1 without re-pairing. */

@@ -89,8 +89,8 @@ static void bt_cmd_drain(void *context)
             case BT_CMD_READ_RSSI:          a2dp_source_read_rssi(); break;
             case BT_CMD_CONSOLE_DISCONNECT: a2dp_source_console_disconnect(); break;
             case BT_CMD_SET_VOLUME:         set_bt_volume(cmd.volume); break;
-            case BT_CMD_FORCE_2DH5:         a2dp_source_force_2dh5(); break;
-            case BT_CMD_FORCE_3DH5:         a2dp_source_force_3dh5(); break;
+            case BT_CMD_FORCE_2DH5:         a2dp_source_set_2dh5_only(); break;
+            case BT_CMD_FORCE_3DH5:         a2dp_source_set_3dh5_only(); break;
             case BT_CMD_USB_FORMAT:         usbpods_usb_format_changed(cmd.rate, cmd.bits); break;
             case BT_CMD_USB_STREAM_STOP:    a2dp_usb_stream_stop(); break;
             case BT_CMD_USB_STREAM_START:   a2dp_usb_stream_start(); break;

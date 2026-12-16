@@ -37,6 +37,7 @@
 #include "a2dp_engine.h"
 #include "codec/codec.h"
 #include "codec/codec_fdk.h"
+#include "codec/codec_pkt_pool.h"
 
 #include "bsp/led_mode.h"
 #include "device/usb/uac2.h"
@@ -58,7 +59,7 @@ a2dp_stream_context_t        sc;
 uint16_t media_codec_config_len;
 uint8_t  media_codec_config_data[AVDTP_MAX_MEDIA_CODEC_CONFIG_LEN];
 
-volatile uint8_t cur_codec;
+_Atomic uint8_t cur_codec;
 uint8_t  audio_timer_interval = 5;
 uint16_t acc_num_simples      = 128;
 uint16_t rtp_samples_per_frame = 128;
@@ -135,15 +136,15 @@ void codec_fdk_unlock(void)
 
 /* ==================== 本地状态 ==================== */
 
-static volatile int      s_current_sample_rate = 48000;
-static volatile bool     s_usb_streaming;
-static volatile uint32_t s_last_usb_pcm_ms;      /* 任意 USB PCM 活动（wake poll） */
-static volatile uint32_t s_last_usb_pcm_ok_ms;   /* 真正进入 slot 的 PCM（静音判定） */
-volatile bool            s_streaming;
+static _Atomic int       s_current_sample_rate = 48000;
+static _Atomic bool      s_usb_streaming;
+static _Atomic uint32_t  s_last_usb_pcm_ms;      /* 任意 USB PCM 活动（wake poll） */
+static _Atomic uint32_t  s_last_usb_pcm_ok_ms;   /* 真正进入 slot 的 PCM（静音判定） */
+_Atomic bool             s_streaming;
 static volatile bool     s_connected;
 static volatile bool     s_avrcp_volume_changed;
 static volatile bool     s_muted;
-static uint16_t          s_con_handle;
+static uint16_t          s_con_handle = HCI_CON_HANDLE_INVALID;
 static bd_addr_t         s_peer_addr;
 static uint8_t           s_remote_caps;   /* PAIR_CAPS_* seen on this link */
 
@@ -198,8 +199,9 @@ static void apply_slot_audio_cfg(const uint8_t mac[6])
     {
         (void)tx_power_set_dbm(cfg.tx_dbm);
     }
-    ULOG_LITE("slot %d audio cfg: codec_dis=0x%02x ldac=%u lhdc=%u tx=%s%d\n",
-           slot, cfg.codec_dis, cfg.ldac_quality, cfg.lhdc_rate,
+    ULOG_LITE("slot %d audio cfg: codec_dis=0x%02x ldac=%u pkt=%u lhdc=%u pkt=%u tx=%s%d\n",
+           slot, cfg.codec_dis, cfg.ldac_quality, cfg.ldac_pkt,
+           cfg.lhdc_rate, cfg.lhdc_pkt,
            cfg.tx_mode == 0U ? "auto" : "", cfg.tx_mode == 0U ? 0 : cfg.tx_dbm);
 }
 static bd_addr_t         s_scan_peer;
@@ -381,14 +383,14 @@ void emit_state(const char *state)
 {
     /* 防御：仍有 ACL/编码状态时不能对外报 idle（旧路径可能在切槽/forget
        等竞态里误报，导致 WebUI/TUI 显示“空闲 槽位 N 编码”）。 */
-    if (strcmp(state, "idle") == 0 && s_con_handle != 0U)
+    if (strcmp(state, "idle") == 0 && s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         ULOG_LITE("emit_state: suppress idle while handle 0x%04x active\n",
                   (unsigned)s_con_handle);
         state = s_streaming ? "connected" : "connecting";
     }
     char mac[18];
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
                  s_peer_addr[0], s_peer_addr[1], s_peer_addr[2],
@@ -400,7 +402,7 @@ void emit_state(const char *state)
     }
     emit_event("EVT STATE state=%s slot=%u mac=%s codec=%s vol=%u",
                state, (unsigned)pair_slots_cur(), mac,
-               codec_label(s_con_handle != 0U ? cur_codec : 0U),
+               codec_label(s_con_handle != HCI_CON_HANDLE_INVALID ? cur_codec : 0U),
                (unsigned)media_tracker.volume);
 }
 
@@ -585,7 +587,7 @@ void usbpods_usb_pcm_rx(const int16_t *pcm, size_t frames)
        拷贝、丢样计数和编码任务唤醒。 */
     const uint32_t now_ms = btstack_run_loop_get_time_ms();
     s_last_usb_pcm_ms = now_ms;
-    if (!s_streaming)
+    if (!atomic_load(&s_streaming) || usb_audio_is_muted())
     {
         return;
     }
@@ -619,7 +621,7 @@ void usbpods_usb_pcm_rx_s24(const uint8_t *pcm, size_t frames)
     /* 同 s16 路径：仅在 A2DP 真正 streaming 时生产 slot。 */
     const uint32_t now_ms = btstack_run_loop_get_time_ms();
     s_last_usb_pcm_ms = now_ms;
-    if (!s_streaming)
+    if (!atomic_load(&s_streaming) || usb_audio_is_muted())
     {
         return;
     }
@@ -871,6 +873,7 @@ const uint8_t *a2dp_source_peer_addr(void)
     return s_peer_addr;
 }
 
+
 uint32_t a2dp_source_live_kbps(void)
 {
     if (cur_codec == CODEC_ID_SBC)
@@ -972,6 +975,7 @@ void set_next_capablity_and_start_stream(void)
     }
 
     cur_codec = CODEC_ID_NONE;
+    codec_pkt_pool_reclaim_orphan();
     ULOG_LITE("A2DP: no usable codec for this peer\n");
     emit_event("EVT A2DP no-codec");
 }
@@ -987,7 +991,7 @@ void avdtp_source_establish_stream(void)
 void a2dp_source_connect_addr(const uint8_t mac[6])
 {
     if (!bt_on_main_thread()) { (void)bt_post_mac(BT_CMD_CONNECT_ADDR, mac); return; }
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         /* 仍有活动 ACL：不能覆盖 s_peer_addr/media_tracker，否则旧链路
            的断开/重连事件会串到新目标上。先显式断开再重拨。 */
@@ -1051,7 +1055,7 @@ void a2dp_source_connect_addr(const uint8_t mac[6])
         else
         {
             ULOG_LITE("create_connection rejected (%d), idle\n", st);
-            if (s_con_handle == 0U)
+            if (s_con_handle == HCI_CON_HANDLE_INVALID)
             {
                 emit_state("idle");
             }
@@ -1180,7 +1184,7 @@ void start_led_blink(void)
 static void boot_connect_handler(btstack_timer_source_t *ts)
 {
     (void)ts;
-    if (!s_boot_retry_active || s_con_handle != 0U || s_connect_pending)
+    if (!s_boot_retry_active || s_con_handle != HCI_CON_HANDLE_INVALID || s_connect_pending)
     {
         return;
     }
@@ -1226,37 +1230,107 @@ static void avrcp_retry_handler(btstack_timer_source_t *ts)
 
 /* HCI 包型参数中 BR 位是“允许位”，EDR 位是“禁止位”（NO_2_DHx 等）：
    合法掩码必须至少保留一个 BR 位（这里只保留 DM1 作为占位，媒体包远大于
-   17B 不会走它）。LHDC >=900 只允许 2-DH5：0x230E；历史代码的 0x2000
-   BR 位全 0 属于非法掩码，控制器以 0x1A Unsupported Remote Feature 拒绝。
-   函数/日志名保留历史含义（force_3dh5 实际选 2-DH5，force_2dh5 实际选
-   3-DH5）。 */
-static bool lhdc_use_3dh5(void)
+   17B 不会走它）。0x230E 仅允许 2-DH5；0x130E 仅允许 3-DH5。
+   每槽位可选 auto/2-DH5/3-DH5（pair_slot_audio_t::ldac_pkt/lhdc_pkt），
+   显式选择优先；auto 沿用原有按编码/码率自动选择规则。 */
+static bool active_slot_audio_cfg(pair_slot_audio_t *out)
 {
+    int slot = pair_slots_find_by_mac(s_peer_addr);
+    if (slot <= 0)
+    {
+        slot = (int)pair_slots_cur();
+    }
+    return slot > 0 && pair_slots_audio_get((uint8_t)slot, out);
+}
+
+static uint8_t active_pkt_pref(bool lhdc)
+{
+    pair_slot_audio_t cfg;
+    if (!active_slot_audio_cfg(&cfg))
+    {
+        return PAIR_PKT_AUTO;
+    }
+    return lhdc ? cfg.lhdc_pkt : cfg.ldac_pkt;
+}
+
+static bool lhdc_use_2dh5_only(void)
+{
+    const uint8_t pref = active_pkt_pref(true);
+    if (pref == PAIR_PKT_2DH5)
+    {
+        return true;
+    }
+    if (pref == PAIR_PKT_3DH5)
+    {
+        return false;
+    }
+    /* auto 规则：>=900 走 2-DH5（44.1k/1000 的单包约 684 B 超过 2-DH5
+       的 679 B ACL 上限，仍走 3-DH5；48k/96k/1000 走 2-DH5）。 */
     const int kbps = codec_lhdc_live_kbps();
     if (kbps < 900) {
         return false;
     }
-    /* 44.1k/1000 的单包约 684 B（LHDC 2B 头 + 682B 编码帧），超过
-       2-DH5 的 679B ACL 上限；这一档必须用 0x1000（实际 3-DH5，
-       1021B 上限）。48k/96k/1000 仍走 2-DH5。 */
     if (kbps >= 1000 && get_current_sample_rate() <= 44100) {
         return false;
     }
     return true;
 }
 
-/* 实时改码率后重新选择 LHDC 包型；编码任务/BTstack 上下文都可调用，
-   内部会通过 bt_post_simple 回到主线程。 */
-void a2dp_source_force_lhdc_packet_type(void)
+static bool ldac_use_2dh5_only(void)
 {
-    audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x0001U,
-                    (uint32_t)codec_lhdc_live_kbps(),
-                    (uint32_t)get_current_sample_rate());
-    if (lhdc_use_3dh5()) {
-        a2dp_source_force_3dh5();
-    } else {
-        a2dp_source_force_2dh5();
+    /* auto 保持既有 LDAC 行为（3-DH5）；显式选择可切到 2-DH5。 */
+    return active_pkt_pref(false) == PAIR_PKT_2DH5;
+}
+
+static void apply_current_codec_packet_type(void)
+{
+    if (cur_codec == CODEC_ID_LDAC)
+    {
+        if (ldac_use_2dh5_only()) {
+            a2dp_source_set_2dh5_only();
+        } else {
+            a2dp_source_set_3dh5_only();
+        }
     }
+#ifdef HAVE_LHDC
+    else if (cur_codec == CODEC_ID_LHDC)
+    {
+        if (lhdc_use_2dh5_only()) {
+            a2dp_source_set_2dh5_only();
+        } else {
+            a2dp_source_set_3dh5_only();
+        }
+    }
+#endif
+}
+
+/* 码率/槽位包型配置变化后重新选择当前编码的包型；编码任务/BTstack
+   上下文都可调用，内部会通过 bt_post_simple 回到主线程。 */
+void a2dp_source_force_packet_type(void)
+{
+    if (cur_codec == CODEC_ID_LDAC)
+    {
+        uint32_t kbps = 0U;
+        switch (settings()->ldac_quality)
+        {
+            case 1: kbps = 330U; break;
+            case 3: kbps = 990U; break;
+            case 4: kbps = 0U; break;
+            default: kbps = 660U; break;
+        }
+        audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x0001U, kbps,
+                        (uint32_t)get_current_sample_rate());
+        apply_current_codec_packet_type();
+    }
+#ifdef HAVE_LHDC
+    else if (cur_codec == CODEC_ID_LHDC)
+    {
+        audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x0001U,
+                        (uint32_t)codec_lhdc_live_kbps(),
+                        (uint32_t)get_current_sample_rate());
+        apply_current_codec_packet_type();
+    }
+#endif
 }
 
 static void avrcp_connect_start(void)
@@ -1325,7 +1399,7 @@ static void usb_wake_poll_handler(btstack_timer_source_t *ts)
 static void open_retry_handler(btstack_timer_source_t *ts)
 {
     (void)ts;
-    if (!s_connected || s_con_handle == 0U)
+    if (!s_connected || s_con_handle == HCI_CON_HANDLE_INVALID)
     {
         return;
     }
@@ -1382,7 +1456,7 @@ static void redial_current_slot(void)
         s_pending_slot = slot;
     }
     s_user_disconnect = false;
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         audio_link_quiesce("redial");
         gap_disconnect(s_con_handle);
@@ -1530,7 +1604,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 
                 /* AirPods 可能刚接受 ACL、还没准备好 SDP。保持 ACL，
                    在同一链路上隔 3 秒重试，最多 3 次。 */
-                if (s_sdp_retries < 3U && s_con_handle != 0U)
+                if (s_sdp_retries < 3U && s_con_handle != HCI_CON_HANDLE_INVALID)
                 {
                     s_sdp_retries++;
                     ULOG_LITE("AVDTP failed: status %u, retry %u/3 on same ACL\n",
@@ -1546,7 +1620,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 }
 
                 ULOG_LITE("AVDTP signaling failed: status %u, retrying scan\n", cs);
-                if (s_con_handle != 0U)
+                if (s_con_handle != HCI_CON_HANDLE_INVALID)
                 {
                     audio_link_quiesce("signaling-connect-fail");
                     gap_disconnect(s_con_handle);
@@ -1940,25 +2014,8 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 #endif
                 /* 必须在 START 被接受后改包型；在 media-up 时发会被
                    控制器的 start 流程覆盖。MOONDROP LHDC 1000 最终用
-                   0x230E（实际 2-DH5）稳定；WF LDAC 990 用 0x130E
-                   （实际 3-DH5）。函数名是历史命名，位义见 HCI 反码注释。 */
-                if (cur_codec == CODEC_ID_LDAC)
-                {
-                    a2dp_source_force_2dh5();
-                }
-#ifdef HAVE_LHDC
-                else if (cur_codec == CODEC_ID_LHDC)
-                {
-                    if (lhdc_use_3dh5())
-                    {
-                        a2dp_source_force_3dh5();
-                    }
-                    else
-                    {
-                        a2dp_source_force_2dh5();
-                    }
-                }
-#endif
+                   0x230E（仅 2-DH5）稳定；WF LDAC 990 用 0x130E（仅 3-DH5）。 */
+                apply_current_codec_packet_type();
                 /* 首包后再延迟 700 ms 补一次；控制器会在 START 流程里
                    重置包型，立即设置有时不生效。 */
                 btstack_run_loop_remove_timer(&s_pkt_type_timer);
@@ -2047,7 +2104,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             emit_event("EVT A2DP general-reject");
             s_media_open_pending = false;
             btstack_run_loop_remove_timer(&s_media_open_timer);
-            if (s_connected && s_con_handle != 0U)
+            if (s_connected && s_con_handle != HCI_CON_HANDLE_INVALID)
             {
                 redial_current_slot();
             }
@@ -2071,23 +2128,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 if (!s_pkt_type_forced)
                 {
                     s_pkt_type_forced = true;
-                    if (cur_codec == CODEC_ID_LDAC)
-                    {
-                        a2dp_source_force_2dh5();
-                    }
-#ifdef HAVE_LHDC
-                    else if (cur_codec == CODEC_ID_LHDC)
-                    {
-                        if (lhdc_use_3dh5())
-                        {
-                            a2dp_source_force_3dh5();
-                        }
-                        else
-                        {
-                            a2dp_source_force_2dh5();
-                        }
-                    }
-#endif
+                    apply_current_codec_packet_type();
                 }
 
                 /* LDAC 96k/990 / LHDC 96k：发送完成后立刻补编码下一包，
@@ -2146,6 +2187,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 }
                 cur_codec = CODEC_ID_NONE;
             }
+            codec_pkt_pool_reclaim_orphan();
             usb_audio_clear_request();
             s_stream_start_pending = false;
             s_connected            = false;
@@ -2335,7 +2377,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 emit_event("EVT SCAN_END");
                 break;
             }
-            if (s_con_handle != 0U)
+            if (s_con_handle != HCI_CON_HANDLE_INVALID)
             {
                 /* 已经连上了（例如刚手动 pair）：不要再为同一只耳机
                    发起第二条 ACL，否则会把正在播放的流打断。 */
@@ -2461,7 +2503,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                  (s_pending_slot != 0U
                       ? (new_slot == (int)s_pending_slot)
                       : (new_slot > 0 &&
-                         (s_con_handle == 0U ||
+                         (s_con_handle == HCI_CON_HANDLE_INVALID ||
                           new_slot == (int)pair_slots_cur()))));
 
             /* 只允许当前目标耳机在线。其它耳机开盖主动连上来、或旧目标
@@ -2478,7 +2520,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                        按 pair_connect_handler 重拨 s_pair_mac。 */
                     s_pair_wait_disconnect = true;
                     btstack_run_loop_remove_timer(&s_pair_retry_timer);
-                    if (s_con_handle != 0U && s_con_handle != new_handle)
+                    if (s_con_handle != HCI_CON_HANDLE_INVALID && s_con_handle != new_handle)
                     {
                         gap_disconnect(s_con_handle);
                     }
@@ -2492,7 +2534,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             btstack_run_loop_remove_timer(&s_boot_timer);
             s_boot_retry_active = false;
             cancel_link_timers();
-            if (s_con_handle != 0U && s_con_handle != new_handle)
+            if (s_con_handle != HCI_CON_HANDLE_INVALID && s_con_handle != new_handle)
             {
                 ULOG_LITE("ACL switch: drop old 0x%04x, accept 0x%04x\n",
                        s_con_handle, new_handle);
@@ -2509,6 +2551,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                     }
                     cur_codec = CODEC_ID_NONE;
                 }
+                codec_pkt_pool_reclaim_orphan();
                 usb_audio_clear_request();
                 audio_slot_request_flush(false);
                 s_connected            = false;
@@ -2701,7 +2744,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
         {
             const uint16_t feat_handle = little_endian_read_16(packet, 3);
             if (size >= 13U && packet[2] == 0U &&
-                s_con_handle != 0U && feat_handle == s_con_handle)
+                s_con_handle != HCI_CON_HANDLE_INVALID && feat_handle == s_con_handle)
             {
                 uint8_t cap = 0U, cls = 0U;
                 taskENTER_CRITICAL(&s_afh_mux);
@@ -2746,7 +2789,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 {
                     s_tlv_link_key_db->delete_link_key(s_peer_addr);
                 }
-                if (s_con_handle != 0U)
+                if (s_con_handle != HCI_CON_HANDLE_INVALID)
                 {
                     audio_link_quiesce("auth-fail");
                     gap_disconnect(s_con_handle);
@@ -2805,7 +2848,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                    s_con_handle);
             /* 切换耳机时旧链路可能晚于新链路完成断开；不能让它清掉
                新耳机的 A2DP/编码状态。 */
-            if (s_con_handle != 0U && disc_handle != s_con_handle)
+            if (s_con_handle != HCI_CON_HANDLE_INVALID && disc_handle != s_con_handle)
             {
                 ULOG_LITE("ignore stale ACL disconnect 0x%04x\n", disc_handle);
                 break;
@@ -2822,10 +2865,11 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                     ops->release();
                 }
                 cur_codec = CODEC_ID_NONE;
+                codec_pkt_pool_reclaim_orphan();
                 usb_audio_clear_request();
             }
             s_connected = false;
-            s_con_handle = 0U;
+            s_con_handle = HCI_CON_HANDLE_INVALID;
             afh_clear_remote_features();
             btstack_run_loop_remove_timer(&s_avrcp_delay_timer);
             s_auth_done = false;
@@ -3302,7 +3346,7 @@ void gap_start_scanning(void)
 
 void avdtp_disconnect_and_scan(void)
 {
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         audio_link_quiesce("disconnect-scan");
         gap_disconnect(s_con_handle);
@@ -3338,7 +3382,7 @@ void a2dp_source_switch_slot(uint8_t want)
 
 void avdtp_disconnect_keep_pairing(void)
 {
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         audio_link_quiesce("disconnect");
         gap_disconnect(s_con_handle);
@@ -3434,7 +3478,7 @@ static void slot_connect_handler(btstack_timer_source_t *ts)
         return;
     }
 
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         if (s_slot_wait_retries < 6U)
         {
@@ -3449,7 +3493,7 @@ static void slot_connect_handler(btstack_timer_source_t *ts)
         {
             s_slot_wait_retries = 0U;
             s_pending_slot      = 0U;
-            if (s_con_handle == 0U)
+            if (s_con_handle == HCI_CON_HANDLE_INVALID)
             {
                 emit_state("idle");
             }
@@ -3499,7 +3543,7 @@ static void pair_retry_handler(btstack_timer_source_t *ts)
     {
         return;
     }
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         /* 已有 ACL：若是目标耳机则等配对流程继续；否则断开非目标 ACL，
            待 DISCONNECTION_COMPLETE 重拨目标。 */
@@ -3544,7 +3588,7 @@ void a2dp_source_connect_slot(uint8_t slot)
     pair_slot_t ps;
     if (!pair_slots_get(slot, &ps))
     {
-        if (s_con_handle == 0U)
+        if (s_con_handle == HCI_CON_HANDLE_INVALID)
         {
             emit_state("idle");
         }
@@ -3554,7 +3598,7 @@ void a2dp_source_connect_slot(uint8_t slot)
     /* 只有 A2DP 真正 connected 且已选中编码时才提前返回。只有残留
        ACL handle 或 AVDTP 信令已建立但从未配置成功时必须继续断开/重拨，
        否则 connect 命令会假成功，AirPods 永远回不来。 */
-    if (s_con_handle != 0U && s_connected && pair_slots_cur() == slot &&
+    if (s_con_handle != HCI_CON_HANDLE_INVALID && s_connected && pair_slots_cur() == slot &&
         cur_codec != CODEC_ID_NONE)
     {
         emit_state("connected");
@@ -3575,7 +3619,7 @@ void a2dp_source_connect_slot(uint8_t slot)
     btstack_run_loop_remove_timer(&s_pair_timer);
     audio_link_quiesce("connect-slot");
 
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         emit_state("disconnecting");
         gap_disconnect(s_con_handle);
@@ -3634,7 +3678,7 @@ void a2dp_source_pair_slot(uint8_t slot, const uint8_t mac[6])
     btstack_run_loop_add_timer(&s_pair_timer);
     emit_event("EVT PAIR %u connecting", (unsigned)slot);
 
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         /* 先断开旧耳机，断开事件里再连目标 MAC。 */
         s_pair_wait_disconnect = true;
@@ -3665,7 +3709,7 @@ void a2dp_source_forget_slot(uint8_t slot)
         return;
     }
 
-    if (s_con_handle != 0U && memcmp(s_peer_addr, ps.mac, 6U) == 0)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID && memcmp(s_peer_addr, ps.mac, 6U) == 0)
     {
         s_user_disconnect = true;
         audio_link_quiesce("forget-slot");
@@ -3679,7 +3723,7 @@ void a2dp_source_forget_slot(uint8_t slot)
         s_pair_slot = 0U;
         btstack_run_loop_remove_timer(&s_pair_timer);
     }
-    if (s_con_handle == 0U)
+    if (s_con_handle == HCI_CON_HANDLE_INVALID)
     {
         emit_state("idle");
     }
@@ -3693,7 +3737,7 @@ static void rate_resync_handler(btstack_timer_source_t *ts)
         return;
     }
     s_rate_resync_active = false;
-    if (s_con_handle == 0U ||
+    if (s_con_handle == HCI_CON_HANDLE_INVALID ||
         (cur_codec != CODEC_ID_LDAC && cur_codec != CODEC_ID_LHDC))
     {
         return;
@@ -3794,7 +3838,7 @@ void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
     if (!bt_on_main_thread()) { (void)bt_post_usb_format(rate, bits); return; }
     (void)bits;
     if ((cur_codec != CODEC_ID_LDAC && cur_codec != CODEC_ID_LHDC) ||
-        s_con_handle == 0U)
+        s_con_handle == HCI_CON_HANDLE_INVALID)
     {
         return;
     }
@@ -3821,53 +3865,63 @@ void usbpods_usb_format_changed(uint32_t rate, uint8_t bits)
     btstack_run_loop_add_timer(&s_rate_resync_timer);
 }
 
-/* 控制台原始包型掩码入口。HCI 的 EDR 位是反码：LHDC >=900 代码用
-   0x230E（合法掩码，实际只留 2-DH5）；LDAC 990 用 0x130E（仅 3-DH5，
-   2-DH5，实际只留 3-DH5）。1000 kbps 单包约 647 B，默认包型在真实
-   音乐下会退到 BR/低效包型，强制后恢复到 ~199 包/s、丢样接近 0。
-   AAC/ELD/SBC 不强制。 */
-void a2dp_source_console_pkt(uint16_t types)
+/* 控制台原始包型掩码入口。HCI 的 EDR 位是禁止位（1=禁用）：
+   0x230E 仅允许 2-DH5，0x130E 仅允许 3-DH5，0x030E 允许 2-DH5/3-DH5，
+   0xCC18 为全部 BR + 全部 EDR。只接受这几种已知安全掩码，避免误输入
+   把包型设成控制器拒绝或无法工作的组合。 */
+static bool a2dp_source_console_pkt_valid(uint16_t types)
 {
+    return types == 0x230EU || types == 0x130EU ||
+           types == 0x030EU || types == 0xCC18U;
+}
+
+bool a2dp_source_console_pkt(uint16_t types)
+{
+    if (!a2dp_source_console_pkt_valid(types))
+    {
+        return false;
+    }
     if (!bt_on_main_thread())
     {
         bt_cmd_t c = { .op = (uint8_t)BT_CMD_CONSOLE_PKT, .rate = types };
-        (void)bt_cmd_post(&c);
-        return;
+        return bt_cmd_post(&c);
     }
-    if (s_con_handle != 0U)
+    if (s_con_handle == HCI_CON_HANDLE_INVALID)
     {
-        const int rc = hci_send_cmd(&hci_change_connection_packet_type, s_con_handle, types);
-        audio_trace_add(AUDIO_TRACE_PKT_TYPE, types, (uint32_t)rc, s_con_handle);
+        return false;
     }
+    const int rc = hci_send_cmd(&hci_change_connection_packet_type, s_con_handle, types);
+    audio_trace_add(AUDIO_TRACE_PKT_TYPE, types, (uint32_t)rc, s_con_handle);
+    return rc == 0;
 }
 
 /* 合法 3-DH5-only 掩码：BR DM1 占位 + 禁用其余 EDR，仅留 3-DH5。 */
-void a2dp_source_force_2dh5(void)
+void a2dp_source_set_3dh5_only(void)
 {
-    if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_2DH5); return; }
-    if (s_con_handle != 0U)
+    if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_3DH5); return; }
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         /* 仅允许 3-DH5（EDR 3Mbps 5-slot）+ BR DM1 合法占位。 */
         const int rc = hci_send_cmd(&hci_change_connection_packet_type,
                                     s_con_handle, 0x130EU);
         audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x130EU, (uint32_t)rc, s_con_handle);
-        ULOG_LITE("force 2dh5: handle=0x%04x rc=%d\n",
+        ULOG_LITE("set 3dh5-only (0x130E): handle=0x%04x rc=%d\n",
                   (unsigned)s_con_handle, rc);
     }
 }
 
 /* 合法 2-DH5-only 掩码：BR DM1 占位 + 禁用其余 EDR，仅留 2-DH5。 */
-void a2dp_source_force_3dh5(void)
+void a2dp_source_set_2dh5_only(void)
 {
-    if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_3DH5); return; }
-    if (s_con_handle != 0U)
+    if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_FORCE_2DH5); return; }
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         /* 仅允许 2-DH5 + BR DM1 合法占位；避免控制器在链路变差时回退到
            需要拆包的 2-DH3/BR 包型。 */
         const int rc = hci_send_cmd(&hci_change_connection_packet_type,
                                     s_con_handle, 0x230EU);
         audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x230EU, (uint32_t)rc, s_con_handle);
-        ULOG_LITE("force 3dh5: handle=0x%04x rc=%d\n",
+        ULOG_LITE("set 2dh5-only (0x230E): handle=0x%04x rc=%d\n",
                   (unsigned)s_con_handle, rc);
     }
 }
@@ -3875,33 +3929,17 @@ void a2dp_source_force_3dh5(void)
 static void pkt_type_timer_handler(btstack_timer_source_t *ts)
 {
     (void)ts;
-    if (s_con_handle == 0U)
+    if (s_con_handle == HCI_CON_HANDLE_INVALID)
     {
         return;
     }
-    if (cur_codec == CODEC_ID_LDAC)
-    {
-        a2dp_source_force_2dh5();
-    }
-#ifdef HAVE_LHDC
-    else if (cur_codec == CODEC_ID_LHDC)
-    {
-        if (lhdc_use_3dh5())
-        {
-            a2dp_source_force_3dh5();
-        }
-        else
-        {
-            a2dp_source_force_2dh5();
-        }
-    }
-#endif
+    apply_current_codec_packet_type();
 }
 
 void a2dp_source_read_rssi(void)
 {
     if (!bt_on_main_thread()) { (void)bt_post_simple(BT_CMD_READ_RSSI); return; }
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         (void)gap_read_rssi(s_con_handle);
     }
@@ -3922,7 +3960,7 @@ void a2dp_source_user_disconnect(void)
     btstack_run_loop_remove_timer(&s_pair_timer);
     btstack_run_loop_remove_timer(&s_slot_timer);
 
-    if (s_con_handle != 0U)
+    if (s_con_handle != HCI_CON_HANDLE_INVALID)
     {
         audio_link_quiesce("user-disconnect");
         gap_disconnect(s_con_handle);

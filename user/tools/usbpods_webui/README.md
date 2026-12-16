@@ -106,6 +106,7 @@ TUI 仍保留 Linux 版本；Windows 推荐使用 WebUI。
 {"action": "select_slot", "slot": 3}
 {"action": "slotcfg", "slot": 3, "field": "lhdc", "value": 1000}
 {"action": "slotcfg", "slot": 3, "field": "lhdc_hz", "value": 96000}
+{"action": "slotcfg", "slot": 2, "field": "lhdc_pkt", "value": "2dh5"}
 {"action": "volume", "pct": 65}
 {"action": "connect", "slot": 3}
 {"action": "disconnect"}
@@ -115,8 +116,8 @@ TUI 仍保留 Linux 版本；Windows 推荐使用 WebUI。
 {"action": "select_port", "port": "/dev/serial/by-id/..."}
 ```
 
-`field` 支持 `codec`、`ldac`、`ldac_hz`、`ldac_bits`、`lhdc`、`lhdc_hz`、
-`lhdc_bits`、`tx`。`quality_preset` 提供 `auto` / `high` / `stable` 预设；
+`field` 支持 `codec`、`ldac`、`ldac_hz`、`ldac_bits`、`ldac_pkt`、`lhdc`、
+`lhdc_hz`、`lhdc_bits`、`lhdc_pkt`、`tx`；包型取值为 `auto` / `2dh5` / `3dh5`。`quality_preset` 提供 `auto` / `high` / `stable` 预设；
 `trace_mark` / `trace_clear` 操作固件事件记录。所有值都会在服务端校验，
 非法值不会写到设备。
 

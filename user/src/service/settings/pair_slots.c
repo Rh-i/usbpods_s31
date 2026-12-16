@@ -22,7 +22,7 @@
 #define PAIR_SLOTS_MAGIC     0x534C5453U /* 'SLTS' */
 #define PAIR_SLOTS_VERSION   1U
 #define PAIR_AUDIO_MAGIC     0x534C4155U /* 'SLUA' */
-#define PAIR_AUDIO_VERSION   4U
+#define PAIR_AUDIO_VERSION   5U
 
 typedef struct __attribute__((packed))
 {
@@ -80,6 +80,29 @@ typedef struct __attribute__((packed))
     uint8_t               reserved[3];
     pair_slot_audio_v3_t  slot[PAIR_SLOT_COUNT];
 } pair_audio_table_v3_t;
+
+typedef struct __attribute__((packed))
+{
+    uint8_t codec_dis;
+    uint8_t ldac_quality;
+    uint8_t ldac_hz;
+    uint8_t ldac_bits;
+    uint8_t lhdc_rate;
+    uint8_t lhdc_hz;
+    uint8_t lhdc_bits;
+    uint8_t tx_mode;
+    int8_t  tx_dbm;
+    uint8_t aac_hz;
+    uint8_t sbc_hz;
+} pair_slot_audio_v4_t;
+
+typedef struct __attribute__((packed))
+{
+    uint32_t              magic;
+    uint8_t               version;
+    uint8_t               reserved[3];
+    pair_slot_audio_v4_t  slot[PAIR_SLOT_COUNT];
+} pair_audio_table_v4_t;
 
 typedef struct __attribute__((packed))
 {
@@ -232,6 +255,8 @@ void pair_slots_audio_defaults(pair_slot_audio_t *out)
     out->lhdc_rate    = 0U;   /* auto: 900 kbps（统一布局） */
     out->tx_mode      = 1U;   /* fixed */
     out->tx_dbm       = 18;
+    out->ldac_pkt     = PAIR_PKT_AUTO;
+    out->lhdc_pkt     = PAIR_PKT_AUTO;
 }
 
 static void audio_set_defaults(void)
@@ -290,6 +315,37 @@ static void load_audio(void)
         s_audio.version == PAIR_AUDIO_VERSION)
     {
         sanitize_audio_lhdc_hz();
+        return;
+    }
+
+    pair_audio_table_v4_t v4;
+    size_t v4_len = sizeof(v4);
+    if (nvs_get_blob(s_nvs, PAIR_AUDIO_KEY, &v4, &v4_len) == ESP_OK &&
+        v4_len == sizeof(v4) &&
+        v4.magic == PAIR_AUDIO_MAGIC &&
+        v4.version == 4U)
+    {
+        memset(&s_audio, 0, sizeof(s_audio));
+        s_audio.magic   = PAIR_AUDIO_MAGIC;
+        s_audio.version = PAIR_AUDIO_VERSION;
+        for (uint8_t i = 0; i < PAIR_SLOT_COUNT; ++i)
+        {
+            s_audio.slot[i].codec_dis    = v4.slot[i].codec_dis;
+            s_audio.slot[i].ldac_quality = v4.slot[i].ldac_quality;
+            s_audio.slot[i].ldac_hz      = v4.slot[i].ldac_hz;
+            s_audio.slot[i].ldac_bits    = v4.slot[i].ldac_bits;
+            s_audio.slot[i].lhdc_rate    = v4.slot[i].lhdc_rate;
+            s_audio.slot[i].lhdc_hz      = v4.slot[i].lhdc_hz;
+            s_audio.slot[i].lhdc_bits    = v4.slot[i].lhdc_bits;
+            s_audio.slot[i].tx_mode      = v4.slot[i].tx_mode;
+            s_audio.slot[i].tx_dbm       = v4.slot[i].tx_dbm;
+            s_audio.slot[i].aac_hz       = v4.slot[i].aac_hz;
+            s_audio.slot[i].sbc_hz       = v4.slot[i].sbc_hz;
+            s_audio.slot[i].ldac_pkt     = PAIR_PKT_AUTO;
+            s_audio.slot[i].lhdc_pkt     = PAIR_PKT_AUTO;
+        }
+        sanitize_audio_lhdc_hz();
+        (void)save_audio_blob(&s_audio);
         return;
     }
 
@@ -761,6 +817,8 @@ bool pair_slots_audio_get(uint8_t slot, pair_slot_audio_t *out)
     pair_lock();
     *out = s_audio.slot[slot - 1U];
     out->lhdc_hz = lhdc_hz_normalize(out->lhdc_hz);
+    if (out->ldac_pkt > PAIR_PKT_3DH5) out->ldac_pkt = PAIR_PKT_AUTO;
+    if (out->lhdc_pkt > PAIR_PKT_3DH5) out->lhdc_pkt = PAIR_PKT_AUTO;
     pair_unlock();
     return true;
 }
@@ -779,6 +837,10 @@ bool pair_slots_audio_set(uint8_t slot, const pair_slot_audio_t *cfg)
     }
     s_audio.slot[slot - 1U] = *cfg;
     s_audio.slot[slot - 1U].lhdc_hz = lhdc_hz_normalize(cfg->lhdc_hz);
+    if (s_audio.slot[slot - 1U].ldac_pkt > PAIR_PKT_3DH5)
+        s_audio.slot[slot - 1U].ldac_pkt = PAIR_PKT_AUTO;
+    if (s_audio.slot[slot - 1U].lhdc_pkt > PAIR_PKT_3DH5)
+        s_audio.slot[slot - 1U].lhdc_pkt = PAIR_PKT_AUTO;
     s_audio_dirty = true;
     s_dirty_us = esp_timer_get_time();
     pair_unlock();

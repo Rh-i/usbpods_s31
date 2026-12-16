@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -47,7 +48,7 @@ bool bt_post_volume(int16_t volume);
 bool bt_post_usb_format(uint32_t rate, uint8_t bits);
 void a2dp_source_apply_afh_pending(void);
 
-extern volatile bool s_streaming;
+extern _Atomic bool s_streaming;
 
 void emit_event(const char *fmt, ...);
 void emit_state(const char *state);
