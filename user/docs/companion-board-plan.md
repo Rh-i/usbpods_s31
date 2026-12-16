@@ -143,60 +143,43 @@ USB-C (HUSB)      ── VBUS 5V ── ESD/保护 ── 合路/理想二极管
 
 ## 8. LVGL / 480×854 显存与刷新方案（待实现）
 
-屏幕固定为 RGB565 并行 + LCD IOMUX（无 MIPI DSI），用 `esp_lcd_new_rgb_panel`；内部 Flash
-只放只读字库/图片，像素刷新缓冲放内部 SRAM/PSRAM。LHDC 下当前最紧的内部连续块约 88 KiB
-（90,112 B）；480×854 RGB565 单帧 819,840 B、双帧 1,639,680 B，全屏帧缓冲必须放 PSRAM。
-AAC 修复后各 codec slot arena 上限：LDAC 49,152 B、LHDC 46,080 B、AAC 16,384 B、
-AAC-ELD 11,520 B、SBC 8,192 B。
+RGB565 并行 + LCD IOMUX，`esp_lcd_new_rgb_panel`；内部缓冲启动时一次性分配并常驻，Flash 仅放只读字库/图片。
+两方案内部 SRAM 合计均为 **60,416 B（59 KiB）**；PSRAM 分配相同。
 
-### 方案 A：PSRAM 直接 scanout + 内部刷新缓冲（默认）
+### 方案 1：正常刷新（PSRAM 直接 scanout，无 bounce）
 
-- RGB LCD：`fb_in_psram=1`，先验证 `bounce_buffer_size_px=0` 直接 DMA scanout；PSRAM 放
-  **2 帧**（1,639,680 B）或 **3 帧**（2,459,520 B，driver 上限 3）；LVGL `LV_COLOR_DEPTH=16`、
-  脏区局部刷新，`LV_DISPLAY_RENDER_MODE_PARTIAL`；LVGL heap 放 PSRAM（建议 2 MiB）。
-- 内部 SRAM（允许较多占用；启动时 `heap_caps_aligned_alloc(64B, ..., INTERNAL|DMA)` 一次性分配，常驻）：
+内部 SRAM：
 
-| 项目 | 大小 | 说明 |
-|---|---:|---|
-| LVGL 内部刷新缓冲（双条带） | 2 × 480×16×2 = **30,720 B（30 KiB）** | 局部脏区渲染 + DMA2D flush 到 PSRAM 帧缓冲 |
-| LVGL 任务栈 | 6,144 B（6 KiB） | 固定 CPU0 低优先级（1/2） |
-| LCD 驱动/DMA 描述符/TCB 预留 | 4,096–5,120 B（4–5 KiB） | 以实测为准 |
-| 内部新增合计 | 约 **40 KiB** | 88 KiB 最大块剩约 48 KiB，贴近 LDAC 49,152 B 边界，需实测各 codec 重连 |
+| 项目 | 规格 | 大小 |
+|---|---|---:|
+| LVGL 刷新缓冲（双条带） | 2 × 480×24×2 RGB565 | 46,080 B（45 KiB） |
+| LVGL 任务栈 | — | 8,192 B（8 KiB） |
+| LCD 驱动/DMA 描述符/TCB 预留 | — | 6,144 B（6 KiB） |
+| **内部合计** | — | **60,416 B（59 KiB）** |
 
-- 若代码重连出现连续块不足，LVGL 条带回退为 **2 × 480×12 = 23,040 B（22.5 KiB）**（内部合计
-  约 33.5 KiB，剩余约 54.5 KiB），或把 draw buffer 移到 PSRAM；LVGL 任务与刷新默认 20–30 fps。
-- 局部 flush 可用 `esp_lcd_rgb_panel_enable_dma2d()` / PPA / DMA2D；全屏刷新走 PSRAM 全帧缓
-  冲区。全屏 30 fps PSRAM 带宽约 24.6 MB/s 写 + 24.6 MB/s 读。
+PSRAM（与方案 2 相同）：
 
-### 方案 B：尽量占 PSRAM（宽裕配置）
+| 项目 | 规格 | 大小 |
+|---|---|---:|
+| RGB565 扫描帧缓冲 | 3 × 480×854×2 | 2,459,520 B（2.35 MiB） |
+| LVGL 全屏渲染缓冲 | 2 × 480×854×2 | 1,639,680 B（1.56 MiB） |
+| LVGL 全屏合成/截图缓冲 | 1 × 480×854×2 | 819,840 B（800.6 KiB） |
+| LVGL heap | 4 MiB | 4,194,304 B |
+| 图片/字体解码缓存 | 8 MiB | 8,388,608 B |
+| **PSRAM 合计** | — | **17,501,952 B（16.69 MiB）** |
 
-| PSRAM 项目 | 规格 | 合计 |
-|---|---:|---:|
-| RGB565 扫描帧缓冲 | 3 × 819,840 B | 2,459,520 B（2.35 MiB） |
-| LVGL 全屏渲染缓冲 | 2 × 819,840 B | 1,639,680 B（1.56 MiB） |
-| LVGL 全屏合成/截图缓冲 | 1 × 819,840 B | 819,840 B（800.6 KiB） |
-| LVGL heap | 2 MiB | 2,097,152 B |
-| 图片/字体解码缓存 | 4 MiB | 4,194,304 B |
-| **PSRAM 合计** | — | **约 10.7 MiB**（可扩 heap 4 MiB + 缓存 8 MiB 至约 17 MiB） |
+### 方案 2：bounce buffer 刷新（PSRAM 帧缓冲 + 内部 bounce）
 
-内部 SRAM 使用方案 A 的 **双 480×16（30 KiB）刷新缓冲 + 6 KiB 栈 + 4–5 KiB 驱动预留**，
-约 40 KiB；全屏/过渡使用 PSRAM 全屏缓冲，局部快速刷新使用内部刷新缓冲。PSRAM 总空闲约
-33.4 MB，音频 PSRAM 包池 91,136 B 不受影响。
+内部 SRAM：
 
-### 方案 C：RGB 必须用内部 bounce buffer（备选）
+| 项目 | 规格 | 大小 |
+|---|---|---:|
+| RGB bounce buffer ×2 | 2 × 480×14×2（`bounce_buffer_size_px=6720`） | 26,880 B（26.25 KiB） |
+| LVGL 刷新缓冲（双条带） | 2 × 480×10×2 RGB565 | 19,200 B（18.75 KiB） |
+| LVGL 任务栈 | — | 8,192 B（8 KiB） |
+| LCD 驱动/DMA 描述符/TCB 预留 | — | 6,144 B（6 KiB） |
+| **内部合计** | — | **60,416 B（59 KiB）** |
 
-- IDF RGB 驱动要求 `fb_size % bb_size == 0`（854 行只能整除 7/14），禁止 8/10 行；EOF ISR
-  会用 CPU `memcpy` 从 PSRAM 帧缓冲拷到内部 bounce：整帧 819,840 B/帧，30 fps 约 24.6 MB/s、
-  60 fps 约 49.2 MB/s，建议刷新率先限 30 fps 并实测 CPU0/LHDC 丢样。
-- 内部预算（LVGL draw buffer 改放 PSRAM，例如 2 × 480×16×2 = 30,720 B PSRAM）：
+PSRAM：同方案 1，**合计 17,501,952 B（16.69 MiB）**。
 
-| 项目 | 大小 | 说明 |
-|---|---:|---|
-| RGB bounce buffer ×2（14 行） | 2 × 480×14×2 = **26,880 B（26.25 KiB）** | 854/14=61 块/帧，推荐（如预算紧可用 7 行 13,440 B） |
-| LVGL 任务栈 | 6,144 B（6 KiB） | CPU0 |
-| LCD 驱动/DMA/TCB 预留 | 4,096–5,120 B（4–5 KiB） | 实测调整 |
-| 内部合计（14 行 / 7 行） | **约 36.25 / 23.1 KiB** | 88 KiB 下分别剩约 51.75 / 64.9 KiB，给 codec arena 留足 |
-
-- 优先级：先测 **方案 A（无 bounce 直接 scanout）**；直接 scanout 稳定时不用 bounce（省 CPU0
-  ISR 与内部 RAM）。出现异常或需更高 PCLK/刷新率时再切 **方案 C（14 行 bounce + 30 fps +
-  LVGL draw buffer 放 PSRAM）**；方案 B 用于想要宽松 PSRAM 缓冲/扩展资源缓存时。
+约束：bounce 14 行满足 854/14=61 块/帧；两方案内部缓冲启动早期分配，保留 LHDC/LDAC codec arena 连续块。
