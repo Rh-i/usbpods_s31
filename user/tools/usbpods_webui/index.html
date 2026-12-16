@@ -1108,11 +1108,13 @@
     const usbEn = m.usb_rate ? "USB audio format" : "Waiting for host";
     const codecZh = on ? `蓝牙 ${codecDisplay(s.link.codec)}` : "蓝牙未连接";
     const codecEn = on ? `Bluetooth ${codecDisplay(s.link.codec)}` : "Bluetooth offline";
+    const temp = (m.temp_c != null && Number(m.temp_c) > -100) ? `${esc(m.temp_c)}°C` : null;
     el("simple-foot").innerHTML =
       `<span class="dot ${on ? "ok" : serialOffline(s) ? "bad" : ""}"></span>` +
       bi(linkZh, linkEn) + `<span class="sep">·</span>` +
       bi(usbZh, usbEn) + `<span class="sep">·</span>` +
-      bi(codecZh, codecEn);
+      bi(codecZh, codecEn) +
+      (temp ? `<span class="sep">·</span>` + bi(`芯片 ${temp}`, `Chip ${temp}`) : "");
   }
 
   // ---------------------------------------------------------------- pro chrome
@@ -1206,12 +1208,15 @@
 
     // Rows whose source is absent on the current firmware should be omitted,
     // not shown as a wall of "--" placeholders.
+    const tempText = (m.temp_c != null && Number(m.temp_c) > -100) ? `${esc(m.temp_c)} °C` : "--";
     let keyBody =
       kvRow("处理器 0/1", "CPU0/1", `${m.cpu0 ?? "--"}% / ${m.cpu1 ?? "--"}%`) +
+      kvRow("芯片温度", "Chip temperature", tempText) +
       kvRow("丢样 / 发送失败", "Drops / send failures", `${esc(drops)} / ${esc(fails)}`, (Number(drops) || Number(fails)) ? "bad" : "ok") +
       kvRow("PCM 槽位", "PCM slots", `${m.slot_ready ?? "--"}`);
     if (codecDisplay(s.link && s.link.codec) === "LHDC" && r.enc_avg_us != null) {
       keyBody = kvRow("处理器 0/1", "CPU0/1", `${m.cpu0 ?? "--"}% / ${m.cpu1 ?? "--"}%`) +
+        kvRow("芯片温度", "Chip temperature", tempText) +
         kvRow("编码耗时", "Encode time", `${encAvg} / ${encMax}`) +
         kvRow("超时帧 4.5/5 ms", "Over-budget frames", `${r.enc_over4_5 ?? "--"} / ${r.enc_over5 ?? "--"}`) +
         kvRow("丢样 / 发送失败", "Drops / send failures", `${esc(drops)} / ${esc(fails)}`, (Number(drops) || Number(fails)) ? "bad" : "ok") +

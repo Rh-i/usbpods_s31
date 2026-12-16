@@ -14,6 +14,7 @@
 #include "device/usb/usb_serial.h"
 #include "service/system/cpu_stats.h"
 #include "service/system/mem_stats.h"
+#include "service/system/chip_temp.h"
 #include "service/system/audio_trace.h"
 #include "service/mode/input_mode.h"
 #include "service/mode/bt_core_mode.h"
@@ -384,9 +385,15 @@ bool console_cmd_core(const char *line)
         uint32_t rx_bytes = 0U;
         uint32_t rx_pkts = 0U;
         usb_audio_get_rx_stats(&rx_bytes, &rx_pkts);
-        console_printf("metrics: cpu0=%u cpu1=%u usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u codec_rate=%d codec_bits=%u kbps=%d ldac_mode=%d sbc_bp=%d txpwr=%s req_rate=%lu req_bits=%u rx_bytes=%lu rx_pkts=%lu slot_ready=%u\r\n",
+        int16_t chip_temp_c = -128;
+        if (!chip_temp_get_celsius(&chip_temp_c))
+        {
+            chip_temp_c = -128;
+        }
+        console_printf("metrics: cpu0=%u cpu1=%u temp_c=%d usb_rate=%lu usb_bits=%u usb_ch=%u codec=%u codec_rate=%d codec_bits=%u kbps=%d ldac_mode=%d sbc_bp=%d txpwr=%s req_rate=%lu req_bits=%u rx_bytes=%lu rx_pkts=%lu slot_ready=%u\r\n",
                        (unsigned)cpu_stats_core0(),
                        (unsigned)cpu_stats_core1(),
+                       (int)chip_temp_c,
                        (unsigned long)usb_rate,
                        (unsigned)usb_bits,
                        (unsigned)usb_ch,

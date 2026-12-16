@@ -16,4 +16,5 @@ idf_component_register(
         esp_hw_support
         esp_psram
         spi_flash
+        esp_driver_tsens
 )

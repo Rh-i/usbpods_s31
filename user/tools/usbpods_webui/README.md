@@ -2,7 +2,7 @@
 
 Python 3.10+ 标准库实现的浏览器控制台，通过产品 USB CDC（`cafe:7015`）
 管理四个配对槽位、编码/格式、TX 功率、音量，并实时显示 USB/编码格式、
-CPU、MEM2/IRAM/PSRAM/NVS、流码率、丢包计数和 64 条音频事件 trace。
+CPU、芯片温度、MEM2/IRAM/PSRAM/NVS、流码率、丢包计数和 64 条音频事件 trace。
 
 **零第三方依赖**：
 

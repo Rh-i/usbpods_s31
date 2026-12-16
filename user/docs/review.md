@@ -208,7 +208,7 @@
   → 44.1/48k）；输入环 1024 帧 + `asrc` 任务（CPU1 prio 8，3 KiB 栈）；任务输出与任务上下文
   `usbpods_asrc_flush()` 用互斥锁串行；USB ISR 路径通过 `s_publish_mux` 与任务发布段串行；硬件打开失败 `supported()` 置假并每 2 s 重试，
   调用方回退原 64 位软件线性插值（88.2/96k 始终软件）。`asrc` 任务最终也在 CPU1；
-  依赖使 bin 增至约 0x161c80（`.iram1.lhdc` 扩容后 IRAM `.text` 约 120,124 B），空闲
+  依赖使 bin 增至约 0x162bf0（`.iram1.lhdc` 扩容后 IRAM `.text` 约 120,408 B），空闲
   内部 heap 减少约 8 KiB。
 - **发送停滞根因与修复**：
   1. NVS flash 提交曾持有 settings/pair_slots/tx_power 锁，BTstack 配对/连接/状态热路径
@@ -277,10 +277,15 @@
   `JUMP_TABLE`/`LOG_2_TABLE`/`POWER_OF_TWO_TABLE`/`LOG2_256_TABLE`/`FREQUENCY_OFFSET_*`/
   `SCRAMBLE_ORDER` 等每帧常量表放入内部 DRAM `.dram1.lhdc`（约 1.6 KiB），并补齐
   `log_2`、`LevelTable::level/calc`、`lhdc_enc_lossy_start` 等热函数 IRAM；静态 DRAM
-  69,484 B（bss 53,400 + data 16,084），镜像 0x161c80。MIRAGE 96k/24 1000 实测 8 s 窗口
+  69,524 B（bss 53,432 + data 16,092），镜像 0x162bf0。MIRAGE 96k/24 1000 实测 8 s 窗口
   `tx=199–203 包/s`（均值约 200.8）、`push_drops=0`、`send_fails=0`、`slot_ready=0`，
   `pktq≈97–102/128`（早前积压仍在缓慢消化）；启动以来累计 `push_drops=46,560`（约
   0.49 s 音频），trace 显示最后一次 `SLOT_DROP` 在 t≈211 s，之后约 23 s 无新增丢样。
+- **芯片温度显示**：新增 `service/system/chip_temp.c/.h`，通过 ESP-IDF `esp_driver_tsens`
+  （`TEMPERATURE_SENSOR_CONFIG_DEFAULT(20,100)`，误差 <2 °C）在 CPU0 的 `settings_task`
+  中以约 1 Hz 采样；`metrics` 增加 `temp_c`，WebUI `/api/state` 透传并在普通视图页脚
+  与详细参数“关键指标”显示（实测播放中约 58–68 °C）。该功能仅增加少量静态 DRAM
+  （约 32 B + 驱动代码/堆），不影响 CPU1 编码/蓝牙路径。
 - **启动/扫描/计数细节**：`request_stream_start()` 早退也更新时间戳、START 在途时
   不重复发起、媒体 START 成功取消旧重试 timer；`wake poll` 要求 `local_seid != 0`；
   手动扫描清除配对/重试 timer 与目标；`pair_slots_tick()`/`tx_power_tick()` 在锁内

@@ -114,6 +114,7 @@ class App:
         self.slot_ready = 0
         self.cpu0 = 0
         self.cpu1 = 0
+        self.temp_c = None
         self.tx_mode: str | int = "auto"
         self.mem = {"int_used": 0, "int_total": 0, "int_largest": 0,
                     "ps_used": 0, "ps_total": 0}
@@ -602,6 +603,9 @@ class App:
         with self.lock:
             self.cpu0 = _as_int(kv.get("cpu0"), self.cpu0)
             self.cpu1 = _as_int(kv.get("cpu1"), self.cpu1)
+            if "temp_c" in kv:
+                t = _as_int(kv.get("temp_c"), -128)
+                self.temp_c = t if t > -100 else None
             self.usb_rate = _as_int(kv.get("usb_rate"), 0)
             self.usb_bits = _as_int(kv.get("usb_bits"), 0)
             self.usb_ch = _as_int(kv.get("usb_ch"), 0)
@@ -1035,7 +1039,7 @@ class App:
                 "cfg": cfg,
                 "cfg_slot": self.slot_cfg_slot,
                 "metrics": {
-                    "cpu0": self.cpu0, "cpu1": self.cpu1,
+                    "cpu0": self.cpu0, "cpu1": self.cpu1, "temp_c": self.temp_c,
                     "usb_rate": self.usb_rate, "usb_bits": self.usb_bits,
                     "usb_ch": self.usb_ch, "codec_rate": self.codec_rate,
                     "codec_bits": self.codec_bits, "kbps": self.kbps,
@@ -1406,6 +1410,7 @@ class App:
                 base = 32
                 self.cpu0 = base + (tick % 5) - 2
                 self.cpu1 = 27 + (tick % 3) - 1
+                self.temp_c = 42 + (tick % 4)
                 if self.connected and self.stream:
                     self.stats["tx_pkts"] += 200
                 if tick % 2 == 0:
