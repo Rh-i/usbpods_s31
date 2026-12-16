@@ -29,14 +29,14 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - 4 个配对槽位，同一时间只连接一副耳机
 - 每个槽位独立保存编码开关、LDAC 档位/格式、LHDC 码率/格式、TX 功率
 - Linux / Windows 零依赖 WebUI，中英双语；普通使用与详细参数双视图，支持串口选择、扫描、配对、切槽、编码、格式、TX、音量和一键重连/断开
-- 详细参数合并为概览、诊断、编码设置三页；WebUI 显示芯片温度（ESP32-S31 内部温度传感器，CPU0 `settings` 任务约 1 Hz 采样）；诊断页提供 MEM2/IRAM/PSRAM/NVS、动态 PCM 槽位池、固件诊断命令输出、主机日志和 64 条音频事件 trace
+- 详细参数合并为概览、诊断、编码设置三页；`rates` 额外输出 `nocp_pkts/nocp_evt/can_evt/ring_acl/ring_evt` 发送/credit 诊断；控制台支持标准 `afh`（AFH Host Channel Classification，需链路断开后设置，`afh` 显示 map/状态及远端耳机 AFH 能力）；WebUI 显示芯片温度（ESP32-S31 内部温度传感器，CPU0 `settings` 任务约 1 Hz 采样）；诊断页提供 MEM2/IRAM/PSRAM/NVS、动态 PCM 槽位池、固件诊断命令输出、主机日志和 64 条音频事件 trace
 - 音频事件 trace 固定 64 条，避免挤占 FDK/AAC-ELD 的内部工作区；串口控制台支持 `trace` / `trace 48` / `mark` / `trace clear`
 - Linux curses TUI（Windows 也可运行，但推荐 WebUI），与 WebUI 功能一致
 - USB 复合设备：UAC2 + CDC 控制台 + HID 媒体键
 - 16-bit 编码的采样率转换优先走 **ESP32-S31 硬件 ASRC**（`espressif/esp_asrc`，支持 8/16/24/32/44.1/48k ↔ 44.1/48k、16-bit 立体声；专用 `asrc` 任务在 CPU1，非阻塞环 + 失败自动回退软件重采样）；88.2/96k 主机采样率保留原 64 位线性插值回退。24-bit 主机 PCM 先截成 16-bit；24-bit 编码遇同采样率 16-bit 主机 PCM 时做 S16→S24 位深扩展兜底
 - 统一双核布局：Controller、BTstack、全部编码任务（含 LHDC）与硬件 ASRC 任务在 CPU1；USB、控制台、设置和 LED 在 CPU0
 - LHDC 最高 96k/24 支持 900/1000 kbps；全部编码任务仍在 CPU1，为降低 CPU1 干扰：LHDC 每帧热路径（编码/FFT/算术编码/环形缓冲等）全量放 `.iram1.lhdc`，编码任务改事件唤醒（10 ms 兜底）消除 1 kHz 轮询，发送队列扩为 128 包（PSRAM，约 640 ms 余量）；Rust workspace 上限收敛到 96k（编码器堆占用约从 111.5 KiB 降到 58.6 KiB，详见 review.md），大块上下文已 Box 到堆，btstack 保持 16 KiB 栈（句柄初始化主构造链栈帧约 6.6 KiB）
-- 内部 RAM 优化：PCM 槽位池由 64 KiB 静态数组改为按 codec 从内部 heap 动态分配（AAC-ELD 约 11.5 KiB、LHDC 最大 46,080 B，上限 64 KiB 仍归 AAC-LC），ACL 断开即释放；Rust LHDC workspace 以 96k/24 为上限后 heap 显著下降；静态 DRAM 69,524 B（bss 53,432 + data 16,092 B；较 192k 版减少约 64 KiB），USB ISR 访问缓冲仍是内部 SRAM、拷贝路径和实时性能不变；硬件 ASRC 空闲时约多占 8 KiB 内部 heap（3 KiB 任务栈 + 4 KiB 输入环 + TCB，打开句柄时临时约 2–3 KiB），最大连续块仍约 79–102 KiB
+- 内部 RAM 优化：PCM 槽位池由 64 KiB 静态数组改为按 codec 从内部 heap 动态分配（AAC-ELD 约 11.5 KiB、LHDC 最大 46,080 B，上限 64 KiB 仍归 AAC-LC），ACL 断开即释放；Rust LHDC workspace 以 96k/24 为上限后 heap 显著下降；静态 DRAM 69,612 B（bss 53,488 + data 16,124 B；较 192k 版减少约 64 KiB），USB ISR 访问缓冲仍是内部 SRAM、拷贝路径和实时性能不变；硬件 ASRC 空闲时约多占 8 KiB 内部 heap（3 KiB 任务栈 + 4 KiB 输入环 + TCB，打开句柄时临时约 2–3 KiB），最大连续块仍约 79–102 KiB
 - 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
 - 诊断页的 trace 覆盖 USB、AVDTP、PCM slot、编码超预算、静音和心跳事件；WebUI 可标记、暂停、导出和清空
 

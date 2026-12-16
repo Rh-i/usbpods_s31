@@ -140,3 +140,25 @@ USB-C (HUSB)      ── VBUS 5V ── ESD/保护 ── 合路/理想二极管
 - [ ] 两路 USB VBUS 防反灌和 CC 电阻已核对；CH343P 与 HUSB 5V 合路安全。
 - [ ] 电池分压、背光 PWM 电平与 LCD/触摸复位上电时序已核对。
 - [ ] TCA9555 P16/P17 与备用 GPIO 5/42/46/56 保留在原理图测试点中。
+
+## 8. LVGL / 480×854 显存与刷新方案（待实现）
+
+- 屏幕接口固定为 **RGB565 并行 + LCD IOMUX**（D0–D15、PCLK、DE、HSYNC、VSYNC 见上表），
+  S31 没有 MIPI DSI；显示驱动使用 IDF `esp_lcd_new_rgb_panel`，不要混用 GPIO matrix。
+- 内部 SRAM 预算：LHDC 播放时 `free≈155.6 KiB`、最大连续块 `≈90.1 KiB`；480×854 RGB565
+  单帧 819,840 B、双帧 1,639,680 B，放不进内部 SRAM，必须放 PSRAM（当前约 33.4 MB 空闲）。
+- 推荐方案：PSRAM 单/双 RGB565 帧缓冲（`fb_in_psram=1`，`double_fb`/`user_fbs`），先验证
+  `bounce_buffer_size_px=0` 直接 DMA scanout；LVGL 使用 `LV_COLOR_DEPTH=16`、局部脏区刷新，
+  LVGL heap 放 PSRAM（128–256 KiB），字体/图片保持 flash `const`。
+- 若必须使用 bounce buffer：IDF RGB 驱动的 EOF ISR 会用 `memcpy` 从 PSRAM 帧缓冲拷到内部
+  bounce buffer；全屏 30/60 fps 约 24.6/49 MB/s 拷贝，会占 CPU0 ISR 并争用 PSRAM/缓存。
+  此时应降低刷新率、缩小 bounce 条带（例：480×10 RGB565 双缓冲约 19.2 KiB），或使用
+  `no_fb=1` + 自定义 `on_bounce_empty` 按需填充。
+- 内部 SRAM 预留：优先让 LVGL draw buffer 也放 PSRAM；如必须内部局部条带，启动最早期一次性
+  分配 ≤15–30 KiB，并保证最大连续块仍 ≥64 KiB（AAC-LC slot arena 上限）。芯片温度模块当前
+  只占约 32 B 静态 DRAM。
+- 刷新/调度：LVGL 任务 pin 在 CPU0 低优先级（1/2），不要进 CPU1；`lv_timer_handler` 10–30 ms
+  （目标 20–30 fps），避免全屏 invalidate、大面积透明/阴影/动画。局部 flush 可用
+  `esp_lcd_rgb_panel_enable_dma2d()` / PPA / DMA2D 把 draw buffer 拷入 PSRAM 帧缓冲或做格式转换。
+- 带宽估算：全屏 RGB565 @30 fps 写入约 24.6 MB/s + scanout 读取约 24.6 MB/s；音频 PSRAM
+  包池约 125 KB/s，但屏幕接入后仍需实测局部刷新时音频 `pktq`/`push_drops`/`tx_pkts`。

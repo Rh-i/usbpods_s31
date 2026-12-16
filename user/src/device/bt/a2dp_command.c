@@ -95,6 +95,7 @@ static void bt_cmd_drain(void *context)
             case BT_CMD_USB_STREAM_STOP:    a2dp_usb_stream_stop(); break;
             case BT_CMD_USB_STREAM_START:   a2dp_usb_stream_start(); break;
             case BT_CMD_CONSOLE_PKT:        a2dp_source_console_pkt((uint16_t)cmd.rate); break;
+            case BT_CMD_AFH_SET:            a2dp_source_apply_afh_pending(); break;
             default: break;
         }
     }

@@ -316,7 +316,7 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
     CPU0 13–16%、CPU1 57–58%，`push_drops=0`、`send_fails=0`（走原软件线性回退）。
   - AAC 活跃 + 硬件 ASRC 打开：`sram_free=145,475 B`、`sram_largest=79,872 B`；
     当前最终构建空闲（未开 codec/ASRC 句柄）：`sram_free=271,551 B`、`largest=204,800 B`，
-    静态 DRAM 69,524 B，`usbpods_s31.bin` 0x162bf0（主要增量为 `espressif/esp_asrc` 及其
+    静态 DRAM 69,612 B，`usbpods_s31.bin` 0x163770（主要增量为 `espressif/esp_asrc` 及其
     依赖；硬件 ASRC 常驻约 8 KiB 内部 heap）。
   - 说明：ESP-IDF 6.1.1 只内置 ASRC 寄存器 HAL 与 GDMA adapter，实际驱动为组件管理器
     `espressif/esp_asrc` 1.2.0（`HW_ONLY`）；支持 8/16/24/32/44.1/48k→44.1/48k、16-bit
@@ -379,5 +379,5 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 6. **内存/调度回归**：`tasks`、`metrics`、`MEM2` 检查 CPU1 余量、`sram_largest` 和
    `btstack`/`asrc`/编码任务栈 HWM 日志；确认 ASRC 3 KiB 栈在活跃 44.1/48k 重采样下余量；
    验证 96k/24 1000 常态长播稳定性（MIRAGE 恢复供电后），以及 VHCI 发送快速失败不会在
-   ACL 忙时破坏 BTstack 状态机；确认静态 DRAM 69,524 B 与旧 NVS 兼容。
+   ACL 忙时破坏 BTstack 状态机；确认静态 DRAM 69,612 B 与旧 NVS 兼容。
 7. **工具回归**：WebUI/TUI 的端口发现、重连、槽位/编码切换、trace 导出、`tasks` 命令。

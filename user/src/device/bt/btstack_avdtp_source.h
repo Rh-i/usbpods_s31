@@ -119,8 +119,26 @@ int a2dp_source_current_sample_rate(void);
 uint8_t a2dp_source_current_bits(void);
 
 /** @brief 诊断计数器 */
+typedef struct {
+    uint32_t nocp_packets;  /* Controller Number_Of_Completed_Packets 累计 ACL 包数 */
+    uint32_t nocp_events;   /* NOCP 事件次数 */
+    uint32_t can_send_events; /* AVDTP CAN_SEND_MEDIA_PACKET_NOW 事件次数 */
+    uint32_t ring_drop_acl; /* VHCI RX 环丢弃 ACL 包数 */
+    uint32_t ring_drop_event; /* VHCI RX 环丢弃事件数 */
+} a2dp_source_tx_diag_t;
+
 uint32_t a2dp_source_tx_packets(void);
 uint32_t a2dp_source_push_drops(void);
+void a2dp_source_get_tx_diag(a2dp_source_tx_diag_t *out);
+
+/** @brief AFH Host Channel Classification（标准 HCI 0x0C3F，10 字节信道位图）。
+ *  a2dp_source_console_afh_set 可在任务上下文调用：请求先占单槽再转发到
+ *  BT 主线程发送；同一时刻只允许一个在途命令，重复请求返回 false。
+ *  map 只在成功 Command Complete 后更新；失败/拒绝不会覆盖已生效 map。
+ *  a2dp_source_get_afh_info 在临界区内快照最近 map/命令状态和远端 AFH 能力。 */
+bool a2dp_source_console_afh_set(const uint8_t map[10]);
+void a2dp_source_get_afh_info(uint8_t map[10], uint8_t *cmd_status, bool *sent,
+                              uint8_t remote_features[8], bool *remote_valid);
 /* 最近一次 USB PCM 距现在的毫秒数；无 PCM 时返回 UINT32_MAX。 */
 uint32_t a2dp_source_usb_pcm_idle_ms(void);
 uint32_t a2dp_source_send_failures(void);

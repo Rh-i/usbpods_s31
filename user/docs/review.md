@@ -208,7 +208,7 @@
   → 44.1/48k）；输入环 1024 帧 + `asrc` 任务（CPU1 prio 8，3 KiB 栈）；任务输出与任务上下文
   `usbpods_asrc_flush()` 用互斥锁串行；USB ISR 路径通过 `s_publish_mux` 与任务发布段串行；硬件打开失败 `supported()` 置假并每 2 s 重试，
   调用方回退原 64 位软件线性插值（88.2/96k 始终软件）。`asrc` 任务最终也在 CPU1；
-  依赖使 bin 增至约 0x162bf0（`.iram1.lhdc` 扩容后 IRAM `.text` 约 120,408 B），空闲
+  依赖使 bin 增至约 0x163770（`.iram1.lhdc` 扩容后 IRAM `.text` 约 120,408 B），空闲
   内部 heap 减少约 8 KiB。
 - **发送停滞根因与修复**：
   1. NVS flash 提交曾持有 settings/pair_slots/tx_power 锁，BTstack 配对/连接/状态热路径
@@ -277,7 +277,7 @@
   `JUMP_TABLE`/`LOG_2_TABLE`/`POWER_OF_TWO_TABLE`/`LOG2_256_TABLE`/`FREQUENCY_OFFSET_*`/
   `SCRAMBLE_ORDER` 等每帧常量表放入内部 DRAM `.dram1.lhdc`（约 1.6 KiB），并补齐
   `log_2`、`LevelTable::level/calc`、`lhdc_enc_lossy_start` 等热函数 IRAM；静态 DRAM
-  69,524 B（bss 53,432 + data 16,092），镜像 0x162bf0。MIRAGE 96k/24 1000 实测 8 s 窗口
+  69,612 B（bss 53,488 + data 16,124），镜像 0x163770。MIRAGE 96k/24 1000 实测 8 s 窗口
   `tx=199–203 包/s`（均值约 200.8）、`push_drops=0`、`send_fails=0`、`slot_ready=0`，
   `pktq≈97–102/128`（早前积压仍在缓慢消化）；启动以来累计 `push_drops=46,560`（约
   0.49 s 音频），trace 显示最后一次 `SLOT_DROP` 在 t≈211 s，之后约 23 s 无新增丢样。
@@ -303,3 +303,65 @@
      CppUTest 完整套件（本地未安装，未跑全量 CI）。
   3. MIRAGE 在 CPU1 布局（全量 IRAM 热路径 + 事件唤醒 + 128 包队列）下的
      96k/24 1000 长播仍需耳机上线后复测；当前仅 AirPods（AAC-ELD）在线。
+
+## 11. 2026-12-16 发送/credit 诊断、AFH Host Channel Classification 与 5 ms 泵
+
+- **发送/credit 诊断**：`hci_transport_esp32_vhci_s31.c` 在 `host_recv_pkt_cb()` 中解析
+  Controller 的 `Number_Of_Completed_Packets(0x13)`（ACL 完成包数/事件数）；
+  `btstack_avdtp_source.c` 统计 `AVDTP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW`
+  事件，并在 `rates:` 输出 `nocp_pkts/nocp_evt/can_evt/ring_acl/ring_evt`。
+  实测 MIRAGE 96k/24 1000（5 ms 泵，重连后窗口）：`tx_pkts=200/204`、
+  `nocp_pkts=200/204`、`nocp_evt=200/204`、`can_evt=200/204`、`ring_acl=0`、
+  `ring_evt=0`、`push_drops=0`、`send_fails=0`、`pktq=22–29`；重连后早先的
+  `195/196` 低点也表现为 `tx/nocp/can_evt` 同步下降且 NOCP=CAN_SEND=TX。
+  这说明主机每次 CAN_SEND 都对应一次 Controller 完成/credit 归还，没有泵漏请求
+  或 VHCI 环丢包；低点来自 Controller/空口/从机侧完成节奏（与“主机无问题、从机
+  问题”的现场判断一致），不需要再为批量发送增加 HCI 缓冲。
+- **LHDC 音频泵间隔**：`codec_lhdc.c` 的 `audio_timer_interval` 从 2 ms 改为 5 ms。
+  5 ms 帧长下 CAN_SEND 快路径仍逐包立即补发；周期泵只做采样 credit、静音/看门狗
+  兜底和发送重试触发，BTstack CPU1 定时器唤醒从 500 次/s 降到 200 次/s。
+  实测 `tx=200–204`、`push_drops/send_fails=0`、`enc_avg≈1.4–1.9 ms`、`pktq=22–29`；
+  发送重试截止改为 `audio_timer_interval*1000`（与 5 ms 泵对齐，实际在下一泵 tick
+  检查，20 次失败约 120 ms 上限；未观察到发送失败）。CPU1 任务/优先级/队列未改。
+  重连后若链路瞬时低于 198 包/s（实测 179–189 波动时 `tx/nocp_pkt/can_evt` 仍同步，
+  `pktq` 从 0 涨到 80+ 后回落到 78，期间 `push_drops=0`），128 包队列可吸收这类
+  短时从机/空口完成率波动；仅重连瞬间启动窗口出现 `push_drops`，随后启动 trim 清空。
+- **AFH Host Channel Classification（标准 HCI 0x0C3F）**：新增 `afh` 控制台命令：
+  `afh` 显示最近 map/状态/远端 AFH 能力；`afh all|reset` 恢复全部 79 信道；
+  `afh set <20hex>` 设置 10 字节 Host Channel Classification（严格 20 位 hex、
+  保留位 bit79=0、至少 20 个信道）。`BT_CMD_AFH_SET` 只作队列唤醒，不扩大
+  `bt_cmd_t`；控制台先在临界区占单请求槽（重复请求返回 `ERR afh busy`），
+  同一时刻只允许一个 HCI 命令在途；BT 主线程调用 `hci_send_cmd` 模板
+  `0x0C3F "HHHHH"`，仅在成功 Command Complete 后提交 `s_afh_host_map`/`sent=1`，
+  Command Status/Complete 失败不会覆盖已生效 map。
+  实测：S31 Controller 在有 ACL 连接时对该命令返回 `0x0C Command Disallowed`，
+  断开链路后 `afh all` 返回 `status=0x00` 并生效；因此控制台在链路活跃时先返回
+  `ERR afh link active`，需先 `disconnect` 再设置。`HCI_EVENT_READ_REMOTE_SUPPORTED_FEATURES_COMPLETE`
+  解析远端 features page0（按 connection handle 校验，断连/重连清缓存）：
+  MIRAGE 实测 `remote_afh_cap=1 remote_afh_class=1`，断开后显示 `remote=unknown`，
+  重连后恢复；说明耳机侧支持 AFH。Host Channel Classification 是本地
+  Controller/master 的信道分类，不是耳机私有协议，未使用 ESP 内部 VS AFH 调试
+  命令（0x0187/0x0189/0x018A）。默认 map 为全信道允许，不会自动改变现有链路。
+  `afh` 输出组装为单次 console 写，map/状态/远端特性快照与 HCI 事件更新都在
+  临界区保护，`a2dp_source_get_afh_info()` 各输出指针独立处理。
+- **审查边界/未修改项**：
+  1. 未做“一次 CAN_SEND 连发多包”：BTstack 单 HCI packet buffer 与 transport
+     packet-sent 回调逐包周转，且实测 `can_evt==nocp==tx` 无漏请求；批量发送需要
+     额外 HCI 缓冲/协议栈改造，不符合当前 RAM/稳定性约束。
+  2. 未拆分/重写 LHDC 编码算法：`enc_avg≈1.4–1.9 ms` 仍有余量，偶发 `enc_max`
+     6–9 ms 主要是 CPU1 被 BTstack/Controller 抢占，拆分 Rust 编码器风险高且无
+     证据表明它是当前 TX 低点原因；保持 CPU1 布局和优先级 6。
+  3. 未启用自动回退 500 kbps；128 包 PSRAM 队列、75% 低水位 trim、18 dBm、
+     page scan 关闭、2-DH5 掩码 0x230E、CPU1 任务集合均保持不变。
+  4. 新增静态状态仅 NOCP/ring 计数器、CAN_SEND 计数、AFH map/状态/远端特性缓存
+     共约百字节量级（静态 DRAM 69,612 B = bss 53,488 + data 16,124）；无新增大块
+     RAM/IRAM，最终镜像 `0x163770`。
+  5. 审查后同时修复：`rates` 行改用 400 B 缓冲并一次性 `console_out()` 带 CRLF
+     写出，避免 `console_printf` 320 B 截断吞掉换行；LHDC 编码统计 `s_enc_us_sum`
+     改用 64 位并在临界区更新/读取，消除约 4 小时溢出（`enc_avg/max/over*` 为会话
+     累计语义，不随 1 s 窗口清零）；AFH/LHDC 输出与状态机按上述修正。
+- **LVGL 说明**：结合 `companion-board-plan.md` 确认屏幕为 RGB565 并行 IOMUX
+  （无 MIPI DSI），显存/刷新方案已补充到该文档第 8 节：PSRAM 全帧 RGB565 缓冲、
+  先验证无 bounce 直接 DMA scanout、LVGL heap/资源放 PSRAM、CPU0 低优先级局部脏区
+  刷新；若必须 bounce，注意 IDF RGB 驱动 EOF ISR 的 PSRAM→内部 memcpy 带宽，以及
+  内部保留块不得挤占 AAC-LC 64 KiB 连续 arena。

@@ -133,6 +133,7 @@ void console_show_menu(void)
     console_out("commands:\r\n"
                   "  help\r\n"
                   "  status / stats / asrcstat / metrics / store\r\n"
+                  "  afh [all | set <20-hex-channel-map>]\r\n"
                   "  scan                  (manual, reports EVT SCAN)\r\n"
                   "  slots                 (4 pairing slots)\r\n"
                   "  connect <1-4>\r\n"

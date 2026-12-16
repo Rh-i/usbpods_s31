@@ -198,8 +198,9 @@ static portMUX_TYPE     s_pkt_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* A2DP 发送背压：链路忙时 avdtp_source_stream_send_media_payload_rtp
    返回失败。以前这里直接推进 RTP 时间戳并丢掉已编码包，send_fails
-   还是 0，听感就是规律性断音。现在保留包，2 ms 后由 audio_pump 重试；
-   连续失败 20 次（约 40 ms）才丢弃并推进时间戳，避免永久卡死。 */
+   还是 0，听感就是规律性断音。现在保留包，重试截止与 audio_pump 的
+   5 ms 帧泵对齐（实际在下一泵 tick 检查）；连续失败 20 次（约 120 ms，
+   最坏含 FreeRTOS tick 抖动）才丢弃并推进时间戳，避免永久卡死。 */
 #define LHDC_SEND_RETRY_MAX  20U
 static volatile uint8_t  s_send_retries;
 static volatile bool     s_send_retry_pending;
@@ -222,11 +223,12 @@ static volatile bool     s_bench_active;
 static uint8_t           s_enc_core = 1U;   /* 当前任务所在核心（1=与 BTstack 同核） */
 static uint32_t          s_enc_ts;
 static uint8_t           s_tx_seq;
-static volatile uint32_t s_enc_calls;
-static volatile uint32_t s_enc_us_sum;
-static volatile uint32_t s_enc_us_max;
-static volatile uint32_t s_enc_over_4500;
-static volatile uint32_t s_enc_over_5000;
+static portMUX_TYPE     s_enc_stat_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t          s_enc_calls;
+static uint64_t          s_enc_us_sum;
+static uint32_t          s_enc_us_max;
+static uint32_t          s_enc_over_4500;
+static uint32_t          s_enc_over_5000;
 
 static void lhdc_pkt_reset(bool reset_timeline);
 static void lhdc_release(void);
@@ -863,8 +865,9 @@ static void lhdc_encoder_task(void *arg)
                 s_enc_out, sizeof(s_enc_out), &out_bytes, &out_frames);
         enc_us = (uint32_t)(esp_timer_get_time() - enc_t0);
         audio_slot_release(slot_idx);
+        taskENTER_CRITICAL(&s_enc_stat_mux);
         ++s_enc_calls;
-        s_enc_us_sum += enc_us;
+        s_enc_us_sum += (uint64_t)enc_us;
         if (enc_us > s_enc_us_max) {
             s_enc_us_max = enc_us;
         }
@@ -874,6 +877,7 @@ static void lhdc_encoder_task(void *arg)
         if (enc_us > 5000U) {
             ++s_enc_over_5000;
         }
+        taskEXIT_CRITICAL(&s_enc_stat_mux);
         if (enc_us > 4500U) {
             static uint32_t s_last_over_trace_ms;
             const uint32_t now_ms = (uint32_t)(enc_t0 / 1000LL);
@@ -1075,10 +1079,11 @@ void codec_lhdc_on_configuration(const uint8_t *packet){
            (unsigned)want_core, (unsigned)want_prio);
 
     set_current_sample_rate((int)rate);
-    /* LHDC 帧长固定 5 ms（44.1/48/96 都是），2 ms 泵足够覆盖
-       200 包/s；1 ms 泵只会让 BTstack 在 CPU1 上多做无用的定时器
-       唤醒。can-send-now 里已有发完立刻补包的快路径。 */
-    audio_timer_interval = 2;
+    /* LHDC 帧长固定 5 ms（44.1/48/96 都是），200 包/s 的发送由
+       can-send-now 快路径逐包补发，周期性泵只做采样 credit/兜底/重试。
+       5 ms 泵将 BTstack CPU1 定时器唤醒从 500 次/s 降到 200 次/s，
+       减少与编码/Controller 的任务切换，同时保持 5 ms 帧粒度。 */
+    audio_timer_interval = 5;
     /* 96k/24 slot 16 个约 46,080 B；arena 按 64 KiB 上限自动裁剪。 */
     if (!audio_slot_queue_configure_bytes((uint16_t)block, (rate >= 96000U) ? 16U : 32U,
                                           lhdc_slot_bytes)) {
@@ -1156,12 +1161,18 @@ void codec_lhdc_get_encode_stats(uint32_t *calls, uint32_t *avg_us,
                                  uint32_t *max_us, uint32_t *over_4500,
                                  uint32_t *over_5000)
 {
+    taskENTER_CRITICAL(&s_enc_stat_mux);
     const uint32_t n = s_enc_calls;
+    const uint64_t us_sum = s_enc_us_sum;
+    const uint32_t us_max = s_enc_us_max;
+    const uint32_t over45 = s_enc_over_4500;
+    const uint32_t over5 = s_enc_over_5000;
+    taskEXIT_CRITICAL(&s_enc_stat_mux);
     if (calls != NULL) *calls = n;
-    if (avg_us != NULL) *avg_us = (n != 0U) ? (s_enc_us_sum / n) : 0U;
-    if (max_us != NULL) *max_us = s_enc_us_max;
-    if (over_4500 != NULL) *over_4500 = s_enc_over_4500;
-    if (over_5000 != NULL) *over_5000 = s_enc_over_5000;
+    if (avg_us != NULL) *avg_us = (n != 0U) ? (uint32_t)(us_sum / n) : 0U;
+    if (max_us != NULL) *max_us = us_max;
+    if (over_4500 != NULL) *over_4500 = over45;
+    if (over_5000 != NULL) *over_5000 = over5;
 }
 
 int codec_lhdc_live_kbps(void){
@@ -1292,10 +1303,11 @@ static void lhdc_send(void) {
     if (rc != 0U) {
         a2dp_source_note_send(rc);
         if (++s_send_retries <= LHDC_SEND_RETRY_MAX) {
-            /* ACL 忙：包、时间戳和 ready 都保持不动，2 ms 后由
-               audio_pump 的 fill 重新 request can-send-now。 */
+            /* ACL 忙：包、时间戳和 ready 都保持不动，等到下一个
+               audio_pump(5 ms) tick 由 fill 重新 request can-send-now。 */
             s_send_retry_pending = true;
-            s_send_retry_at_us = esp_timer_get_time() + 2000;
+            s_send_retry_at_us =
+                esp_timer_get_time() + (int64_t)audio_timer_interval * 1000LL;
             return;
         }
         /* 连续失败：这一包不要了，时间戳照常前进，避免永久卡死。 */

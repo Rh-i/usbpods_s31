@@ -66,6 +66,34 @@ uint16_t rtp_samples_per_frame = 128;
 uint32_t      src_tx_pkts;
 uint32_t      src_send_fails;
 bool          src_proto_log;
+static volatile uint32_t s_can_send_events;
+
+/* AFH Host Channel Classification（标准 HCI 0x0C3F，10 字节信道位图）。
+   耳机不需要特殊支持；本命令设置的是本地 Controller 的 host 分类，
+   由 master 在 LMP 中下发 AFH 信道图。默认全信道允许，只有显式设置
+   才改变控制器偏好。 */
+static const hci_cmd_t s_hci_set_afh_host_classification = { 0x0C3FU, "HHHHH" };
+static portMUX_TYPE s_afh_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t s_afh_host_map[10] = {
+    0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x7FU
+};
+static uint8_t s_afh_inflight_map[10];
+static uint8_t s_afh_req_map[10];
+static bool s_afh_host_map_sent;
+static bool s_afh_in_flight;
+static bool s_afh_req_pending;
+static uint8_t s_afh_cmd_status = 0xFFU;
+static uint8_t s_remote_features[8];
+static bool s_remote_features_valid;
+static uint16_t s_remote_features_handle;
+
+static void afh_note_command_status(uint8_t status, bool complete);
+static void afh_clear_remote_features(void);
+
+extern uint32_t hci_transport_esp32_vhci_get_nocp_packets(void);
+extern uint32_t hci_transport_esp32_vhci_get_nocp_events(void);
+extern uint32_t hci_transport_esp32_vhci_get_ring_drop_acl(void);
+extern uint32_t hci_transport_esp32_vhci_get_ring_drop_event(void);
 
 uint32_t src_full_bitrate;
 uint8_t  src_vbr_mode;
@@ -1123,6 +1151,19 @@ uint32_t a2dp_source_tx_packets(void)
     return src_tx_pkts;
 }
 
+void a2dp_source_get_tx_diag(a2dp_source_tx_diag_t *out)
+{
+    if (out == NULL)
+    {
+        return;
+    }
+    out->nocp_packets = hci_transport_esp32_vhci_get_nocp_packets();
+    out->nocp_events = hci_transport_esp32_vhci_get_nocp_events();
+    out->can_send_events = s_can_send_events;
+    out->ring_drop_acl = hci_transport_esp32_vhci_get_ring_drop_acl();
+    out->ring_drop_event = hci_transport_esp32_vhci_get_ring_drop_event();
+}
+
 
 void a2dp_source_set_scan_callback(a2dp_source_scan_cb_t callback)
 {
@@ -2014,6 +2055,7 @@ static void a2dp_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 
         case AVDTP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
         {
+            ++s_can_send_events;
             if (!s_streaming || media_tracker.avdtp_cid == 0U ||
                 media_tracker.local_seid == 0U)
             {
@@ -2476,6 +2518,11 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             }
 
             memcpy(s_peer_addr, addr, sizeof(bd_addr_t));
+            taskENTER_CRITICAL(&s_afh_mux);
+            s_remote_features_valid = false;
+            s_remote_features_handle = 0U;
+            memset(s_remote_features, 0, sizeof(s_remote_features));
+            taskEXIT_CRITICAL(&s_afh_mux);
             /* 耳机主动发起 ACL（开盖直连）也必须加载它自己槽位的编码/TX，
                否则会沿用上一副耳机的配置。 */
             apply_slot_audio_cfg(s_peer_addr);
@@ -2582,6 +2629,12 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
                 audio_trace_add(AUDIO_TRACE_PKT_TYPE, 0x0002U,
                                 hci_event_command_status_get_status(packet), 0U);
             }
+            else if (opcode == 0x0C3FU)
+            {
+                const uint8_t st = hci_event_command_status_get_status(packet);
+                afh_note_command_status(st, false);
+                ULOG_LITE("afh host classification status: 0x%02x\n", (unsigned)st);
+            }
             else if (opcode == HCI_OPCODE_HCI_SET_CONNECTION_ENCRYPTION)
             {
                 const uint8_t status = hci_event_command_status_get_status(packet);
@@ -2633,6 +2686,33 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             {
                 const uint8_t *r = hci_event_command_complete_get_return_parameters(packet);
                 ULOG_LITE("packet type set: status=%u\n", (unsigned)r[0]);
+            }
+            else if (opcode == 0x0C3FU)
+            {
+                const uint8_t *r = hci_event_command_complete_get_return_parameters(packet);
+                afh_note_command_status(r[0], true);
+                ULOG_LITE("afh host classification: status=0x%02x\n",
+                          (unsigned)r[0]);
+            }
+            break;
+        }
+
+        case HCI_EVENT_READ_REMOTE_SUPPORTED_FEATURES_COMPLETE:
+        {
+            const uint16_t feat_handle = little_endian_read_16(packet, 3);
+            if (size >= 13U && packet[2] == 0U &&
+                s_con_handle != 0U && feat_handle == s_con_handle)
+            {
+                uint8_t cap = 0U, cls = 0U;
+                taskENTER_CRITICAL(&s_afh_mux);
+                memcpy(s_remote_features, &packet[5], sizeof(s_remote_features));
+                s_remote_features_handle = feat_handle;
+                s_remote_features_valid = true;
+                cap = (s_remote_features[4] & 0x08U) ? 1U : 0U;
+                cls = (s_remote_features[4] & 0x10U) ? 1U : 0U;
+                taskEXIT_CRITICAL(&s_afh_mux);
+                /* byte4 bit3/bit4: AFH capable/classification (slave role). */
+                ULOG_LITE("remote AFH: cap=%u class=%u\n", cap, cls);
             }
             break;
         }
@@ -2746,6 +2826,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
             }
             s_connected = false;
             s_con_handle = 0U;
+            afh_clear_remote_features();
             btstack_run_loop_remove_timer(&s_avrcp_delay_timer);
             s_auth_done = false;
             s_avdtp_retry_sent = false;
@@ -3017,6 +3098,175 @@ void a2dp_source_on_aap_wake(void)
 
 void a2dp_source_apply_eld_rate(void)
 {
+}
+
+static void afh_note_command_status(uint8_t status, bool complete)
+{
+    taskENTER_CRITICAL(&s_afh_mux);
+    s_afh_cmd_status = status;
+    /* 只有成功 Command Complete 才提交当前 host map；Command Status 错误
+       或失败结果不覆盖已生效的 map，并释放 in-flight 以便下次重试。 */
+    if (complete || status != 0U)
+    {
+        if (s_afh_in_flight)
+        {
+            if (complete && status == 0U)
+            {
+                memcpy(s_afh_host_map, s_afh_inflight_map,
+                       sizeof(s_afh_host_map));
+                s_afh_host_map_sent = true;
+            }
+            s_afh_in_flight = false;
+        }
+    }
+    taskEXIT_CRITICAL(&s_afh_mux);
+}
+
+static void afh_clear_remote_features(void)
+{
+    taskENTER_CRITICAL(&s_afh_mux);
+    s_remote_features_valid = false;
+    s_remote_features_handle = 0U;
+    memset(s_remote_features, 0, sizeof(s_remote_features));
+    taskEXIT_CRITICAL(&s_afh_mux);
+}
+
+/* 在 BT 主线程发起 0x0C3F；同一时刻只允许一个命令在途，避免后一条
+   命令覆盖前一条的完成状态。 */
+static bool afh_start_command(const uint8_t map[10])
+{
+    if (map == NULL || !bt_on_main_thread())
+    {
+        return false;
+    }
+    bool busy = false;
+    taskENTER_CRITICAL(&s_afh_mux);
+    busy = s_afh_in_flight;
+    taskEXIT_CRITICAL(&s_afh_mux);
+    if (busy)
+    {
+        return false;
+    }
+
+    const uint16_t w0 = (uint16_t)(map[0] | ((uint16_t)map[1] << 8));
+    const uint16_t w1 = (uint16_t)(map[2] | ((uint16_t)map[3] << 8));
+    const uint16_t w2 = (uint16_t)(map[4] | ((uint16_t)map[5] << 8));
+    const uint16_t w3 = (uint16_t)(map[6] | ((uint16_t)map[7] << 8));
+    const uint16_t w4 = (uint16_t)(map[8] | ((uint16_t)map[9] << 8));
+    const int rc = hci_send_cmd(&s_hci_set_afh_host_classification,
+                                w0, w1, w2, w3, w4);
+    taskENTER_CRITICAL(&s_afh_mux);
+    if (rc == 0)
+    {
+        memcpy(s_afh_inflight_map, map, sizeof(s_afh_inflight_map));
+        s_afh_in_flight = true;
+        s_afh_cmd_status = 0xFEU; /* pending Command Complete */
+    }
+    else
+    {
+        s_afh_cmd_status = (uint8_t)rc;
+    }
+    taskEXIT_CRITICAL(&s_afh_mux);
+    if (rc == 0)
+    {
+        ULOG_LITE("afh host classification sent\n");
+    }
+    else
+    {
+        ULOG_LITE("afh host classification rejected rc=%d\n", rc);
+    }
+    return rc == 0;
+}
+
+/* BT 主线程 drain：取出控制台排队的一次 AFH 请求并发送。 */
+void a2dp_source_apply_afh_pending(void)
+{
+    uint8_t map[10];
+    bool have = false;
+    taskENTER_CRITICAL(&s_afh_mux);
+    if (s_afh_req_pending)
+    {
+        memcpy(map, s_afh_req_map, sizeof(map));
+        s_afh_req_pending = false;
+        have = true;
+    }
+    taskEXIT_CRITICAL(&s_afh_mux);
+    if (have)
+    {
+        (void)afh_start_command(map);
+    }
+}
+
+/* 控制台任务调用：先占住单请求槽，避免同一串口突发里的第二条命令
+   被静默丢弃并返回虚假的 OK。 */
+bool a2dp_source_console_afh_set(const uint8_t map[10])
+{
+    if (map == NULL)
+    {
+        return false;
+    }
+    if (bt_on_main_thread())
+    {
+        return afh_start_command(map);
+    }
+    bool queued = false;
+    taskENTER_CRITICAL(&s_afh_mux);
+    if (!s_afh_req_pending && !s_afh_in_flight)
+    {
+        memcpy(s_afh_req_map, map, sizeof(s_afh_req_map));
+        s_afh_req_pending = true;
+        queued = true;
+    }
+    taskEXIT_CRITICAL(&s_afh_mux);
+    if (!queued)
+    {
+        return false;
+    }
+    if (!bt_post_simple(BT_CMD_AFH_SET))
+    {
+        taskENTER_CRITICAL(&s_afh_mux);
+        if (s_afh_req_pending)
+        {
+            s_afh_req_pending = false;
+        }
+        taskEXIT_CRITICAL(&s_afh_mux);
+        return false;
+    }
+    return true;
+}
+
+void a2dp_source_get_afh_info(uint8_t map[10], uint8_t *cmd_status, bool *sent,
+                              uint8_t remote_features[8], bool *remote_valid)
+{
+    taskENTER_CRITICAL(&s_afh_mux);
+    if (map != NULL)
+    {
+        memcpy(map, s_afh_host_map, sizeof(s_afh_host_map));
+    }
+    if (cmd_status != NULL)
+    {
+        *cmd_status = s_afh_cmd_status;
+    }
+    if (sent != NULL)
+    {
+        *sent = s_afh_host_map_sent;
+    }
+    if (remote_valid != NULL)
+    {
+        *remote_valid = s_remote_features_valid;
+    }
+    if (remote_features != NULL)
+    {
+        if (s_remote_features_valid)
+        {
+            memcpy(remote_features, s_remote_features, sizeof(s_remote_features));
+        }
+        else
+        {
+            memset(remote_features, 0, 8U);
+        }
+    }
+    taskEXIT_CRITICAL(&s_afh_mux);
 }
 
 void a2dp_source_note_send(uint8_t rc)

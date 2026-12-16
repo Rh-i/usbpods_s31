@@ -104,6 +104,10 @@ static btstack_ring_buffer_t hci_ringbuffer;
 #define HCI_EVENT_RING_RESERVE ((uint32_t)(2U + 1U + HCI_EVENT_BUFFER_SIZE) * MAX_NR_HOST_EVENT_PACKETS)
 static volatile uint32_t s_ring_drop_acl;
 static volatile uint32_t s_ring_drop_event;
+/* 诊断计数：从 Controller 收到的 NOCP 事件/ACL credit 数；只读统计，
+   不改变流控路径。用于区分“Controller 完成速率不足”与主机发送节拍。 */
+static volatile uint32_t s_nocp_events;
+static volatile uint32_t s_nocp_packets;
 
 // incoming packet buffer
 static uint8_t hci_packet_with_pre_buffer[HCI_INCOMING_PRE_BUFFER_SIZE + HCI_INCOMING_PACKET_BUFFER_SIZE]; // packet type + max(acl header + acl payload, event header + event data)
@@ -341,6 +345,23 @@ static int host_recv_pkt_cb(uint8_t *data, uint16_t len){
         return 0;
     }
 
+    /* 统计 Number_Of_Completed_Packets(0x13) 归还的 ACL credit。
+       data: [H4 type=0x04][event=0x13][plen][num_handles][handle(2),count(2)]... */
+    if (len >= 8U && data[0] == HCI_EVENT_PACKET &&
+        data[1] == HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS){
+        const uint8_t plen = data[2];
+        const uint8_t num_handles = data[3];
+        if (((uint32_t)plen + 3U) <= len &&
+            ((uint32_t)num_handles * 4U + 4U) <= len){
+            uint32_t completed = 0U;
+            for (uint8_t i = 0U; i < num_handles; ++i){
+                completed += little_endian_read_16(data, 6U + (uint32_t)i * 4U);
+            }
+            s_nocp_events++;
+            s_nocp_packets += completed;
+        }
+    }
+
     xSemaphoreTake(ring_buffer_mutex, portMAX_DELAY);
 
     // check space: 2-byte length tag + payload
@@ -457,6 +478,22 @@ static void transport_deliver_packets(void *context){
 static void transport_init(const void *transport_config){
     log_info("transport_init");
     ring_buffer_mutex = xSemaphoreCreateMutex();
+}
+
+uint32_t hci_transport_esp32_vhci_get_nocp_packets(void){
+    return s_nocp_packets;
+}
+
+uint32_t hci_transport_esp32_vhci_get_nocp_events(void){
+    return s_nocp_events;
+}
+
+uint32_t hci_transport_esp32_vhci_get_ring_drop_acl(void){
+    return s_ring_drop_acl;
+}
+
+uint32_t hci_transport_esp32_vhci_get_ring_drop_event(void){
+    return s_ring_drop_event;
 }
 
 /**

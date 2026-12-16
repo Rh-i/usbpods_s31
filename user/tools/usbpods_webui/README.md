@@ -66,7 +66,7 @@ py user\tools\usbpods_webui\usbpods_webui.py --port COM5
 - **实时指标**：USB 速率/位深/声道、编码格式、流 kbps 或 SBC bitpool、
   CPU0/CPU1、SRAM/IRAM/PSRAM/NVS、`tx_pkts` / `push_drops` / `send_fails`。
 - **诊断**：诊断页按钮可直接读取 `tasks`（核心/优先级/CPU/栈）、`stats`、`store`、
-  `btinfo`、`codec`、`slots`、`status`；控制台还支持 `rssi`、`metrics`、`rates`、`trace`。
+  `btinfo`、`codec`、`slots`、`status`；控制台还支持 `rssi`、`metrics`、`rates`、`trace`、`afh`（AFH Host Channel Classification，链路断开时设置）。
 - **事件 trace**：固件环形 64 条；覆盖 USB、AVDTP、PCM slot、编码超预算、
   静音、心跳和用户标记；WebUI 可在诊断页查看。
 - **界面**：深/浅色主题、窄屏自适应、1 秒自动刷新、操作提示。

@@ -92,9 +92,9 @@ idf.py build
 
 当前构建产物（`build/usbpods_s31.elf`）静态段参考：
 
-- `.dram0.bss`：53,432 B；`.dram0.data`：16,092 B；DIRAM `.text`（含 IRAM 与
-  `.iram1.lhdc`）：120,408 B；静态 DRAM 合计 69,524 B（较 192k 版减少约 64 KiB）。
-  `usbpods_s31.bin` 0x162bf0（较 v1.0.7 的 0x155550 增加约 47 KiB，主要来自
+- `.dram0.bss`：53,488 B；`.dram0.data`：16,124 B；DIRAM `.text`（含 IRAM 与
+  `.iram1.lhdc`）：120,408 B；静态 DRAM 合计 69,612 B（较 192k 版减少约 64 KiB）。
+  `usbpods_s31.bin` 0x163770（较 v1.0.7 的 0x155550 增加约 47 KiB，主要来自
   `espressif/esp_asrc`、`espressif/esp_audio_effects` 与 `gmf_fft` 组件代码）。
 - PCM slot 池已改为内部 heap 动态分配（`AAC-ELD` 约 11.5 KiB、`LHDC` 最大 46,080 B、
   `AAC-LC` 最大 64 KiB），不再占用 64 KiB 静态 BSS；ACL 断开后释放。

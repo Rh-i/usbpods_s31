@@ -33,6 +33,14 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
+static int console_hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
 bool console_cmd_core(const char *line)
 {
     if (strcmp(line, "trace clear") == 0)
@@ -163,6 +171,112 @@ bool console_cmd_core(const char *line)
         return true;
     }
 
+    if (strcmp(line, "afh") == 0 || strncmp(line, "afh ", 4) == 0)
+    {
+        uint8_t map[10] = {0};
+        uint8_t status = 0xFFU;
+        bool sent = false;
+        uint8_t rf[8] = {0};
+        bool rv = false;
+        a2dp_source_get_afh_info(map, &status, &sent, rf, &rv);
+        if (line[3] == '\0')
+        {
+            char hex[21];
+            for (int i = 0; i < 10; ++i)
+            {
+                snprintf(&hex[i * 2], 3, "%02x", (unsigned)map[i]);
+            }
+            hex[20] = '\0';
+            char out[160];
+            if (rv)
+            {
+                snprintf(out, sizeof(out),
+                         "afh: map=%s sent=%d status=0x%02x "
+                         "remote_afh_cap=%u remote_afh_class=%u\r\n",
+                         hex, sent ? 1 : 0, (unsigned)status,
+                         (rf[4] & 0x08U) ? 1U : 0U,
+                         (rf[4] & 0x10U) ? 1U : 0U);
+            }
+            else
+            {
+                snprintf(out, sizeof(out),
+                         "afh: map=%s sent=%d status=0x%02x remote=unknown\r\n",
+                         hex, sent ? 1 : 0, (unsigned)status);
+            }
+            console_out(out);
+            return true;
+        }
+        const char *arg = line + 4;
+        if (strcmp(arg, "all") == 0 || strcmp(arg, "reset") == 0)
+        {
+            for (int i = 0; i < 9; ++i) map[i] = 0xFFU;
+            map[9] = 0x7FU;
+        }
+        else if (strncmp(arg, "set ", 4) == 0)
+        {
+            const char *hex = arg + 4;
+            if (strlen(hex) != 20U)
+            {
+                console_out("ERR afh hex\r\n");
+                return true;
+            }
+            unsigned bits = 0U;
+            for (int i = 0; i < 20; ++i)
+            {
+                const int nib = console_hex_nibble(hex[i]);
+                if (nib < 0)
+                {
+                    console_out("ERR afh hex\r\n");
+                    return true;
+                }
+                if ((i & 1) == 0)
+                {
+                    map[i / 2] = (uint8_t)((unsigned)nib << 4);
+                }
+                else
+                {
+                    map[i / 2] = (uint8_t)(map[i / 2] | (uint8_t)nib);
+                }
+            }
+            if ((map[9] & 0x80U) != 0U)
+            {
+                console_out("ERR afh reserved bit\r\n");
+                return true;
+            }
+            for (int i = 0; i < 79; ++i)
+            {
+                if ((map[i / 8] & (1U << (i % 8))) != 0U)
+                {
+                    ++bits;
+                }
+            }
+            if (bits < 20U)
+            {
+                console_out("ERR afh <20 channels\r\n");
+                return true;
+            }
+        }
+        else
+        {
+            console_out("ERR afh usage\r\n");
+            return true;
+        }
+        /* ESP32-S31 Controller 在有 ACL 连接时对 0x0C3F 返回
+           0x0C Command Disallowed；先给出明确提示，避免误以为已生效。 */
+        if (a2dp_source_con_handle() != 0U)
+        {
+            console_out("ERR afh link active\r\n");
+            return true;
+        }
+        if (!a2dp_source_console_afh_set(map))
+        {
+            console_out("ERR afh busy\r\n");
+            return true;
+        }
+        console_out("OK afh\r\n");
+        return true;
+    }
+
     if (strcmp(line, "btinfo") == 0)
     {
         console_printf("btinfo: acl_max=%u usable_types=0x%04x\n",
@@ -275,6 +389,8 @@ bool console_cmd_core(const char *line)
         uint32_t tx0 = a2dp_source_tx_packets();
         uint32_t drop0 = a2dp_source_push_drops();
         uint32_t fail0 = a2dp_source_send_failures();
+        a2dp_source_tx_diag_t diag0 = {0}, diag1 = {0};
+        a2dp_source_get_tx_diag(&diag0);
         usb_audio_get_rx_stats(&rx0, &rxp0);
         const int64_t t0 = esp_timer_get_time();
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -284,19 +400,27 @@ bool console_cmd_core(const char *line)
         const uint32_t tx1 = a2dp_source_tx_packets();
         const uint32_t drop1 = a2dp_source_push_drops();
         const uint32_t fail1 = a2dp_source_send_failures();
+        a2dp_source_get_tx_diag(&diag1);
         /* 先组装完整一行再一次写入；分多次 console_printf 会被 CPU1
            的异步 EVT 行插进中间，破坏 rates 文本与 UI 解析。 */
-        char linebuf[224];
+        char linebuf[400];
         int used = snprintf(linebuf, sizeof(linebuf),
                             "rates: ms=%u rx_bytes=%lu rx_pkts=%lu tx_pkts=%lu "
-                            "push_drops=%lu send_fails=%lu slot_ready=%u",
+                            "push_drops=%lu send_fails=%lu slot_ready=%u "
+                            "nocp_pkts=%lu nocp_evt=%lu can_evt=%lu "
+                            "ring_acl=%lu ring_evt=%lu",
                             (unsigned)((t1 - t0) / 1000),
                             (unsigned long)(rx1 - rx0),
                             (unsigned long)(rxp1 - rxp0),
                             (unsigned long)(tx1 - tx0),
                             (unsigned long)(drop1 - drop0),
                             (unsigned long)(fail1 - fail0),
-                            (unsigned)audio_slot_ready_count());
+                            (unsigned)audio_slot_ready_count(),
+                            (unsigned long)(diag1.nocp_packets - diag0.nocp_packets),
+                            (unsigned long)(diag1.nocp_events - diag0.nocp_events),
+                            (unsigned long)(diag1.can_send_events - diag0.can_send_events),
+                            (unsigned long)(diag1.ring_drop_acl - diag0.ring_drop_acl),
+                            (unsigned long)(diag1.ring_drop_event - diag0.ring_drop_event));
 #ifdef HAVE_LHDC
         if (used > 0 && (size_t)used < sizeof(linebuf) &&
             get_cur_codec() == CODEC_ID_LHDC)
@@ -305,7 +429,8 @@ bool console_cmd_core(const char *line)
             uint32_t over45 = 0U, over5 = 0U;
             codec_lhdc_get_encode_stats(&enc_calls, &enc_avg, &enc_max,
                                         &over45, &over5);
-            const int n = snprintf(linebuf + used, sizeof(linebuf) - (size_t)used,
+            const int n = snprintf(linebuf + used,
+                                   sizeof(linebuf) - 2U - (size_t)used,
                                    " enc_avg_us=%lu enc_max_us=%lu enc_over4_5=%lu "
                                    "enc_over5=%lu pktq=%u",
                                    (unsigned long)enc_avg, (unsigned long)enc_max,
@@ -314,16 +439,23 @@ bool console_cmd_core(const char *line)
             if (n > 0)
             {
                 used += n;
-                if ((size_t)used >= sizeof(linebuf))
+                if ((size_t)used >= sizeof(linebuf) - 2U)
                 {
-                    used = (int)sizeof(linebuf) - 1;
+                    used = (int)sizeof(linebuf) - 3U;
                 }
             }
         }
 #endif
-        if (used > 0)
+        if (used > 0 && (size_t)used + 2U < sizeof(linebuf))
         {
-            console_printf("%s\r\n", linebuf);
+            if ((size_t)used >= sizeof(linebuf) - 2U)
+            {
+                used = (int)(sizeof(linebuf) - 3U);
+            }
+            linebuf[used++] = '\r';
+            linebuf[used++] = '\n';
+            linebuf[used] = '\0';
+            console_out(linebuf);
         }
         return true;
     }
