@@ -23,6 +23,7 @@ The WebUI was stopped while running the script because both use the product CDC 
 ## 2. Build toolchain
 
 - ESP-IDF: v6.1.1, installed at `/home/rh/.espressif/v6.1.1/esp-idf`
+  - Git commit: `051e4c4eb20346e043cdd47bc388fde75ff8af63`
 - Environment script: `source user/tools/env/env_idf.sh`
   - `IDF_TOOLS_PATH=/home/rh/.espressif/tools`
   - `IDF_PYTHON_ENV_PATH=/home/rh/.espressif/tools/python/v6.1.1/venv`
