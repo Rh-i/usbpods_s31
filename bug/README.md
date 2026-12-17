@@ -6,6 +6,8 @@ ESP-IDF: `v6.1.1`
 Target: ESP32-S31 WROOM-3
 Headset used for the streaming test: AirPods Pro (AAC-ELD, slot 1)
 
+Full environment details (host, toolchain, board, firmware, BTstack, serial ports, source/hashes): [ENVIRONMENT.md](ENVIRONMENT.md).
+
 ## TL;DR
 
 1. On ESP32-S31 IDF 6.1.1, `esp_vhci_host_send_packet()` returns `void` and
@@ -117,7 +119,7 @@ transport, not a natural Espressif API failure.
 ## 3. A/B reproduction of the BTstack error-path damage
 
 Two patches are applied to the BTstack v1.8.3 submodule (`b390176`) for the
-A/B test (stored in `user/tools/repro/`):
+A/B test (stored in `bug/patches/`):
 
 - `btstack_bug_baseline.patch`: reverts the PR #777 error-path fixes
   (`hci.c`, `l2cap.c`, `avdtp_source.c` behavior) and adds a `printf` in
@@ -130,7 +132,7 @@ Fault injection: `vhcifail 20` makes the next 20 ACL `transport_send_packet()`
 calls return `-1` while the A2DP stream is active; `vhcifail 0` stops the
 injection. The same script was run on both builds with only the patch differing.
 
-### 3.1 Unpatched baseline (`user/tools/repro/results/bug_baseline.log`)
+### 3.1 Unpatched baseline (`bug/results/bug_baseline.log`)
 
 Before injection: `tx_pkts=34`, `push_drops=0`, `send_fails=0`.
 
@@ -162,7 +164,7 @@ stats: tx_pkts=255 push_drops=526080 send_fails=10
 `acl_total` never increases again, `tx_pkts=0`, and `push_drops=48000/s`
 continues while the A2DP stream remains connected (`stream=1`).
 
-### 3.2 Fixed backport (`user/tools/repro/results/fixed.log`)
+### 3.2 Fixed backport (`bug/results/fixed.log`)
 
 Same `vhcifail 20` injection. Every failure rolls back the credit:
 
@@ -213,18 +215,18 @@ Stop WebUI first (it owns the product CDC port), then choose the desired build:
 ```sh
 # Bug baseline
 git -C user/third_party/btstack checkout -- src/hci.c src/l2cap.c src/classic/avdtp_source.c
-git -C user/third_party/btstack apply "$PWD/user/tools/repro/btstack_bug_baseline.patch"
+git -C user/third_party/btstack apply "$PWD/bug/patches/btstack_bug_baseline.patch"
 . user/tools/env/env_idf.sh
 idf.py build
 idf.py -p /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit-*-if00 flash
-python3 user/tools/repro/vhci_repro.py --label bug --out user/tools/repro/results/bug_baseline.log
+python3 bug/vhci_repro.py --label bug --out bug/results/bug_baseline.log
 
 # Fixed comparison
 git -C user/third_party/btstack checkout -- src/hci.c src/l2cap.c src/classic/avdtp_source.c
-git -C user/third_party/btstack apply "$PWD/user/tools/repro/btstack_fixed_debug.patch"
+git -C user/third_party/btstack apply "$PWD/bug/patches/btstack_fixed_debug.patch"
 idf.py build
 idf.py -p /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit-*-if00 flash
-python3 user/tools/repro/vhci_repro.py --label fixed --out user/tools/repro/results/fixed.log
+python3 bug/vhci_repro.py --label fixed --out bug/results/fixed.log
 ```
 
 Manual console sequence (product CDC, one command per line):
@@ -247,7 +249,92 @@ stats
 `vhcistat` on bug branch reports:
 `status=<controller status> check=<check_send_available> fail_remaining=<injection left> acl_total=<ACL transport calls> acl_failed=<injected failures> check_false=<transport -1 returns>`.
 
-## 5. What this means for BTstack / Espressif
+## 5. Responsibility breakdown: USBPods vs Espressif vs BTstack
+
+### What USBPods (this project) did
+
+- Forked BTstack's ESP32 VHCI transport into `hci_transport_esp32_vhci_s31.c`
+  and used the synchronous path (S31 is not in the async target list).
+- Added a send-availability check in `transport_send_packet()`: first a
+  100 ms `vTaskDelay` wait, then in v1.0.7 a fail-fast `return -1` when
+  `esp_vhci_host_check_send_available()` was false.
+- Added RX-side workarounds: event-space reservation in the ring buffer,
+  length/bounds validation, and returning `Host_Number_Of_Completed_Packets`
+  credits for dropped ACL packets.
+- Submitted PR #777 for the BTstack error paths found by code inspection and
+  backported it as BTstack commit `b390176` (v1.8.3 + fixes).
+- On this branch: added boot probes, `vhcifail`/`vhcistat`/`bterrortest`
+  console commands, baseline/fixed BTstack patches, `vhci_repro.py`, and the
+  raw A/B logs.
+
+**Our mistake in the PR description:** describing the issue as an error from
+`esp_vhci_host_send_packet()`. That function returns `void`; the `-1` came from
+our own transport guard.
+
+### What Espressif (ESP-IDF 6.1.1 for ESP32-S31) did
+
+- Implemented S31 VHCI (linked from
+  `components/bt/porting_btdm/transport/driver/vhci/hci_driver_standard.c`)
+  such that:
+  - `esp_vhci_host_check_send_available()` returns
+    `controller_status == ESP_BT_CONTROLLER_STATUS_ENABLED`;
+  - `esp_vhci_host_send_packet()` is `void` and silently returns/drops the
+    packet when the controller is not ENABLED;
+  - `esp_vhci_host_register_callback()` fails when the controller is not
+    ENABLED;
+  - S31 uses synchronous VHCI; no `notify_host_send_available` wakeup is
+    delivered.
+- This is not an error-returning API, and no IDF crash/error appeared. The
+  contributory issue is API contract clarity: silent packet drop plus
+  ENABLED-only availability state, with no documented readiness notification
+  or retry mechanism. That makes it easy for host transports to invent
+  divergent backpressure behavior and hard to know when to retry.
+
+### What BTstack did
+
+- The upstream ESP32 VHCI transport is synchronous for S31 and calls
+  `esp_vhci_host_send_packet()` without checking availability; it assumes
+  `send_packet()` never fails.
+- Before PR #777, the error paths were indeed fragile:
+  - `hci_send_acl_packet_fragments()` on transport error did not roll back
+    `connection->num_packets_sent` or ACL fragmentation state;
+  - the HCI command path decrements `num_cmd_packets` before calling
+    `send_packet()` and does not roll it back on error (a failed command has
+    no Command Complete/Status to restore it);
+  - `l2cap_send_prepared()` / `l2cap_send_prepared_connectionless()` returned
+    errors without releasing the reserved outgoing packet buffer;
+  - `avdtp_source_stream_send_media_payload_rtp()` returned success for a
+    missing stream endpoint/media CID and advanced the RTP sequence number
+    before L2CAP send success; `request_can_send_now` returned `void`.
+- PR #777 fixes the HCI ACL, L2CAP and AVDTP source paths. The HCI command
+  path and the transport failure contract are still worth discussing upstream.
+  The maintainer's point that transport send failures should not be exposed as
+  per-packet errors is valid; a transport should retry internally or report an
+  unrecoverable hardware error.
+
+### Whose problem is it?
+
+- **Immediate trigger (`transport_send_packet() == -1`): ours.** The `-1`
+  exists only because our custom transport added a fail-fast guard; IDF does
+  not return that error, and normal BTstack boot enables the controller before
+  sending. In normal startup/playback we did not observe a natural `-1`; the
+  reproduction makes the condition observable via the boot probe and
+  `vhcifail`.
+- **State corruption consequence: BTstack's error-path bugs.** If a transport
+  or internal L2CAP/AVDTP error occurs, unpatched BTstack can leak ACL
+  credits, leak the prepared L2CAP buffer, or return false success / advance
+  RTP sequence incorrectly. PR #777 is a valid robustness fix; L2CAP/AVDTP
+  error paths can also be reached from application teardown/backpressure races
+  without the synthetic VHCI failure.
+- **API contract ambiguity: Espressif's documentation/API design gap.**
+  Silent drop and no readiness notification on S31 synchronous VHCI make
+  correct host behavior non-obvious; this should be clarified with Espressif.
+- **Misleading phrasing in the PR report: ours.** `esp_vhci_host_send_packet()`
+  does not return an error. The accurate report is: "our transport returns -1
+  when check_send_available() is false; exposing that error revealed the
+  BTstack error-path bugs."
+
+## 6. What this means for BTstack / Espressif
 
 - `esp_vhci_host_send_packet()` has no error return on S31; the real contract
   issue is that `check_send_available()` is false whenever the controller is

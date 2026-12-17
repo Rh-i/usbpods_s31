@@ -8,7 +8,7 @@ Requires:
   - board connected via product CDC + debug USB Serial/JTAG
 
 Example:
-  python3 user/tools/repro/vhci_repro.py --label fixed --out user/tools/repro/results/fixed.log
+  python3 bug/vhci_repro.py --label fixed --out bug/results/fixed.log
 """
 from __future__ import annotations
 import argparse, glob, os, select, sys, termios, threading, time, tty
