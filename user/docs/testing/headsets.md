@@ -384,7 +384,6 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 - **AFH**：MIRAGE 远端 `remote_afh_cap=1 remote_afh_class=1`；`afh all` 在断开时
   返回 `status=0x00`，有 ACL 时返回 `0x0C Command Disallowed`（控制台先提示
   `ERR afh link active`）；开启的 host classification 在重启后清除（`sent=0`）。
-- **LVGL**：硬件方案已写入 `companion-board-plan.md` 第 8 节，属于下一项目规划，本工程不实现显示驱动。
 - **v1.0.9 收敛修订（2026-12-17 发布，已烧录，`0x165140`、静态 DRAM 69,660 B）**：
   - AirPods Pro / AAC-ELD 48k/16 256 kbps 活跃播放：`push_drops=0`、`send_fails=0`、
     `nocp_pkts==nocp_evt==can_evt==tx`、`slot_ready≈0`，CPU1≈77–78%，`slot_arena=11,520 B`、

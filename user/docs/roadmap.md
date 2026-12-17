@@ -19,9 +19,6 @@
   - 诊断/AFH：`rates` 增加 `nocp_pkts/nocp_evt/can_evt/ring_acl/ring_evt`；
     标准 HCI 0x0C3F `afh` 命令（`afh`/`all|reset`/`set <20hex>`，链路活跃时需先
     disconnect，远端 AFH 能力可见，MIRAGE cap/class=1）。
-  - 下一项目/下一工作区规划（本工程不实现）：LVGL 方屏按 `companion-board-plan.md` 第 8 节：
-    RGB565 并行 IOMUX、PSRAM 帧缓冲、LVGL heap/资源 PSRAM、CPU0 低优先级局部刷新；
-    本仓库只做 USBPods USB 声卡（下一步最多增加 I2S/UART 输入）。
   - 已知：LHDC 1000 仍贴 2-DH5 200 包/s 空口上限；显式 900/1000 若从机/RF 完成率低于
     200，128 包（约 640 ms）队列最终会满并触发 SLOT_DROP；当前测试 500 kbps 两帧一包
     100 包/s 稳定（`pktq=0`、`push_drops=0`）。LHDC 已回滚到 v1.0.8 基线，无自动回退
@@ -135,18 +132,6 @@
    settings/status_led 与 `xIsrStack` 尚无周期遥测，可纳入 `tasks`/`metrics`。
 5. **遗留兼容层清理**：`a2dp_engine.h`/`btstack_avdtp_source.h` legacy 占位、
    `pico_compat.c` 旧 queue、`algorithm/resamp44/` 未参与构建；确认无依赖后归档/删除。
-   `input_mode`/I2S/UART 入口为下一步 USBPods 输入扩展保留，不在此项清理。
 6. **WebUI 访问控制**：当前随机令牌只保护 `POST /api/action`（防跨站提交），页面与只读
    GET 不鉴权，已在文档和启动警告说明；若需要局域网远程访问，应加反代认证或额外口令，
    不要直接暴露 `--listen 0.0.0.0`。
-
-### P2：产品扩展
-
-> 以下为下一项目/下一工作区规划；本工程只实现 USBPods USB 声卡（下一步最多增加
-> I2S/UART 输入），不在本工程实现方屏副机、LVGL/触摸或副机底板。
-
-1. 硬件编解码/加速器可行性（先确认 S31 SDK 是否有可用硬件编码器；当前软件编码满足预算）。
-2. 空闲资源上的 LVGL/方屏/触摸交互：先完成 P0 回归；音频/蓝牙实时路径保持独立核心/优先级。
-3. 方屏副机底板原理图/PCB：按 [companion-board-plan.md](companion-board-plan.md) 与
-   [pinout.html](pinout.html) 做电气检查后打样。
-4. 44.1k/24、44.1k/16 等 LHDC profile 已在旧构建实测通过；44.1k/1000 仍自动降为 900。

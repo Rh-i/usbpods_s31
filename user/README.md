@@ -38,4 +38,4 @@ python3 user/tools/usbpods_tui/usbpods_tui.py
 python3 user/tools/hw_detect.py --profile N16R32
 ```
 
-更详细的目录说明见 [docs/layout.md](docs/layout.md)，开发环境与权限见 [docs/development.md](docs/development.md)，下一项目规划（本工程不实现）见 [docs/companion-board-plan.md](docs/companion-board-plan.md) / [docs/pinout.html](docs/pinout.html)，代码审查与待办见 [docs/review.md](docs/review.md)。
+更详细的目录说明见 [docs/layout.md](docs/layout.md)，开发环境与权限见 [docs/development.md](docs/development.md)，代码审查与待办见 [docs/review.md](docs/review.md)。

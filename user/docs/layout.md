@@ -237,6 +237,5 @@ idf.py build
 ## 6. 与其他文档的关系
 
 - 开发环境和工具配置：[development.md](development.md)
-- 下一项目规划（本工程不实现）：[companion-board-plan.md](companion-board-plan.md)、[pinout.html](pinout.html)
 - 测试矩阵与历史实测：[testing/headsets.md](testing/headsets.md)
 - 代码审查与待办：[review.md](review.md)、[roadmap.md](roadmap.md)

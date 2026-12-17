@@ -45,11 +45,7 @@ idf.py -p /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*-if00 flas
 ```
 
 - 调试口：USB Serial/JTAG，`303a:1001`（GPIO33/34 复用为 USB Serial/JTAG）。
-  副机规划若复用 33/34，调试/烧录只走 UART0（GPIO58/59）+ CH343P 或 HUSB ROM OTG；
-  pad JTAG 54–57 已被 I2C1/背光/TCA INT 占用，不再作为备选调试口。
 - 产品口：`cafe:7015`，承载 UAC2 + CDC 控制台 + HID + HID 媒体键；控制台命令只能走产品口。
-- UART0（GPIO58/59）+ 外部 CH343P 是另一条独立烧录/日志路径；HUSB 的 ROM USB-OTG
-  也可作为第二路径（见 `companion-board-plan.md`）。
 
 ## 4. 配置与板型锁定
 

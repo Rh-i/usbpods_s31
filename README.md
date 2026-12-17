@@ -2,15 +2,17 @@
 
 ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通过 A2DP Source 把音频送到一副耳机。
 
+> 本项目以 **v1.0.9** 作为最终版本；仓库只保留 USBPods USB 声卡相关代码与文档。
+
 当前发布：**v1.0.9**（2026-12-17；代码收敛与稳定化：HCI 句柄/锁/ASRC/原子与事件唤醒、包池孤儿回收、LDAC/LHDC 包型可选、UAC2 音量/静音、LHDC 回滚到 v1.0.8 基线、文档/测试完善；详见 [user/docs/review.md](user/docs/review.md) 和 [user/docs/testing/headsets.md](user/docs/testing/headsets.md)）。
 
-> v1.0.9（2026-12-17，已烧录验证 AAC-ELD/LDAC/LHDC）：USBPods 收敛修订——HCI 句柄 0 哨兵改为 `HCI_CON_HANDLE_INVALID`、VHCI credit 表支持 0 号句柄；slot 锁统一 SAFE、ASRC 改 SPSC 环并把拷贝移出临界区；关键跨核状态原子化、SBC/AAC/AAC-ELD/LHDC 编码任务改事件唤醒（LDAC 经实测回归保留原轮询实现）；包池 owner 孤儿回收；包型函数重命名与 console pkt 掩码校验；UAC2 音量范围统一 -60..0 dB 并支持静音；LHDC 编解码/队列/发送泵已按用户要求回滚到 v1.0.8 基线：`LHDC_PKT_QUEUE 128`（PSRAM 共享包池 91,136 B，约 640 ms）、恢复 startup resync/trim，移除本轮新增的预缓冲/KICK/auto 回退 500/内部 RAM 优先阈值（`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 恢复默认 16,384，内部最大连续块恢复约 88 KiB），保留 `third_party` 未修改；其余最新修订保留：每槽位音频配置 v5 新增 LDAC/LHDC 包型选择 `ldac_pkt`/`lhdc_pkt`（auto/2-DH5/3-DH5，控制台 `slotcfg` 与 WebUI 可选，实时生效）；静态 DRAM 69,660 B（bss 53,512 + data 16,148），镜像 `0x165140`；新增主机侧单测与 HIL 冒烟脚本。下一项目（方屏副机/LVGL）不在本工程实现。
+> v1.0.9（2026-12-17，已烧录验证 AAC-ELD/LDAC/LHDC）：USBPods 收敛修订——HCI 句柄 0 哨兵改为 `HCI_CON_HANDLE_INVALID`、VHCI credit 表支持 0 号句柄；slot 锁统一 SAFE、ASRC 改 SPSC 环并把拷贝移出临界区；关键跨核状态原子化、SBC/AAC/AAC-ELD/LHDC 编码任务改事件唤醒（LDAC 经实测回归保留原轮询实现）；包池 owner 孤儿回收；包型函数重命名与 console pkt 掩码校验；UAC2 音量范围统一 -60..0 dB 并支持静音；LHDC 编解码/队列/发送泵已按用户要求回滚到 v1.0.8 基线：`LHDC_PKT_QUEUE 128`（PSRAM 共享包池 91,136 B，约 640 ms）、恢复 startup resync/trim，移除本轮新增的预缓冲/KICK/auto 回退 500/内部 RAM 优先阈值（`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 恢复默认 16,384，内部最大连续块恢复约 88 KiB），保留 `third_party` 未修改；其余最新修订保留：每槽位音频配置 v5 新增 LDAC/LHDC 包型选择 `ldac_pkt`/`lhdc_pkt`（auto/2-DH5/3-DH5，控制台 `slotcfg` 与 WebUI 可选，实时生效）；静态 DRAM 69,660 B（bss 53,512 + data 16,148），镜像 `0x165140`；新增主机侧单测与 HIL 冒烟脚本。
 >
-> v1.0.8：接入 ESP32-S31 硬件 ASRC（`espressif/esp_asrc` 1.2.0 HW_ONLY，任务固定在 CPU1，失败自动回退软件）；修复 NVS 热路径、断链/重拨静默、CAN_SEND/发送看门狗、VHCI credit/事件环与 BTstack HCI/L2CAP/AVDTP 错误路径；LHDC 96k/24 1000 保持全部编码在 CPU1，热函数迁 `.iram1.lhdc`、热查找表迁内部 DRAM `.dram1.lhdc`、事件唤醒 + 128 包 PSRAM 队列（约 640 ms），发送泵恢复并锁定 2 ms；状态灯改为 10 ms 刷新、3 s 一圈、峰值亮度 10/255 的连续彩虹渐变；新增芯片温度（CPU0 约 1 Hz 采样，WebUI 显示）、`rates` NOCP/CAN_SEND/ring 诊断与标准 `afh` Host Channel Classification 命令；静态 DRAM 69,612 B（bss 53,488 + data 16,124），镜像 `0x163770`；补充 LVGL RGB565/PSRAM 显存方案文档。
+> v1.0.8：接入 ESP32-S31 硬件 ASRC（`espressif/esp_asrc` 1.2.0 HW_ONLY，任务固定在 CPU1，失败自动回退软件）；修复 NVS 热路径、断链/重拨静默、CAN_SEND/发送看门狗、VHCI credit/事件环与 BTstack HCI/L2CAP/AVDTP 错误路径；LHDC 96k/24 1000 保持全部编码在 CPU1，热函数迁 `.iram1.lhdc`、热查找表迁内部 DRAM `.dram1.lhdc`、事件唤醒 + 128 包 PSRAM 队列（约 640 ms），发送泵恢复并锁定 2 ms；状态灯改为 10 ms 刷新、3 s 一圈、峰值亮度 10/255 的连续彩虹渐变；新增芯片温度（CPU0 约 1 Hz 采样，WebUI 显示）、`rates` NOCP/CAN_SEND/ring 诊断与标准 `afh` Host Channel Classification 命令；静态 DRAM 69,612 B（bss 53,488 + data 16,124），镜像 `0x163770`。
 >
 > v1.0.7：移除 LHDC 192k/24 与 USB 176.4/192k 主机能力（LHDC 最高 96k/24），回收 Rust workspace/动态 slot 池并保持 44.1/48/96k 与全部码率；静态 DRAM 降至 66.6 KiB，LHDC 96k/24 活跃 slot arena 46,080 B；修复 FDK/LHDC/LDAC 互斥锁与任务生命周期、HCI 连接池切换竞态、PCM slot 状态机/flush、USB 16/24-bit 互通与重采样、AAC/AAC-ELD 发送重试、NVS 防抖、控制台参数解析及 WebUI/TUI 多项问题；AirPods Pro 完成 AAC-ELD/AAC-LC/SBC 轮换、16/24-bit 与 44.1k 主机切换、10 s 暂停恢复回归，LDAC/XM4 历史矩阵与 LHDC 回归项见测试记录。
 >
-> v1.0.6：内部 RAM 进一步收紧，给 LVGL/小屏留余量。编码包队列合并为一个 11.4 KB 共享池；AAC-ELD 关闭未使用的 SBR 模块并读回校验；btstack/ELD/LDAC/status_led 栈按实测高水位缩减；CDC TX/RX 环移到 PSRAM；BTstack 按单耳机连接配置；LHDC 只把冷 helper 移出 IRAM，保留 5 个热函数。WebUI 内存页同步新布局，并修复设备重新枚举后串口失联的问题。AAC-ELD、SBC、AAC、LDAC 990/96/24 已实测；LHDC 未做耳机硬件测试，只跑了 96k/24 编码 bench。
+> v1.0.6：内部 RAM 进一步收紧。编码包队列合并为一个 11.4 KB 共享池；AAC-ELD 关闭未使用的 SBR 模块并读回校验；btstack/ELD/LDAC/status_led 栈按实测高水位缩减；CDC TX/RX 环移到 PSRAM；BTstack 按单耳机连接配置；LHDC 只把冷 helper 移出 IRAM，保留 5 个热函数。WebUI 内存页同步新布局，并修复设备重新枚举后串口失联的问题。AAC-ELD、SBC、AAC、LDAC 990/96/24 已实测；LHDC 未做耳机硬件测试，只跑了 96k/24 编码 bench。
 >
 > v1.0.5：WebUI 重做为居中、中英双语的普通/详细参数双视图；详细参数合并为「概览 / 诊断 / 编码设置」三页。新增串口选择、一键重连、断开、MEM2/IRAM/PSRAM 内存遥测和 64 条音频事件 trace。音频热路径恢复为 v1.0.4 的实时布局，并保留 PCM credit 余数、USB resume 与 LHDC 时间线修复；AAC-ELD 重新可用。
 >
@@ -44,18 +46,9 @@ ESP32-S31 USB 蓝牙声卡。电脑把它识别为 USB UAC2 声卡，固件通�
 - 耳机音量通过 AVRCP Absolute Volume 控制，并与 UAC2 Feature Unit 音量状态同步
 - 诊断页的 trace 覆盖 USB、AVDTP、PCM slot、编码超预算、静音和心跳事件；WebUI 可标记、暂停、导出和清空
 
-## 引脚图
-
-完整、可交互的静态页面：[user/docs/pinout.html](user/docs/pinout.html)。直接在浏览器打开这个文件即可；GitHub 的文件页只显示源码，不是渲染页。也可以运行 `python3 -m http.server` 后访问 `/user/docs/pinout.html`。
+## 引脚使用
 
 当前固件只占用 WS2812（GPIO19/37，兼容当前板和旧板）和调试 USB Serial/JTAG（GPIO33/34）；产品 USB 是专用 USB_DP/DM（模块 40/41），不占 GPIO。Flash 使用模块内部 GPIO26–32；32 MB PSRAM 在封装内，不占 GPIO。GPIO29/41 不可用，其余 50 个 GPIO 当前空闲。WROOM-3 排针实际引出 54 个 GPIO：0–25、33–40、42–61。
-
-做底板前先看页面里的冲突提示：
-
-- RGB565 并行 16 位数据是 `GPIO8–19 + 33–36`，其中 **33/34 是 USB Serial/JTAG 调试脚**，19 是 LED alt，35/36 是 SD1 D0/D1；同步脚 40 是 SD1 CMD。产品 USB 用专用 40/41，所以 16 位并行 RGB + 产品 USB 可行，但要放弃 USB 调试口（改用 pad JTAG 54–57 或 UART0 烧录），并关掉/搬走 19 的 LED。需要同时保留调试口/SD 时，可选 4 线 QSPI（例如 9–14）或 8 位 RGB（只有 RGB332）。
-- SD slot0 = `20–25`，与 SPI2 IOMUX 重合；SD slot1 = `35–40`，与 LCD DATA14–18 / PCLK 重合，其中 37 还是当前 LED。SPI2 另有 octal 复用 `9–19`。
-- Boot/strap = `36 VDD_SPI 电压 / 37 USB2JTAG select / 60·61 boot mode select`（61 是下载 strap）；38/39/40 被 IDF 标为 boot select，但 datasheet 只列 60/61，复位时保持高/勿强拉。JTAG = `54–57`；UART0 = `58 TX / 59 RX`；EN/CHIP_PU 是复位。
-- I2S、I2C、UART1/2、RMT/PWM 没有固定引脚，任意空闲 GPIO 走 GPIO matrix。
 
 ## 构建
 
@@ -148,9 +141,6 @@ LICENSES/                                                    许可文本和第�
 - LDAC/LHDC 的手动格式不会超过编解码器理论上限，不做主机源流自动检测
 - LHDC 96k 协商只保留 24-bit（编码器的 16-bit 量化表只调到 48k）；16-bit 仅用于 44.1/48k。耳机只在高采样率报 16-bit 时，固件按 LHDC 48k/16 连接，由主机源侧重采样到 48k；24-bit 编码遇到同采样率 16-bit 主机 PCM 时固件做 S16→S24 位深扩展兜底，但音质仍以主机提供 24-bit 为准
 - LHDC 96k/24 的 900/1000 kbps 是 200 包/s（每 5 ms 一包，1000 单包约 630 B），接近 2-DH5 空口余量。默认 auto 包型下 LHDC ≥900 走 2-DH5、LDAC 走 3-DH5；可在 WebUI 编码设置或控制台 `slotcfg <slot> ldac_pkt|lhdc_pkt auto|2dh5|3dh5` 按槽位选择 2-DH5/3-DH5（部分耳机如 MIRAGE 拒绝 3-DH5，会返回 HCI 0x1A）。播放期间关闭 page scan、使用 128 包（约 640 ms）LHDC 发送队列、全量热路径 IRAM 与 slot 低水位 trim；LHDC 已回滚到 v1.0.8 队列/启动排空行为（无自动回退 500），空口持续低于 200 包/s 时可能丢样，此时应检查耳机电量/RF 距离或手动降码率
-- I2S + UART 模式只有模式选择和 NVS 持久化，I2S/UART 驱动和 P4 格式协商尚未实现
-- 显示屏/LVGL 属于下一项目规划，不在本工程实现
-- USB 复合模式与 I2S+UART 模式互斥
 - BTstack 非商业许可限制仍然适用
 
 ## 实测距离
@@ -169,7 +159,7 @@ AAC-ELD、AAC-LC、SBC 尚未标定距离。LHDC 未做距离标定；192k/24 �
 
 ## 路线图
 
-硬件编解码/加速器可行性与下一项目规划见 [user/docs/roadmap.md](user/docs/roadmap.md)；本工程只实现 USBPods USB 声卡（下一步最多扩展 I2S/UART 输入），方屏副机/LVGL 在下一工作区实现。
+硬件编解码/加速器可行性与后续工作见 [user/docs/roadmap.md](user/docs/roadmap.md)。
 
 ## 致谢与许可
 

@@ -371,16 +371,10 @@
      写出，避免 `console_printf` 320 B 截断吞掉换行；LHDC 编码统计 `s_enc_us_sum`
      改用 64 位并在临界区更新/读取，消除约 4 小时溢出（`enc_avg/max/over*` 为会话
      累计语义，不随 1 s 窗口清零）；AFH/LHDC 输出与状态机按上述修正。
-- **LVGL 说明**：结合 `companion-board-plan.md` 确认屏幕为 RGB565 并行 IOMUX
-  （无 MIPI DSI），显存/刷新方案已补充到该文档第 8 节：PSRAM 全帧 RGB565 缓冲、
-  先验证无 bounce 直接 DMA scanout、LVGL heap/资源放 PSRAM、CPU0 低优先级局部脏区
-  刷新；若必须 bounce，注意 IDF RGB 驱动 EOF ISR 的 PSRAM→内部 memcpy 带宽，以及
-  内部保留块不得挤占 AAC-LC 64 KiB 连续 arena。
 
 ## 12. v1.0.9 代码收敛与审查修订（2026-12-17 发布）
 
-本轮范围严格限定为 USBPods USB 声卡工程：`third_party/` 未修改；下一项目（方屏副机、LVGL、
-触摸、TCA9555、PMU 等）不在本工程实现。修改如下：
+本轮范围严格限定为 USBPods USB 声卡工程：`third_party/` 未修改。修改如下：
 
 - **HCI 句柄 0 哨兵**：`btstack_avdtp_source.c` 的 `s_con_handle` 改用
   `HCI_CON_HANDLE_INVALID (0xffff)` 并替换所有 0 值判断；`hci_transport_esp32_vhci_s31.c`
@@ -422,7 +416,7 @@
   MIRAGE 实测 2-DH5 命令 status=0，3-DH5 返回 status=0x1A（不支持 EDR3/3-DH5）。
 - **文档/注释**：修正 roadmap P1 过时的 IRAM 待办、layout `xIsrStack` 明确为总计 8 KiB（双核各 4 KiB）、
   `aac_enc` 栈 20→16 KiB、`bt_core_mode.c` 64→128 包及事件唤醒描述、development JTAG
-  备选说明；版面/索引标注下一项目规划边界；testing/headsets 记录本轮上板结果、LDAC 回归/回退
+  备选说明；testing/headsets 记录本轮上板结果、LDAC 回归/回退
   与 LHDC resync 修复。
 - **测试**：新增 `user/tools/tests/test_host_tools.py`（主机侧 WebUI/TUI 解析单测 +
   源码不变量检查）与 `user/tools/hil_smoke.py`（产品口控制台 HIL 冒烟，不烧录）；
