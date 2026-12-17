@@ -42,6 +42,7 @@
 #include "../../service/mode/bt_core_mode.h"
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,6 +109,28 @@ static volatile uint32_t s_ring_drop_event;
    不改变流控路径。用于区分“Controller 完成速率不足”与主机发送节拍。 */
 static volatile uint32_t s_nocp_events;
 static volatile uint32_t s_nocp_packets;
+
+/* BUG-branch reproduction instrumentation: count status/check and allow
+   forcing ACL transport send failures from the console. */
+static _Atomic int      s_repro_fail_acl;
+static _Atomic uint32_t s_repro_acl_total;
+static _Atomic uint32_t s_repro_acl_failed;
+static _Atomic uint32_t s_repro_check_false;
+
+void hci_transport_esp32_vhci_s31_repro_set_fail_acl(int count)
+{
+    if (count < 0) count = 0;
+    atomic_store(&s_repro_fail_acl, count);
+}
+
+void hci_transport_esp32_vhci_s31_repro_get_stats(int *remaining, uint32_t *acl_total,
+                                                  uint32_t *acl_failed, uint32_t *check_false)
+{
+    if (remaining)  *remaining  = atomic_load(&s_repro_fail_acl);
+    if (acl_total)  *acl_total  = atomic_load(&s_repro_acl_total);
+    if (acl_failed) *acl_failed = atomic_load(&s_repro_acl_failed);
+    if (check_false) *check_false = atomic_load(&s_repro_check_false);
+}
 
 // incoming packet buffer
 static uint8_t hci_packet_with_pre_buffer[HCI_INCOMING_PRE_BUFFER_SIZE + HCI_INCOMING_PACKET_BUFFER_SIZE]; // packet type + max(acl header + acl payload, event header + event data)
@@ -545,6 +568,19 @@ static int transport_open(void){
 
     }
 
+    {
+        const int st = (int)esp_bt_controller_get_status();
+        const int chk = esp_vhci_host_check_send_available() ? 1 : 0;
+        uint8_t probe[4] = { HCI_COMMAND_DATA_PACKET, 0x03, 0x0c, 0x00 };
+        const int rc = transport_send_packet(HCI_COMMAND_DATA_PACKET, &probe[1], 3);
+        ULOG_LITE("VHCI_REPRO before_enable: status=%d check=%d transport_send_packet_rc=%d\n",
+                  st, chk, rc);
+        esp_vhci_host_send_packet(probe, sizeof(probe));
+        ULOG_LITE("VHCI_REPRO before_enable: esp_vhci_host_send_packet(Reset) called, void return, status=%d check=%d (silently dropped)\n",
+                  (int)esp_bt_controller_get_status(),
+                  esp_vhci_host_check_send_available() ? 1 : 0);
+    }
+
     // Enable LE mode by default
     esp_bt_mode_t bt_mode = ESP_BT_MODE_BLE;
 #if CONFIG_BTDM_CTRL_MODE_BTDM
@@ -578,7 +614,12 @@ static int transport_open(void){
     }
 #endif
 
-    esp_vhci_host_register_callback(&vhci_host_cb);
+    ULOG_LITE("VHCI_REPRO after_enable: status=%d check=%d\n",
+              (int)esp_bt_controller_get_status(),
+              esp_vhci_host_check_send_available() ? 1 : 0);
+    esp_err_t reg_rc = esp_vhci_host_register_callback(&vhci_host_cb);
+    ULOG_LITE("VHCI_REPRO register_callback rc=%d status=%d\n",
+              (int)reg_rc, (int)esp_bt_controller_get_status());
 
     return 0;
 }
@@ -615,9 +656,25 @@ static int transport_send_packet(uint8_t packet_type, uint8_t *packet, int size)
        音频泵和定时器。这里改为快速失败：控制器未使能时直接返回错误，由
        BTstack 按硬件发送失败处理；正常播放路径不会进入等待。 */
     if (!esp_vhci_host_check_send_available()){
+        atomic_fetch_add(&s_repro_check_false, 1);
         log_error("VHCI send unavailable, packet type 0x%02x size %d",
                   packet_type, size);
         return -1;
+    }
+
+    if (packet_type == HCI_ACL_DATA_PACKET) {
+        atomic_fetch_add(&s_repro_acl_total, 1);
+        int remaining = atomic_load(&s_repro_fail_acl);
+        if (remaining > 0) {
+            atomic_fetch_sub(&s_repro_fail_acl, 1);
+            const uint32_t n = atomic_fetch_add(&s_repro_acl_failed, 1) + 1;
+            if (n <= 64U) {
+                const uint16_t handle = (uint16_t)((packet[0] | ((uint16_t)packet[1] << 8)) & 0x0FFFU);
+                ULOG_LITE("VHCI_REPRO injected ACL send failure #%lu handle=0x%04x size=%d remaining=%d\n",
+                          (unsigned long)n, (unsigned)handle, size, remaining - 1);
+            }
+            return -1;
+        }
     }
 
     // store packet type before actual data and increase size

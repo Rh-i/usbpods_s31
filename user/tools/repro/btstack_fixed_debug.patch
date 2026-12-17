@@ -1,0 +1,25 @@
+diff --git a/src/hci.c b/src/hci.c
+index 7663f6f..978c55b 100644
+--- a/src/hci.c
++++ b/src/hci.c
+@@ -61,6 +61,7 @@
+ #include <stdarg.h>
+ #include <string.h>
+ #include <inttypes.h>
++#include <stdio.h>  /* BUG-branch repro printf */
+ 
+ #include "btstack_debug.h"
+ #include "btstack_event.h"
+@@ -1026,7 +1027,11 @@ static uint8_t hci_send_acl_packet_fragments(hci_connection_t *connection){
+         if (connection->num_packets_sent > 0) {
+             connection->num_packets_sent--;
+         }
+-        log_error("ACL Packet sent failed, error = %d", err);
++        printf("REPRO hci_send_acl_packet_fragments: err=%d num_packets_sent=%u acl_total=%u frag_pos=%u frag_total=%u\n",
++               err, (unsigned)connection->num_packets_sent,
++               (unsigned)hci_stack->acl_packets_total_num,
++               (unsigned)hci_stack->acl_fragmentation_pos,
++               (unsigned)hci_stack->acl_fragmentation_total_size);
+         hci_release_packet_buffer();
+         return ERROR_CODE_HARDWARE_FAILURE;
+     } else if (hci_transport_synchronous()){

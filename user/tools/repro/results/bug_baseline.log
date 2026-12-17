@@ -1,0 +1,61 @@
+>>> reboot (capture boot probe)
+status: connected=1 handle=0x0802 slot=1 mac=20:15:82:E2:9C:71 codec=4 vol=53 volpct=42 ldac=0 ldac_mode=0 stream=1 playing=1
+>>> status
+status: connected=1 handle=0x0802 slot=1 mac=20:15:82:E2:9C:71 codec=4 vol=53 volpct=42 ldac=0 ldac_mode=0 stream=1 playing=1
+>>> vhcistat
+vhcistat: status=2 check=1 fail_remaining=0 acl_total=126 acl_failed=0 check_false=1
+>>> rates
+rates: ms=999 rx_bytes=287964 rx_pkts=7999 tx_pkts=34 push_drops=0 send_fails=0 slot_ready=0 nocp_pkts=33 nocp_evt=33 can_evt=34 ring_acl=0 ring_evt=0
+>>> bterrortest
+OK bterrortest
+>>> vhcistat
+vhcistat: status=2 check=1 fail_remaining=0 acl_total=233 acl_failed=0 check_false=1
+>>> rates
+rates: ms=999 rx_bytes=0 rx_pkts=0 tx_pkts=33 push_drops=0 send_fails=0 slot_ready=0 nocp_pkts=33 nocp_evt=33 can_evt=33 ring_acl=0 ring_evt=0
+>>> vhcifail 20
+OK vhcifail 20
+>>> vhcistat
+vhcistat: status=2 check=1 fail_remaining=10 acl_total=313 acl_failed=10 check_false=1
+>>> rates
+rates: ms=999 rx_bytes=0 rx_pkts=0 tx_pkts=0 push_drops=48000 send_fails=0 slot_ready=5 nocp_pkts=0 nocp_evt=0 can_evt=0 ring_acl=0 ring_evt=0
+>>> vhcifail 0
+OK vhcifail 0
+>>> vhcistat
+vhcistat: status=2 check=1 fail_remaining=0 acl_total=313 acl_failed=10 check_false=1
+>>> rates
+rates: ms=999 rx_bytes=0 rx_pkts=0 tx_pkts=0 push_drops=48000 send_fails=0 slot_ready=4 nocp_pkts=0 nocp_evt=0 can_evt=0 ring_acl=0 ring_evt=0
+>>> stats
+stats: tx_pkts=255 push_drops=526080 send_fails=10
+>>> status
+status: connected=1 handle=0x0802 slot=1 mac=20:15:82:E2:9C:71 codec=4 vol=53 volpct=42 ldac=0 ldac_mode=0 stream=1 playing=0
+
+=== DEBUG (filtered) ===
+VHCI_REPRO before_enable: status=1 check=0 transport_send_packet_rc=-1
+VHCI_REPRO before_enable: esp_vhci_host_send_packet(Reset) called, void return, status=1 check=0 (silently dropped)
+VHCI_REPRO after_enable: status=2 check=1
+VHCI_REPRO register_callback rc=0 status=2
+BTSTACK_REPRO begin: packet_buffer_reserved=0
+BTSTACK_REPRO l2cap_send_prepared(invalid_cid=0xffff) rc=0x6e reserved_after=1 BUG: packet buffer leaked
+BTSTACK_REPRO cleaned leaked reservation for continued test
+BTSTACK_REPRO avdtp_send(missing_seid=0xff) rc=0x00 BUG: returned success
+BTSTACK_REPRO request_can_send(missing_seid=0xff) rc=0x00 BUG: returned success
+VHCI_REPRO injected ACL send failure #1 handle=0x0802 size=50 remaining=19
+REPRO hci_send_acl_packet_fragments: err=-1 num_packets_sent=1 acl_total=10 frag_pos=0 frag_total=0
+VHCI_REPRO injected ACL send failure #2 handle=0x0802 size=50 remaining=18
+REPRO hci_send_acl_packet_fragments: err=-1 num_packets_sent=2 acl_total=10 frag_pos=0 frag_total=0
+VHCI_REPRO injected ACL send failure #3 handle=0x0802 size=50 remaining=17
+REPRO hci_send_acl_packet_fragments: err=-1 num_packets_sent=3 acl_total=10 frag_pos=0 frag_total=0
+VHCI_REPRO injected ACL send failure #4 handle=0x0802 size=50 remaining=16
+REPRO hci_send_acl_packet_fragments: err=-1 num_packets_sent=4 acl_total=10 frag_pos=0 frag_total=0
+VHCI_REPRO injected ACL send failure #5 handle=0x0802 size=50 remaining=15
+REPRO hci_send_acl_packet_fragments: err=-1 num_packets_sent=5 acl_total=10 frag_pos=0 frag_total=0
+VHCI_REPRO injected ACL send failure #6 handle=0x0802 size=50 remaining=14
+REPRO hci_send_acl_packet_fragments: err=-1 num_packets_sent=6 acl_total=10 frag_pos=0 frag_total=0
+VHCI_REPRO injected ACL send failure #7 handle=0x0802 size=50 remaining=13
+REPRO hci_send_acl_packet_fragments: err=-1 num_packets_sent=7 acl_total=10 frag_pos=0 frag_total=0
+VHCI_REPRO injected ACL send failure #8 handle=0x0802 size=50 remaining=12
+REPRO hci_send_acl_packet_fragments: err=-1 num_packets_sent=8 acl_total=10 frag_pos=0 frag_total=0
+VHCI_REPRO injected ACL send failure #9 handle=0x0802 size=50 remaining=11
+REPRO hci_send_acl_packet_fragments: err=-1 num_packets_sent=9 acl_total=10 frag_pos=0 frag_total=0
+VHCI_REPRO injected ACL send failure #10 handle=0x0802 size=50 remaining=10
+REPRO hci_send_acl_packet_fragments: err=-1 num_packets_sent=10 acl_total=10 frag_pos=0 frag_total=0

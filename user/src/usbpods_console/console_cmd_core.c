@@ -24,6 +24,7 @@
 #include "service/settings/tx_power.h"
 #include "device/bt/usbpods_asrc.h"
 
+#include "esp_bt.h"
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
 #include "esp_system.h"
@@ -40,6 +41,11 @@ static int console_hex_nibble(char c)
     if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
     return -1;
 }
+
+extern void hci_transport_esp32_vhci_s31_repro_set_fail_acl(int count);
+extern void hci_transport_esp32_vhci_s31_repro_get_stats(int *remaining, uint32_t *acl_total,
+                                                         uint32_t *acl_failed, uint32_t *check_false);
+extern void a2dp_source_repro_btstack(void);
 
 bool console_cmd_core(const char *line)
 {
@@ -278,6 +284,44 @@ bool console_cmd_core(const char *line)
             return true;
         }
         console_out("OK afh\r\n");
+        return true;
+    }
+
+    if (strncmp(line, "vhcifail", 8U) == 0)
+    {
+        if (line[8] != ' ')
+        {
+            console_out("ERR vhcifail\r\n");
+            return true;
+        }
+        long count = 0;
+        if (!console_parse_int(line + 9, 0L, 100000L, &count))
+        {
+            console_out("ERR vhcifail\r\n");
+            return true;
+        }
+        hci_transport_esp32_vhci_s31_repro_set_fail_acl((int)count);
+        console_printf("OK vhcifail %ld\r\n", count);
+        return true;
+    }
+
+    if (strcmp(line, "vhcistat") == 0)
+    {
+        int remaining = 0;
+        uint32_t acl_total = 0U, acl_failed = 0U, check_false = 0U;
+        hci_transport_esp32_vhci_s31_repro_get_stats(&remaining, &acl_total, &acl_failed, &check_false);
+        console_printf("vhcistat: status=%d check=%d fail_remaining=%d acl_total=%lu acl_failed=%lu check_false=%lu\r\n",
+                       (int)esp_bt_controller_get_status(),
+                       esp_vhci_host_check_send_available() ? 1 : 0,
+                       remaining, (unsigned long)acl_total,
+                       (unsigned long)acl_failed, (unsigned long)check_false);
+        return true;
+    }
+
+    if (strcmp(line, "bterrortest") == 0)
+    {
+        a2dp_source_repro_btstack();
+        console_out("OK bterrortest\r\n");
         return true;
     }
 

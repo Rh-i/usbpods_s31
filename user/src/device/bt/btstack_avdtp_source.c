@@ -22,6 +22,8 @@
 #include "btstack_avdtp_source.h"
 #include "a2dp_internal.h"
 #include "hci.h"
+#include "l2cap.h"
+#include "classic/avdtp_source.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -3311,6 +3313,39 @@ void a2dp_source_get_afh_info(uint8_t map[10], uint8_t *cmd_status, bool *sent,
         }
     }
     taskEXIT_CRITICAL(&s_afh_mux);
+}
+
+/* Debug helper for bug-reproduction branch, runs on the BTstack main thread. */
+void a2dp_source_repro_btstack(void)
+{
+    if (!bt_on_main_thread()) {
+        (void)bt_post_simple(BT_CMD_REPRO_BTSTACK);
+        return;
+    }
+    ULOG_LITE("BTSTACK_REPRO begin: packet_buffer_reserved=%d\n",
+              hci_is_packet_buffer_reserved() ? 1 : 0);
+    if (hci_is_packet_buffer_reserved()) {
+        ULOG_LITE("BTSTACK_REPRO skipped: packet buffer already reserved\n");
+        return;
+    }
+    l2cap_reserve_packet_buffer();
+    const uint8_t rc_l2cap = l2cap_send_prepared(0xFFFFU, 4U);
+    const bool reserved_after = hci_is_packet_buffer_reserved();
+    ULOG_LITE("BTSTACK_REPRO l2cap_send_prepared(invalid_cid=0xffff) rc=0x%02x reserved_after=%d %s\n",
+              (unsigned)rc_l2cap, reserved_after ? 1 : 0,
+              reserved_after ? "BUG: packet buffer leaked" : "OK: packet buffer released");
+    if (reserved_after) {
+        hci_release_packet_buffer();
+        ULOG_LITE("BTSTACK_REPRO cleaned leaked reservation for continued test\n");
+    }
+    uint8_t payload[4] = {0};
+    const uint8_t rc_avdtp = avdtp_source_stream_send_media_payload_rtp(
+        0U, 0xFFU, 0U, 0U, payload, sizeof(payload));
+    ULOG_LITE("BTSTACK_REPRO avdtp_send(missing_seid=0xff) rc=0x%02x %s\n",
+              (unsigned)rc_avdtp, rc_avdtp == 0 ? "BUG: returned success" : "OK: returned error");
+    const uint8_t rc_req = avdtp_source_stream_endpoint_request_can_send_now(0U, 0xFFU);
+    ULOG_LITE("BTSTACK_REPRO request_can_send(missing_seid=0xff) rc=0x%02x %s\n",
+              (unsigned)rc_req, rc_req == 0 ? "BUG: returned success" : "OK: returned error");
 }
 
 void a2dp_source_note_send(uint8_t rc)

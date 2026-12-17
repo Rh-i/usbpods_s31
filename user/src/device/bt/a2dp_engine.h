@@ -124,6 +124,7 @@ extern bool     finish_setup_aac;      /* AAC config gate (scan-order race)   */
 extern uint8_t  aac_audio_timer_interval;
 
 /* ---- shared helpers ----------------------------------------------------- */
+void a2dp_source_repro_btstack(void);
 uint32_t get_vendor_id(const uint8_t *codec_info);
 uint16_t get_codec_id(const uint8_t *codec_info);
 

@@ -1,0 +1,130 @@
+diff --git a/src/classic/avdtp_source.c b/src/classic/avdtp_source.c
+index 1b9fd83..6a89295 100644
+--- a/src/classic/avdtp_source.c
++++ b/src/classic/avdtp_source.c
+@@ -194,12 +194,12 @@ uint8_t avdtp_source_stream_send_media_payload_rtp(uint16_t avdtp_cid, uint8_t l
+     avdtp_stream_endpoint_t * stream_endpoint = avdtp_get_stream_endpoint_for_seid(local_seid);
+     if (!stream_endpoint) {
+         log_error("avdtp source: no stream_endpoint with seid %d", local_seid);
+-        return ERROR_CODE_UNKNOWN_CONNECTION_IDENTIFIER;
++        return 0;
+     }
+ 
+     if (stream_endpoint->l2cap_media_cid == 0){
+         log_error("avdtp source: no media connection for seid %d", local_seid);
+-        return ERROR_CODE_UNKNOWN_CONNECTION_IDENTIFIER;
++        return 0;
+     }
+ 
+     uint32_t buffer_size = l2cap_get_remote_mtu_for_local_cid(stream_endpoint->l2cap_media_cid);
+@@ -210,12 +210,8 @@ uint8_t avdtp_source_stream_send_media_payload_rtp(uint16_t avdtp_cid, uint8_t l
+     uint8_t * media_packet = l2cap_get_outgoing_buffer();
+     avdtp_source_setup_media_header(media_packet, marker, stream_endpoint->sequence_number, timestamp);
+     (void)memcpy(&media_packet[AVDTP_MEDIA_PAYLOAD_HEADER_SIZE], payload, payload_size);
+-    uint8_t status = l2cap_send_prepared(stream_endpoint->l2cap_media_cid, (uint16_t) packet_size);
+-    /* only advance the RTP sequence number when the packet was actually handed to L2CAP */
+-    if (status == ERROR_CODE_SUCCESS) {
+-        stream_endpoint->sequence_number++;
+-    }
+-    return status;
++    stream_endpoint->sequence_number++;
++    return l2cap_send_prepared(stream_endpoint->l2cap_media_cid, (uint16_t) packet_size);
+ }
+ 
+ uint8_t avdtp_source_stream_send_media_packet(uint16_t avdtp_cid, uint8_t local_seid, const uint8_t * packet, uint16_t size){
+@@ -244,22 +240,11 @@ uint8_t avdtp_source_stream_endpoint_request_can_send_now(uint16_t avdtp_cid, ui
+     avdtp_stream_endpoint_t * stream_endpoint = avdtp_get_stream_endpoint_for_seid(local_seid);
+     if (!stream_endpoint) {
+         log_error("AVDTP source: no stream_endpoint with seid %d", local_seid);
+-        return ERROR_CODE_UNKNOWN_CONNECTION_IDENTIFIER;
+-    }
+-    if (stream_endpoint->l2cap_media_cid == 0) {
+-        log_error("AVDTP source: no media connection for seid %d", local_seid);
+-        return ERROR_CODE_UNKNOWN_CONNECTION_IDENTIFIER;
+-    }
+-    if (stream_endpoint->state != AVDTP_STREAM_ENDPOINT_STREAMING) {
+-        log_error("AVDTP source: stream endpoint %d not streaming", local_seid);
+-        return ERROR_CODE_COMMAND_DISALLOWED;
++        return ERROR_CODE_SUCCESS;
+     }
+     stream_endpoint->request_can_send_now = true;
+-    uint8_t status = l2cap_request_can_send_now_event(stream_endpoint->l2cap_media_cid);
+-    if (status != ERROR_CODE_SUCCESS) {
+-        stream_endpoint->request_can_send_now = false;
+-    }
+-    return status;
++    (void)l2cap_request_can_send_now_event(stream_endpoint->l2cap_media_cid);
++    return ERROR_CODE_SUCCESS;
+ }
+ 
+ int avdtp_max_media_payload_size(uint16_t avdtp_cid, uint8_t local_seid){
+diff --git a/src/hci.c b/src/hci.c
+index 7663f6f..d821057 100644
+--- a/src/hci.c
++++ b/src/hci.c
+@@ -61,6 +61,7 @@
+ #include <stdarg.h>
+ #include <string.h>
+ #include <inttypes.h>
++#include <stdio.h>  /* BUG-branch repro printf */
+ 
+ #include "btstack_debug.h"
+ #include "btstack_event.h"
+@@ -1021,12 +1022,11 @@ static uint8_t hci_send_acl_packet_fragments(hci_connection_t *connection){
+     if (err != 0) {
+         // no error from HCI Transport expected
+         hci_stack->acl_fragmentation_tx_active = 0;
+-        hci_stack->acl_fragmentation_pos = 0;
+-        hci_stack->acl_fragmentation_total_size = 0;
+-        if (connection->num_packets_sent > 0) {
+-            connection->num_packets_sent--;
+-        }
+-        log_error("ACL Packet sent failed, error = %d", err);
++        printf("REPRO hci_send_acl_packet_fragments: err=%d num_packets_sent=%u acl_total=%u frag_pos=%u frag_total=%u\n",
++               err, (unsigned)connection->num_packets_sent,
++               (unsigned)hci_stack->acl_packets_total_num,
++               (unsigned)hci_stack->acl_fragmentation_pos,
++               (unsigned)hci_stack->acl_fragmentation_total_size);
+         hci_release_packet_buffer();
+         return ERROR_CODE_HARDWARE_FAILURE;
+     } else if (hci_transport_synchronous()){
+diff --git a/src/l2cap.c b/src/l2cap.c
+index 755e3e0..0c56a90 100644
+--- a/src/l2cap.c
++++ b/src/l2cap.c
+@@ -1181,13 +1181,11 @@ uint8_t l2cap_send_prepared_connectionless(hci_con_handle_t con_handle, uint16_t
+     }
+ 
+     if (!l2cap_payload_fits_acl_buffer(len, 0)){
+-        l2cap_release_packet_buffer();
+         return ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
+     }
+ 
+     if (!hci_can_send_prepared_acl_packet_now(con_handle)){
+         log_info("l2cap_send_prepared_connectionless handle 0x%02x, cid 0x%02x, cannot send", con_handle, cid);
+-        l2cap_release_packet_buffer();
+         return BTSTACK_ACL_BUFFERS_FULL;
+     }
+     
+@@ -1616,13 +1614,11 @@ uint8_t l2cap_send_prepared(uint16_t local_cid, uint16_t len){
+     l2cap_channel_t * channel = l2cap_get_channel_for_local_cid(local_cid);
+     if (!channel) {
+         log_error("l2cap_send_prepared no channel for cid 0x%02x", local_cid);
+-        l2cap_release_packet_buffer();
+         return L2CAP_LOCAL_CID_DOES_NOT_EXIST;
+     }
+ 
+     if (!hci_can_send_prepared_acl_packet_now(channel->con_handle)){
+         log_info("l2cap_send_prepared cid 0x%02x, cannot send", local_cid);
+-        l2cap_release_packet_buffer();
+         return BTSTACK_ACL_BUFFERS_FULL;
+     }
+     
+@@ -1637,7 +1633,6 @@ uint8_t l2cap_send_prepared(uint16_t local_cid, uint16_t len){
+ #endif
+ 
+     if (!l2cap_payload_fits_acl_buffer(len, fcs_size)){
+-        l2cap_release_packet_buffer();
+         return ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
+     }
+ 
