@@ -8,7 +8,7 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 
 ## 1. 测试环境
 
-- 固件：v1.0.8（`0x163770`）构建；统一双核布局（Controller 任务/中断、BTstack、全部编码器
+- 固件：v1.0.9（`0x165140`）构建；统一双核布局（Controller 任务/中断、BTstack、全部编码器
   在 CPU1；USB、控制台、设置、状态灯在 CPU0）。
 - 主控：ESP32-S31-WROOM-3（N16R32，16 MB Flash + 32 MB PSRAM）。
 - 主机：Linux + PipeWire，WebUI/TUI 二选一运行；或 Windows + WebUI（手动切系统声音格式）。
@@ -385,7 +385,7 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
   返回 `status=0x00`，有 ACL 时返回 `0x0C Command Disallowed`（控制台先提示
   `ERR afh link active`）；开启的 host classification 在重启后清除（`sent=0`）。
 - **LVGL**：硬件方案已写入 `companion-board-plan.md` 第 8 节，属于下一项目规划，本工程不实现显示驱动。
-- **2026-12-16 收敛修订（已烧录，`0x165140`、静态 DRAM 69,660 B）**：
+- **v1.0.9 收敛修订（2026-12-17 发布，已烧录，`0x165140`、静态 DRAM 69,660 B）**：
   - AirPods Pro / AAC-ELD 48k/16 256 kbps 活跃播放：`push_drops=0`、`send_fails=0`、
     `nocp_pkts==nocp_evt==can_evt==tx`、`slot_ready≈0`，CPU1≈77–78%，`slot_arena=11,520 B`、
     `sram_free≈194.6 KiB`、`sram_largest=129,024 B`；`tasks` 余量 `btstack 12,960`、
