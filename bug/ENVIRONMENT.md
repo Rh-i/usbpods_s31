@@ -35,7 +35,7 @@ The WebUI was stopped while running the script because both use the product CDC 
 - Build commands:
 
 ```sh
-cd /home/rh/usbpods_s31
+cd /home/rh/AAA/ESP32/usbpods_s31
 source user/tools/env/env_idf.sh
 idf.py build
 idf.py -p /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit-1C:29:04:D7:A3:2C-if00 flash
