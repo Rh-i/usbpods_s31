@@ -76,7 +76,7 @@ idf.py build
   `asrc` 任务（不调用会阻塞等待 DMA 的 `esp_asrc_process()`），不调用可能阻塞的 API。
 - SBC/AAC/AAC-ELD/LDAC/LHDC 编码任务与 BTstack、Controller、硬件 ASRC 都在 CPU1；
   CPU0 只跑 USB/控制台/设置/状态灯。LHDC 96k/24 1000 在 CPU1 上通过全量热路径 IRAM
-  （`.iram1.lhdc` 约 24.6 KiB）、事件唤醒（10 ms 兜底，替代 1 ms 轮询）与 128 包（约 640 ms）PSRAM 队列
+  （`.iram1.lhdc` 约 24.6 KiB）、事件唤醒（10 ms 兜底，替代 1 ms 轮询）与 100 包（约 500 ms）PSRAM 队列
   降低对 Controller/BTstack 的调度与取指干扰；音频实时路径不应再往 CPU1 添加周期任务。
 - `btstack` 保持 16 KiB 栈。此前 LHDC Rust FFI 的 `Context/Parameters` 按值构造，
   `lhdcv5BT_get_handle()` 峰值栈深超过 23 KiB；现已把 `enc::Context` 中的大块
@@ -114,8 +114,9 @@ idf.py build
   USB/音频中断延迟；`usb_serial_task()` 在锁内只把 128 B 拷到内部栈缓冲，
   `tud_cdc_write()` 在锁外执行。
 - **编码包共享池（91,136 B）**：`codec_pkt_pool.c` 首次使用时优先从 PSRAM 分配，五个
-  codec 互斥借用（最大为 LHDC 128 包 × 712 B）；owner 校验 + release 清理所有失败路径。
-  内部 RAM 不增加，LHDC 发送侧获得约 640 ms 的重传/调度抖动上限（v1.0.8 基线）。
+  codec 互斥借用（最大为 LDAC 100 包 × 908 B = 90,800 B，LHDC 100 包 × 712 B = 71,200 B）；
+  owner 校验 + release 清理所有失败路径。内部 RAM 不增加，LDAC/LHDC 发送侧分别获得约
+  530 ms / 500 ms 的重传/调度抖动上限。
 - **AAC-ELD 关闭 SBR 模块**：`aacEncOpen(0x01, ...)` 省掉未使用的工作区，init 后读回
   `AACENC_SBR_MODE` 校验为 0。
 - **任务栈**：`btstack` 16384、`ldac_enc` 4096、`status_led` 2048、`eld_enc` 16384、
@@ -168,7 +169,7 @@ idf.py build
   的 `s_live_kbps` 快照，BTstack 包型选择和 console 查询不再取编码锁（避免等待正在
   编码的 1–3 ms 临界区）。重配/媒体打开时重建或重配 encoder 前会先退休旧任务；
   media channel 建立后按协商 MTU 重配 wrapper（`codec_lhdc_on_media_open`）。
-  包队列 payload 在锁外写好后一次性发布索引，spinlock 内不拷贝 PSRAM；队列 128 包（约 640 ms 上限，v1.0.8 基线）。
+  包队列 payload 在锁外写好后一次性发布索引，spinlock 内不拷贝 PSRAM；队列 100 包（约 500 ms 上限，v1.0.10）。
 - **LDAC**：`s_ldac_lock` 同样在 `app_init()` 提前创建并覆盖 handle、slot 生命周期和包
   构建/发布；消费端
   `ldac_pkt_peek/consume` 和 `ldac_flush_build` 把 payload 拷贝放在 spinlock 外。

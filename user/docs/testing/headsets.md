@@ -8,7 +8,7 @@ WebUI 或 CDC 命令读取。**v1.0.7 已移除 LHDC 192k/24 与 USB 176.4/192k 
 
 ## 1. 测试环境
 
-- 固件：v1.0.9（`0x165140`）构建；统一双核布局（Controller 任务/中断、BTstack、全部编码器
+- 固件：v1.0.10（`0x1651a0`）构建；统一双核布局（Controller 任务/中断、BTstack、全部编码器
   在 CPU1；USB、控制台、设置、状态灯在 CPU0）。
 - 主控：ESP32-S31-WROOM-3（N16R32，16 MB Flash + 32 MB PSRAM）。
 - 主机：Linux + PipeWire，WebUI/TUI 二选一运行；或 Windows + WebUI（手动切系统声音格式）。

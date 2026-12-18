@@ -4,12 +4,11 @@
  *
  * Only one A2DP codec is active at a time, but each codec keeps its own
  * packet queue.  Keeping all five queues in .bss would waste tens of KiB of
- * internal SRAM; the largest queue alone (LHDC, 128 x 712 B = ~640 ms at
- * 200 packets/s) is 91,136 B.  This module
- * provides one pool (the size of the largest queue, LHDC 128 packets) that
- * the active codec borrows.  The queues are task-context only, never
- * touched by an ISR or DMA, so the pool lives in PSRAM and falls back to
- * internal SRAM on boards without PSRAM.
+ * internal SRAM; the largest queue alone (LDAC, 100 x 908 B = 90,800 B) is
+ * 91,136 B with LHDC at 100 x 712 B = 71,200 B.  This module
+ * provides one pool (91,136 B) that the active codec borrows.  The queues
+ * are task-context only, never touched by an ISR or DMA, so the pool lives
+ * in PSRAM and falls back to internal SRAM on boards without PSRAM.
  *
  * Ownership is explicit: acquire() fails if another codec still owns the
  * pool, which turns a codec-switch ordering bug into a clean configuration
@@ -20,7 +19,7 @@
 
 #include <stddef.h>
 
-/* Pool size: one LHDC queue (128 * sizeof(lhdc_pkt_t) = 128 * 712 B, ~640 ms). */
+/* Pool size: largest queue is LDAC 100 x 908 B = 90,800 B; kept at 91,136 B. */
 #define CODEC_PKT_POOL_BYTES 91136U
 
 typedef enum {

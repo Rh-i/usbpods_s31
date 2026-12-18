@@ -5,7 +5,7 @@
  * 全部编码任务（SBC/AAC/AAC-ELD/LDAC/LHDC）与硬件 ASRC 任务都在 CPU1；
  * CPU0 只跑 USB/I2S/串口、控制台、设置和状态灯。为降低 CPU1 负载，
  * LHDC 每帧热路径已放 IRAM、SBC/AAC/AAC-ELD/LHDC 编码任务用事件唤醒（5–10 ms
- * 兜底）而非 1 ms 轮询（LDAC 保留原有轮询实现），LHDC 发送包队列 128 包（PSRAM，约 640 ms）。
+ * 兜底）而非 1 ms 轮询（LDAC 保留原有轮询实现），LDAC/LHDC 发送包队列均为 100 包（PSRAM，约 500–530 ms）。
  *
  * 这些函数保留下来只是为了兼容旧 TUI/console 命令和旧 NVS 值；新代码
  * 不需要再判断模式。

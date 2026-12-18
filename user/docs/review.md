@@ -433,3 +433,16 @@
   `sram_free=155,575 B`、`sram_largest=90,112 B`（约 88 KiB）、`slot_arena=46,080 B`、
   `ps_used=115,940 B`。LHDC/SBC/AAC、LDAC 2-DH5 实链、ASRC 活跃路径、24-bit alt 和
   长时回归仍待补测。
+
+## 13. v1.0.10 编码包队列调整（2026-12-18 发布）
+
+- `codec_ldac.c`：`LDAC_PKT_QUEUE` 4 → 100 包（约 530 ms @188 包/s），
+  `ldac_pkt_t` 为 908 B，100 包占用 90,800 B。
+- `codec_lhdc.c`：`LHDC_PKT_QUEUE` 128 → 100 包（约 500 ms @200 包/s），
+  `lhdc_pkt_t` 为 712 B，100 包占用 71,200 B。
+- 共享 PSRAM 编码包池 `CODEC_PKT_POOL_BYTES` 保持 91,136 B，不增加内部 RAM；更新
+  `codec_pkt_pool`、`bt_core_mode.c` 注释与主机侧测试断言，并同步 WebUI 版本号
+  `1.0.10`。
+- PCM slot 缓冲、编码器任务和双核布局保持不变。`idf.py build` 通过：
+  `usbpods_s31.bin` `0x1651a0`（1,462,688 B），静态 DRAM 69,660 B；主机侧 15 项单测
+  通过。未在本轮重新烧录做耳机长测；LDAC/LHDC 长播发送侧余量仍以实测为准。

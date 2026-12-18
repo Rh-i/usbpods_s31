@@ -173,14 +173,13 @@ static uint8_t lhdc_highest_bits_le(uint8_t cap)
  * 随之溢出。LHDC 编码任务统一放 CPU1（与 Controller/BTstack/其余编码器同核），
  * CPU0 只跑 USB/控制台/设置/状态灯；通过 IRAM 热路径与调度优化控制干扰。
  * BTstack 只从包队列取包发送。 */
-/* 128 包约 640 ms 的发送侧余量（200 包/s 的 48k/96k 900/1000 流；
+/* 100 包约 500 ms 的发送侧余量（200 包/s 的 48k/96k 900/1000 流；
    PSRAM 包池，不占内部 SRAM）：吸收 START/AVRCP/包型切换、VHCI 同步
    发送和空口短时重传/调度抖动造成的 ACL 停顿，避免短时掉速立刻让
-   PCM slot 池溢出，同时不引入过长的音频延迟。支持档位单包最大约
-   658 B（LHDC 头 + 48k/96k 1000 的编码帧）；704 B 留了余量，但
-   44.1k/1000 的 684 B 帧会超过 sink 的 656 B 媒体预算，已在 bitrate
-   选择处降为 900 kbps。 */
-#define LHDC_PKT_QUEUE  128
+   PCM slot 池溢出。支持档位单包最大约 658 B（LHDC 头 + 48k/96k 1000
+   的编码帧）；704 B 留了余量，但 44.1k/1000 的 684 B 帧会超过 sink
+   的 656 B 媒体预算，已在 bitrate 选择处降为 900 kbps。 */
+#define LHDC_PKT_QUEUE  100
 #define LHDC_PKT_DATA   704
 #define LHDC_PKT_MAX    1200   /* encoder scratch / bench buffer */
 

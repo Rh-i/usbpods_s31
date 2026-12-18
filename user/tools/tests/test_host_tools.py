@@ -189,7 +189,9 @@ class SourceInvariantTests(unittest.TestCase):
         self.assertIn("codec_lhdc_resync_now(", pump)
         self.assertIn("LHDC_STARTUP_TRIM_MAX", pump)
         self.assertNotIn("LHDC_AUTO_FB", pump)
-        self.assertIn("LHDC_PKT_QUEUE  128", self.read(
+        self.assertIn("LDAC_PKT_QUEUE  100", self.read(
+            "user/src/device/bt/codec/codec_ldac.c"))
+        self.assertIn("LHDC_PKT_QUEUE  100", self.read(
             "user/src/device/bt/codec/codec_lhdc.c"))
         self.assertIn("CODEC_PKT_POOL_BYTES 91136U", self.read(
             "user/src/device/bt/codec/codec_pkt_pool.h"))

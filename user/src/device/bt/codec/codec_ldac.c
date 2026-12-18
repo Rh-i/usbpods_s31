@@ -45,7 +45,9 @@ static uint8_t ldac_sink_rates;
 static uint32_t s_abr_next_ms;
 
 /* ---- core1 独立编码任务 + 已编码包队列 -------------------------------- */
-#define LDAC_PKT_QUEUE  4
+/* 100 包约 530 ms（188 包/s），与 LHDC 统一使用共享 PSRAM 包池；100×908 B
+   仍在 91,136 B 池容量内，不增加内部 RAM。 */
+#define LDAC_PKT_QUEUE  100
 #define LDAC_PKT_MAX    900
 #define LDAC_SEND_RETRY_MAX 20U
 
